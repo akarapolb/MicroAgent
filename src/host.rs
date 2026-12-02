@@ -44,11 +44,20 @@ pub trait Host {
 /// child agent for that specialist, which shares your host (its model, tools and approvals).
 pub fn run(agent: &mut Agent, host: &mut impl Host, task: &str, context: &str) -> Outcome {
     let first = agent.start(task, context);
-    drive(agent, host, first)
+    drive(agent, host, first, 0)
 }
 
-fn drive(agent: &mut Agent, host: &mut impl Host, first: Step) -> Outcome {
-    let mut seen = 0;
+/// Carries on a conversation ([`Agent::say`], so the agent needs [`crate::Config::chat`]): the person
+/// says something more, and this runs until the agent has finished with it. Events already reported
+/// to the host are not reported again.
+pub fn say(agent: &mut Agent, host: &mut impl Host, text: &str, context: &str) -> Outcome {
+    let seen = agent.trace().len();
+    let first = agent.say(text, context);
+    drive(agent, host, first, seen)
+}
+
+fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -> Outcome {
+    let mut seen = already;
     let mut step = first;
     loop {
         for e in &agent.trace()[seen..] {
@@ -75,7 +84,7 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step) -> Outcome {
             Step::Run(call) if call.name == DELEGATE => {
                 let out = match agent.start_child(&call) {
                     Ok((mut child, first)) => {
-                        let outcome = drive(&mut child, host, first);
+                        let outcome = drive(&mut child, host, first, 0);
                         match outcome.stop {
                             Stop::Done => ToolOutput::ok(outcome.summary),
                             other => ToolOutput::error(format!("the specialist {}", other.label())),

@@ -37,7 +37,8 @@
 //!
 //! [`Agent`] is a state machine. `start`, `reply`, `approve_plan` and `result` each return
 //! the next [`Step`]: ask the model, show a plan, run a tool, or done. [`Agent::snapshot`]
-//! and [`Agent::restore`] let a task survive a restart.
+//! and [`Agent::restore`] let a task survive a restart. With [`Config::chat`] the agent keeps
+//! the conversation, and [`Agent::say`] carries on after it has finished.
 //!
 //! MicroAgent is MIT licensed and has one dependency, `serde_json`.
 
@@ -50,7 +51,7 @@ mod stream;
 mod tool;
 
 pub use agent::{Agent, Attachment, Config, Event, ModelRequest, Outcome, Step, Stop, ASK_USER, DELEGATE, REMEMBER, USE_SKILL};
-pub use host::{run, Host};
+pub use host::{run, say, Host};
 pub use recipe::{Param, Recipe, Specialist};
 pub use schedule::Trigger;
 pub use skill::{Skill, MAX_SKILL_CHARS};

@@ -144,7 +144,7 @@ The agent handles `use_skill` itself (there is nothing for your app to run), a t
 ## Approvals, questions and files
 
 - **A call in words.** `Tool::new(..).summary(|args| format!("File a purchase request for {} baht", args["amount"]))` puts a readable line on `ToolCall::summary`, for the approval card a person sees when `call.ask` is true. Without one it is the tool name and its arguments.
-- **Asking the person.** `Agent::with_questions()` lets the model ask a short question when it cannot go on without the answer. It comes out as `Step::Question(text)`; wait as long as you like, then `agent.answer(text)`. A question is not a tool call and costs nothing against `max_calls`; a snapshot taken while waiting resumes at the question. With `run`, implement `Host::ask_person` (the default says the person cannot be asked, and the model carries on).
+- **Asking the person.** `Agent::with_questions()` lets the model ask a short question when it cannot go on without the answer. It comes out as `Step::Question(text)`; wait as long as you like, then `agent.answer(text)`. A question is not a tool call and costs nothing against `max_calls`; a snapshot taken while waiting resumes at the question. With `run`, implement `Host::ask_person` (the default says the person cannot be asked, and the model carries on). `Config::question_help` puts your own words on the tool, for example to let the model ask several questions in one call, one to a line.
 - **Files with the task.** `agent.start_with(task, context, vec![Attachment { name, mime, data }])` puts the files on every `ModelRequest::attachments`, for a model that can read images or scans. They are kept in the snapshot.
 - **The whole final reply.** `Outcome::data` is the model's final object, so a chart request or a source list it put beside `final` is not lost; `Outcome::summary` is still its text.
 - **Specialists side by side.** `delegate` calls may share a `{"tools":[...]}` reply (see below); the host drives each child agent (`start_child`) at the same time.
@@ -165,6 +165,31 @@ Step::Run(call) => {
 ```
 
 Each call is still its own `Step::Run`, with its own policy check and approval, and counts against `max_calls` (a batch that would pass the limit is cut short). The model sees all the results together in its next turn. `remember`, `use_skill` and `ask_user` go in a reply of their own. A snapshot taken in the middle of a batch resumes in the middle of it.
+
+## Looking and asking before the plan
+
+By default nothing happens before the plan is approved: a tool call, a skill, even a question to the person is sent back with "make a plan first". For an agent you talk to, that means it plans blind. Two settings loosen it, and only it:
+
+- `Config::look_first`: until the plan is approved the model may call tools that only read (`Risk::Read`), load skills and ask the person questions. Anything that changes something still waits for the plan.
+- `Config::small_edits`: how many calls that change something in your app (`Risk::Write`) the model may make before the plan, so that a small edit needs none. Making something new (`Risk::Create`), reaching outside the app, money and handing work to a specialist always wait for the plan.
+
+The model is told what it may do first. Calls made before the plan are not counted as steps of it when the "done too early" check compares the calls with the plan. Both settings are off by default.
+
+## Conversations
+
+An `Agent` is one task. With `Config { chat: true, .. }` it is one conversation: after it has finished, the person says something more with `agent.say(text, context)` (or `microagent::say(&mut agent, &mut host, text, context)` with a `Host`) and the agent goes on with the history it has.
+
+```rust
+let cfg = Config { chat: true, look_first: true, small_edits: 3, ..Config::default() };
+let mut agent = Agent::new(cfg, tools).with_questions();
+let mut step = agent.start("Which notes mention the budget?", "Open: notes a, b");
+// ... drive it to Step::Done as usual, then, when the person writes again:
+step = agent.say("Shorten the first one", "Open: notes a, b");
+```
+
+What the person says, the model's replies, the plan and its approval, the questions and the answers are kept as a transcript the model reads (`Person:`, `You:` and `Result:` lines) in place of the single `Task:` line, with `context` (what is open now) above it. A new message starts like a new task: the plan, its approval, the count of calls and the small edits allowed start again. The transcript stays inside `history_chars` and, with `summarize`, folds into a summary of the conversation; what the person said last is always in front of the model, even when the steps after it have pushed it out of the history. A task that ended badly (the call limit, Stop, a plan the person did not approve) is told to the model, and the conversation goes on from there. A skill whose text is no longer in front of the model is given again when it is asked for.
+
+`snapshot` and `restore` keep a conversation. Give `restore` the config of the moment, with its policy and tools: the person may have switched between asking and allowing changes since the last message. `say` before `start` is the start; while the agent is busy, or without `chat`, it returns the step the agent is waiting on. A specialist is not a conversation: it does one piece of work, as before.
 
 ## What it handles for you
 

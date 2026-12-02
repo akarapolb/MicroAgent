@@ -61,6 +61,23 @@ pub struct Config {
     pub max_batch: usize,
     /// Your own words for the model: what the app is, how to behave. Added to the instructions.
     pub instructions: String,
+    /// With `require_plan`: let the model look and ask before it plans. Until the plan is approved
+    /// it may call tools that only read ([`Risk::Read`]), load skills and ask the person questions;
+    /// anything that changes something still waits for the plan. Off by default: until the plan is
+    /// approved every call, reading and asking included, is sent back with "make a plan first".
+    pub look_first: bool,
+    /// With `require_plan`: how many calls that change something in your app ([`Risk::Write`]) the
+    /// model may make before the plan, for a small edit that needs none. `0` (the default): none.
+    /// Making something new, reaching outside the app and handing work to a specialist always wait
+    /// for the plan.
+    pub small_edits: u32,
+    /// Your own words for the question tool ([`Agent::with_questions`]), for example to let the model
+    /// ask several questions in one call. Empty (the default): the stock wording, one short question.
+    pub question_help: String,
+    /// Keep the conversation: what the person says, the plan, their answers and the agent's replies
+    /// are kept as a transcript the model sees, so the agent can carry on after it has finished
+    /// ([`Agent::say`]). Off by default: one task, as before.
+    pub chat: bool,
 }
 
 impl Default for Config {
@@ -78,6 +95,10 @@ impl Default for Config {
             summarize: false,
             max_batch: 1,
             instructions: String::new(),
+            look_first: false,
+            small_edits: 0,
+            question_help: String::new(),
+            chat: false,
         }
     }
 }
@@ -171,7 +192,7 @@ pub struct Outcome {
 /// One line of the trace, for showing progress or keeping a record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
-    /// `plan`, `call`, `result`, `retry`, `check`, `final` or `stop`.
+    /// `plan`, `call`, `result`, `retry`, `check`, `final`, `stop`, or (in a conversation) `say`.
     pub kind: &'static str,
     pub text: String,
 }
@@ -180,6 +201,8 @@ pub struct Event {
 enum Turn {
     Model(String),
     Result(String),
+    /// What the person said (only with [`Config::chat`]).
+    Person(String),
 }
 
 #[derive(Clone, Debug)]
@@ -195,7 +218,8 @@ enum Phase {
     Done(Outcome),
 }
 
-/// One task in progress. Make one per task.
+/// One task in progress. Make one per task, or, with [`Config::chat`], one per conversation (see
+/// [`Agent::say`]).
 pub struct Agent {
     cfg: Config,
     tools: Vec<Tool>,
@@ -224,6 +248,11 @@ pub struct Agent {
     approved: bool,
     confirmed: bool,
     calls: u32,
+    /// How many calls were made before the plan was approved (looking, small edits): the check
+    /// that the plan was carried out counts only the calls after it.
+    calls_before_plan: u32,
+    /// How many of the small edits allowed before a plan ([`Config::small_edits`]) were used.
+    small_used: u32,
     next_id: u32,
     bad: u32,
     turns: Vec<Turn>,
@@ -269,6 +298,8 @@ impl Agent {
             approved,
             confirmed: false,
             calls: 0,
+            calls_before_plan: 0,
+            small_used: 0,
             next_id: 1,
             bad: 0,
             turns: Vec::new(),
@@ -346,6 +377,8 @@ impl Agent {
     /// Lets the model ask the person a question when it cannot go on without the answer (which
     /// of two things they mean, a missing detail). A question comes out as [`Step::Question`];
     /// the agent waits, with nothing counted against the call limit, until [`Agent::answer`].
+    /// [`Config::question_help`] puts your own words on the tool, for example to let the model ask
+    /// several questions in one call (the question is then a text with one question to a line).
     pub fn with_questions(mut self) -> Agent {
         self.add_question_tool();
         self
@@ -354,11 +387,16 @@ impl Agent {
     fn add_question_tool(&mut self) {
         self.questions_on = true;
         self.tools.retain(|t| t.name != ASK_USER);
-        self.tools.push(
-            Tool::new(ASK_USER, "Ask the person one short question when the task cannot go on without their answer (which of two things they mean, a missing detail). Not for anything you can look up.")
-                .arg("question", Kind::Text, "The question, in one sentence")
-                .risk(Risk::Read),
-        );
+        let own = self.cfg.question_help.trim();
+        let (help, arg) = if own.is_empty() {
+            (
+                "Ask the person one short question when the task cannot go on without their answer (which of two things they mean, a missing detail). Not for anything you can look up.",
+                "The question, in one sentence",
+            )
+        } else {
+            (own, "What to ask, as the description says")
+        };
+        self.tools.push(Tool::new(ASK_USER, help).arg("question", Kind::Text, arg).risk(Risk::Read));
     }
 
     /// What was remembered from earlier tasks (and anything added since).
@@ -397,6 +435,10 @@ impl Agent {
         let mut cfg = self.cfg.clone();
         cfg.require_plan = false;
         cfg.check_plan_before_final = false;
+        // A specialist does one piece of work: not a conversation, and nothing it must plan.
+        cfg.chat = false;
+        cfg.look_first = false;
+        cfg.small_edits = 0;
         cfg.max_calls = self.cfg.delegate_calls;
         cfg.instructions = [self.cfg.instructions.trim(), sp.instructions.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
         let mut child = Agent::new(cfg, tools);
@@ -415,6 +457,9 @@ impl Agent {
         self.task = task.trim().to_owned();
         self.context = context.trim().to_owned();
         self.attachments = attachments;
+        if self.cfg.chat {
+            self.turns.push(Turn::Person(self.task.clone()));
+        }
         self.ask()
     }
 
@@ -426,6 +471,43 @@ impl Agent {
         self.trace.push(Event { kind: "answer", text: text.trim().to_owned() });
         self.turns.push(Turn::Model(std::mem::take(&mut self.pending_raw)));
         self.turns.push(Turn::Result(format!("The person answered: {}", text.trim())));
+        self.ask()
+    }
+
+    /// The person says something more, after the agent has finished (a [`Step::Done`], however it
+    /// ended): a question about what was done, a change to it, the next job. Only with
+    /// [`Config::chat`]. The conversation so far stays in front of the model; the plan, the plan's
+    /// approval, the count of calls and the small edits allowed before a plan start again, as for a
+    /// new task. `context` is what the model should know now (what is open), in place of the last
+    /// message's. Returns the first step, always a [`Step::Ask`]; before [`Agent::start`] it is the
+    /// start; while the agent is busy, or without `Config::chat`, it is the step it is waiting on.
+    pub fn say(&mut self, text: &str, context: &str) -> Step {
+        if matches!(self.phase, Phase::Idle) && self.cfg.chat {
+            return self.start(text, context);
+        }
+        if !self.cfg.chat || !matches!(self.phase, Phase::Done(_)) {
+            return self.resume();
+        }
+        self.trace.push(Event { kind: "say", text: text.trim().to_owned() });
+        self.task = text.trim().to_owned();
+        self.context = context.trim().to_owned();
+        self.plan.clear();
+        self.approved = !self.cfg.require_plan;
+        self.confirmed = false;
+        self.calls = 0;
+        self.calls_before_plan = 0;
+        self.small_used = 0;
+        self.bad = 0;
+        self.final_data = Value::Null;
+        self.pending_raw.clear();
+        self.queue.clear();
+        self.batch_done.clear();
+        self.batch_reply.clear();
+        self.turns.push(Turn::Person(self.task.clone()));
+        // A skill whose text is no longer in front of the model is read again if it is wanted.
+        let from = self.window_start();
+        let turns = &self.turns;
+        self.loaded.retain(|n| turns.iter().skip(from).any(|t| matches!(t, Turn::Result(r) if r.starts_with(&format!("Skill {n}:")))));
         self.ask()
     }
 
@@ -469,6 +551,10 @@ impl Agent {
             return self.finish(Stop::Declined, String::new());
         }
         self.approved = true;
+        self.calls_before_plan = self.calls;
+        if self.cfg.chat {
+            self.turns.push(Turn::Result("The person approved the plan. Carry it out.".into()));
+        }
         self.ask()
     }
 
@@ -615,8 +701,69 @@ impl Agent {
 
     fn len_of(t: &Turn) -> usize {
         match t {
-            Turn::Model(s) | Turn::Result(s) => s.len() + 8,
+            Turn::Model(s) | Turn::Result(s) | Turn::Person(s) => s.len() + 8,
         }
+    }
+
+    /// Where the person's latest message is in the history (a conversation only), if it still is.
+    fn last_person(&self) -> Option<usize> {
+        self.turns.iter().rposition(|t| matches!(t, Turn::Person(_)))
+    }
+
+    /// Where the history the model is shown starts: the newest turns that fit in `history_chars`, but
+    /// never fewer than two and never starting on a result.
+    fn window_start(&self) -> usize {
+        let (mut keep, mut size) = (0, 0);
+        for t in self.turns.iter().rev() {
+            // The length of the line the model reads: its label and the text.
+            let len = match t {
+                Turn::Model(s) => s.len() + "You: ".len(),
+                Turn::Result(s) => s.len() + "Result: ".len(),
+                Turn::Person(s) => s.len() + "Person: ".len(),
+            };
+            if size + len > self.cfg.history_chars && keep >= 2 {
+                break;
+            }
+            size += len;
+            keep += 1;
+        }
+        let mut from = self.turns.len() - keep;
+        while from > 0 && matches!(self.turns[from], Turn::Result(_)) {
+            from -= 1;
+        }
+        from
+    }
+
+    /// Whether the text of a loaded skill is still in the history the model is shown.
+    fn skill_in_view(&self, name: &str) -> bool {
+        let label = format!("Skill {name}:");
+        self.turns.iter().skip(self.window_start()).any(|t| matches!(t, Turn::Result(r) if r.starts_with(&label)))
+    }
+
+    /// A call that only looks: a tool that reads, when [`Config::look_first`] is on. Handing work
+    /// to a specialist is not looking, whatever the tool's own risk.
+    fn may_look(&self, name: &str) -> bool {
+        self.cfg.look_first && name != DELEGATE && self.visible().any(|t| t.name == name && t.risk == Risk::Read)
+    }
+
+    /// Whether the model may make this call now. After the plan is approved, any; before it, only
+    /// what [`Config::look_first`] and [`Config::small_edits`] allow. Making something new, reaching
+    /// outside the app and handing work to a specialist always wait for the plan.
+    fn before_plan(&self, name: &str) -> Result<(), String> {
+        if self.approved {
+            return Ok(());
+        }
+        if self.cfg.look_first && (name == USE_SKILL || name == ASK_USER || name == REMEMBER || self.may_look(name)) {
+            return Ok(());
+        }
+        if self.cfg.small_edits > 0 && name != DELEGATE && self.visible().any(|t| t.name == name && t.risk == Risk::Write) {
+            return if self.small_used < self.cfg.small_edits {
+                Ok(())
+            } else {
+                Err("that is more than a small change: reply with a plan first, and carry on once the person approves it".into())
+            };
+        }
+        Err("make a plan first".into())
     }
 
     /// How many of the oldest turns to fold into a summary: when the history is longer than
@@ -645,28 +792,34 @@ impl Agent {
     }
 
     fn summary_request(&self, n: usize) -> ModelRequest {
-        let mut p = format!("Task: {}\n", self.task);
+        let chat = self.cfg.chat;
+        let mut p = if chat { String::from("A conversation with a person.\n") } else { format!("Task: {}\n", self.task) };
         if !self.summary.is_empty() {
             p.push_str(&format!("\nSummary so far:\n{}\n", self.summary));
         }
-        p.push_str("\nSteps to fold into the summary:\n");
+        p.push_str(if chat { "\nThe next part of the conversation, to fold into the summary:\n" } else { "\nSteps to fold into the summary:\n" });
         for t in self.turns.iter().take(n) {
             match t {
                 Turn::Model(m) => p.push_str(&format!("You: {m}\n")),
                 Turn::Result(r) => p.push_str(&format!("Result: {r}\n")),
+                Turn::Person(m) => p.push_str(&format!("Person: {m}\n")),
             }
         }
         p.push_str("\nWrite the new summary now.");
-        ModelRequest {
-            attachments: Vec::new(),
-            system: "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only.".into(),
-            prompt: p,
-            max_tokens: self.cfg.max_tokens,
-        }
+        let system = if chat {
+            "You keep notes on a conversation so it can go on later. Write a short factual summary (under 250 words) of what the person asked and decided, the facts and choices they gave (names, numbers, dates), what was done or made (with exact names and cell references), and what is still open. Reply with the summary only."
+        } else {
+            "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only."
+        };
+        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens }
     }
 
     fn finish(&mut self, stop: Stop, summary: String) -> Step {
         self.trace.push(Event { kind: "stop", text: stop.label() });
+        // A conversation goes on after a task that did not end well: the model is told how it ended.
+        if self.cfg.chat && stop != Stop::Done {
+            self.turns.push(Turn::Result(format!("That task ended: {}.", stop.label())));
+        }
         let o = Outcome { stop, summary, calls: self.calls, data: std::mem::take(&mut self.final_data) };
         self.phase = Phase::Done(o.clone());
         Step::Done(o)
@@ -689,6 +842,10 @@ impl Agent {
                     // Plans are optional here: note it and carry on without asking.
                     self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                     self.plan = steps;
+                    if self.cfg.chat {
+                        self.turns.push(Turn::Model(raw.trim().to_owned()));
+                        self.turns.push(Turn::Result("The plan is noted. Carry on.".into()));
+                    }
                     return self.ask();
                 }
                 if self.approved || !self.plan.is_empty() {
@@ -701,12 +858,15 @@ impl Agent {
                 }
                 self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                 self.plan = steps.clone();
+                if self.cfg.chat {
+                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                }
                 self.phase = Phase::PlanApproval;
                 Step::Plan(steps)
             }
             Action::Tool { name, args } => {
-                if !self.approved {
-                    return self.bad_reply("make a plan first");
+                if let Err(why) = self.before_plan(&name) {
+                    return self.bad_reply(&why);
                 }
                 if name == USE_SKILL {
                     // Read by the agent itself: it does not count against the call limit.
@@ -716,10 +876,13 @@ impl Agent {
                             let names: Vec<&str> = self.skills.iter().map(|s| s.name.as_str()).collect();
                             format!("There is no skill called {wanted}. The skills are {}.", names.join(", "))
                         }
-                        Some(_) if self.loaded.contains(&wanted) => format!("The skill {wanted} is already loaded; its instructions are above."),
-                        Some(_) if self.loaded.len() >= MAX_SKILLS_LOADED => format!("Enough skills are loaded ({MAX_SKILLS_LOADED}); carry on with what you have."),
+                        // In a conversation the text may have left what the model is shown: then it is given again.
+                        Some(_) if self.loaded.contains(&wanted) && (!self.cfg.chat || self.skill_in_view(&wanted)) => format!("The skill {wanted} is already loaded; its instructions are above."),
+                        Some(_) if self.loaded.len() >= MAX_SKILLS_LOADED && !self.loaded.contains(&wanted) => format!("Enough skills are loaded ({MAX_SKILLS_LOADED}); carry on with what you have."),
                         Some(s) => {
-                            self.loaded.push(wanted.clone());
+                            if !self.loaded.contains(&wanted) {
+                                self.loaded.push(wanted.clone());
+                            }
                             self.trace.push(Event { kind: "skill", text: wanted.clone() });
                             let body: String = s.body.chars().take(MAX_SKILL_GIVEN).collect();
                             format!("Skill {wanted}:\n{body}{}", if s.body.chars().count() > MAX_SKILL_GIVEN { "\n(cut here)" } else { "" })
@@ -752,6 +915,10 @@ impl Agent {
                 }
                 let tool = self.visible().find(|t| t.name == name).expect("checked when read");
                 let (risk, summary) = (tool.risk, tool.summary_of(&args));
+                if !self.approved && risk == Risk::Write {
+                    // A small edit made before a plan: it counts against what is allowed.
+                    self.small_used += 1;
+                }
                 let call = ToolCall { id: self.next_id, name, args, risk, ask: self.cfg.policy.asks(risk), summary };
                 self.next_id += 1;
                 self.calls += 1;
@@ -760,7 +927,8 @@ impl Agent {
                 Step::Run(call)
             }
             Action::Batch(calls) => {
-                if !self.approved {
+                // Before the plan a batch may only look.
+                if !self.approved && !calls.iter().all(|(name, _)| self.may_look(name)) {
                     return self.bad_reply("make a plan first");
                 }
                 if self.calls >= self.cfg.max_calls {
@@ -785,19 +953,24 @@ impl Agent {
                 Step::Run(first)
             }
             Action::Final(summary, data) => {
-                if self.cfg.check_plan_before_final && !self.confirmed && self.approved && (self.calls as usize) + 1 < self.plan.len() {
+                // Calls made before the plan (looking, small edits) are not steps of it.
+                let made = self.calls - self.calls_before_plan;
+                if self.cfg.check_plan_before_final && !self.confirmed && self.approved && (made as usize) + 1 < self.plan.len() {
                     self.confirmed = true;
-                    self.trace.push(Event { kind: "check", text: format!("{} calls for a plan of {} steps", self.calls, self.plan.len()) });
+                    self.trace.push(Event { kind: "check", text: format!("{} calls for a plan of {} steps", made, self.plan.len()) });
                     self.turns.push(Turn::Model(raw.trim().to_owned()));
                     self.turns.push(Turn::Result(format!(
                         "You said you were done, but only {} tool call{} were made for a plan of {} steps. Compare with the approved plan: do any step not yet done, or reply with the final again if everything is done.",
-                        self.calls,
-                        if self.calls == 1 { "" } else { "s" },
+                        made,
+                        if made == 1 { "" } else { "s" },
                         self.plan.len()
                     )));
                     return self.ask();
                 }
                 self.trace.push(Event { kind: "final", text: summary.clone() });
+                if self.cfg.chat {
+                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                }
                 self.final_data = data;
                 self.finish(Stop::Done, summary)
             }
@@ -938,8 +1111,36 @@ impl Agent {
             s.push_str(self.cfg.instructions.trim());
             s.push_str("\n\n");
         }
-        s.push_str("You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.\n");
-        if self.cfg.require_plan {
+        if self.cfg.chat {
+            s.push_str("You talk with a person and do what they ask, one step at a time. The conversation so far is below; what the person said last is what to answer now. Reply with exactly one JSON object and nothing else: no code fences, no explanation.\n");
+        } else {
+            s.push_str("You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.\n");
+        }
+        if self.cfg.require_plan && (self.cfg.look_first || self.cfg.small_edits > 0) {
+            // What may come before the plan, in words.
+            let mut free: Vec<String> = Vec::new();
+            if self.cfg.look_first {
+                free.push("look with the read-only tools below".into());
+                if !self.skills.is_empty() {
+                    free.push("load skills".into());
+                }
+                if self.questions_on {
+                    free.push("ask the person questions".into());
+                }
+            }
+            if self.cfg.small_edits > 0 {
+                free.push(format!("make up to {} small changes that need no plan", self.cfg.small_edits));
+            }
+            let list = match free.as_slice() {
+                [only] => only.clone(),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                [] => String::new(),
+            };
+            s.push_str(&format!(
+                "Until the plan is approved you may {list}. Anything else needs a plan first: reply {{\"plan\":[\"short step\", ...]}} with at most {} steps; it is carried out once the person approves it.\nEach reply is one tool call, a plan or the end:\n",
+                self.cfg.max_plan_steps
+            ));
+        } else if self.cfg.require_plan {
             s.push_str(&format!("First reply: {{\"plan\":[\"short step\", ...]}} with at most {} steps.\nAfter the plan is approved, each reply is one tool call or the end:\n", self.cfg.max_plan_steps));
         } else {
             s.push_str("Each reply is a plan, one tool call, or the end:\n  {\"plan\":[\"short step\", ...]}\n");
@@ -954,7 +1155,11 @@ impl Agent {
                 self.cfg.max_batch
             ));
         }
-        s.push_str("  {\"final\":\"one or two sentences on what was done\"}\n");
+        s.push_str(if self.cfg.chat {
+            "  {\"final\":\"your reply to the person: an answer, your questions, or what was done\"}\n"
+        } else {
+            "  {\"final\":\"one or two sentences on what was done\"}\n"
+        });
         if !self.skills.is_empty() {
             s.push_str("Skills you can load with use_skill:\n");
             for k in &self.skills {
@@ -966,9 +1171,13 @@ impl Agent {
     }
 
     fn prompt(&self) -> String {
-        let mut s = format!("Task: {}\n", self.task);
+        // A conversation has no single task: its transcript, which ends with what the person said last, says it.
+        let chat = self.cfg.chat;
+        let mut s = if chat { String::new() } else { format!("Task: {}\n", self.task) };
         if !self.context.is_empty() {
-            s.push('\n');
+            if !chat {
+                s.push('\n');
+            }
             s.push_str(&self.context);
             s.push('\n');
         }
@@ -986,7 +1195,7 @@ impl Agent {
             }
         }
         if !self.summary.is_empty() {
-            s.push_str(&format!("\nSummary of the earlier steps:\n{}\n", self.summary));
+            s.push_str(&format!("\nSummary of the earlier {}:\n{}\n", if chat { "conversation" } else { "steps" }, self.summary));
         }
         let lines: Vec<String> = self
             .turns
@@ -994,23 +1203,16 @@ impl Agent {
             .map(|t| match t {
                 Turn::Model(m) => format!("You: {m}"),
                 Turn::Result(r) => format!("Result: {r}"),
+                Turn::Person(m) => format!("Person: {m}"),
             })
             .collect();
-        // Keep the newest turns that fit, but never fewer than two, and never start on a result.
-        let (mut keep, mut size) = (0, 0);
-        for l in lines.iter().rev() {
-            if size + l.len() > self.cfg.history_chars && keep >= 2 {
-                break;
-            }
-            size += l.len();
-            keep += 1;
-        }
-        let mut from = lines.len() - keep;
-        while from > 0 && matches!(self.turns[from], Turn::Result(_)) {
-            from -= 1;
-        }
+        let from = self.window_start();
         if from > 0 {
-            s.push_str("\n(earlier steps left out)\n");
+            s.push_str(if chat { "\n(earlier part of the conversation left out)\n" } else { "\n(earlier steps left out)\n" });
+        }
+        // What the person said last is always in front of the model, however many steps came after it.
+        if chat && self.last_person().is_none_or(|p| p < from) {
+            s.push_str(&format!("\nThe person's latest message, from before the steps below: {}\n", self.task));
         }
         if from < lines.len() {
             s.push('\n');
@@ -1018,7 +1220,11 @@ impl Agent {
             s.push('\n');
         }
         s.push_str(if self.cfg.require_plan && !self.approved {
-            "\nReply with the plan."
+            if self.cfg.look_first || self.cfg.small_edits > 0 {
+                "\nReply with a tool call, the plan, or the final."
+            } else {
+                "\nReply with the plan."
+            }
         } else {
             "\nReply with the next tool call, or the final."
         });
@@ -1036,6 +1242,7 @@ impl Agent {
             .map(|t| match t {
                 Turn::Model(m) => json!(["m", m]),
                 Turn::Result(r) => json!(["r", r]),
+                Turn::Person(p) => json!(["p", p]),
             })
             .collect();
         let (phase, call, outcome) = match &self.phase {
@@ -1050,6 +1257,7 @@ impl Agent {
         json!({
             "v": 1, "task": self.task, "context": self.context, "plan": self.plan,
             "approved": self.approved, "confirmed": self.confirmed, "calls": self.calls,
+            "calls_before_plan": self.calls_before_plan, "small_used": self.small_used,
             "next_id": self.next_id, "bad": self.bad, "turns": turns, "summary": self.summary, "memory": self.memory, "new_notes": self.new_notes, "memory_on": self.memory_on, "since": self.since_summary, "loaded": self.loaded,
             "batch_reply": self.batch_reply,
             "questions_on": self.questions_on, "pending_raw": self.pending_raw,
@@ -1076,6 +1284,8 @@ impl Agent {
         a.approved = v["approved"].as_bool().unwrap_or(false);
         a.confirmed = v["confirmed"].as_bool().unwrap_or(false);
         a.calls = v["calls"].as_u64().unwrap_or(0) as u32;
+        a.calls_before_plan = v["calls_before_plan"].as_u64().unwrap_or(0) as u32;
+        a.small_used = v["small_used"].as_u64().unwrap_or(0) as u32;
         a.next_id = v["next_id"].as_u64().unwrap_or(1) as u32;
         a.bad = v["bad"].as_u64().unwrap_or(0) as u32;
         a.summary = text("summary");
@@ -1114,7 +1324,11 @@ impl Agent {
         }
         for t in v["turns"].as_array().into_iter().flatten() {
             let body = t[1].as_str().unwrap_or("").to_owned();
-            a.turns.push(if t[0] == "m" { Turn::Model(body) } else { Turn::Result(body) });
+            a.turns.push(match t[0].as_str() {
+                Some("m") => Turn::Model(body),
+                Some("p") => Turn::Person(body),
+                _ => Turn::Result(body),
+            });
         }
         a.phase = match v["phase"].as_str().unwrap_or("") {
             "model" => Phase::Model,
