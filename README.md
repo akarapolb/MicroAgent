@@ -150,6 +150,20 @@ The agent handles `use_skill` itself (there is nothing for your app to run), a t
 - **Specialists side by side.** `delegate` calls may share a `{"tools":[...]}` reply (see below); the host drives each child agent (`start_child`) at the same time.
 - **Streaming the answer.** `FinalStream` pulls the text of `{"final":"..."}` out of a reply while it is still arriving, decoding escapes as they complete: `let text = stream.feed(chunk);`.
 
+## Pictures a tool gives back
+
+A tool can give back pictures with its words, so a model that can see them checks its own work: a page as it is drawn, a chart it made.
+
+```rust
+fn run_tool(&mut self, call: &ToolCall) -> ToolOutput {
+    let png = draw_page(&call.args); // base64, as your model call expects
+    ToolOutput::ok("Page 3 as it is drawn:")
+        .with_pictures(vec![Attachment { name: "page-3.png".into(), mime: "image/png".into(), data: png }])
+}
+```
+
+The next `ModelRequest` carries it in `pictures`, with its place in the prompt: right after a line that names it, `[picture: page-3.png]`, under the result's words. `request.parts()` cuts the prompt there into text and pictures, in order, for a model call that takes a message as a list of parts (text blocks and image blocks); a model that reads words only sees the lines. A picture stays in view with its result, but only the newest `Config::max_pictures` are shown (4 by default; a picture costs a model far more than words): an older one's line says it is no longer shown, and it is dropped, from the snapshot too. `agent.forget_pictures()` drops them all, for an app that changed what a picture may show. A summary request carries none.
+
 ## Several calls at once
 
 Lookups that don't depend on each other can come in one reply. Set `Config::max_batch` above 1 (default 1, one call per reply) and the model may answer `{"tools":[{"tool":"read","args":{..}},{"tool":"read","args":{..}}]}`:

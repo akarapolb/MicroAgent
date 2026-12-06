@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
+use crate::agent::Attachment;
+
 /// How much a tool can hurt, from safest to riskiest. The [`Policy`] says which ones need a yes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
@@ -276,26 +278,40 @@ pub struct ToolCall {
     pub summary: String,
 }
 
-/// What a tool gave back, as text the model reads.
+/// What a tool gave back: text the model reads, and pictures for a model that can see them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolOutput {
     pub text: String,
     pub ok: bool,
+    /// Pictures that go with the text (a page as it is drawn, a chart, a photo), given with
+    /// [`ToolOutput::with_pictures`]. Each goes to the model right after the result's words, in
+    /// [`crate::ModelRequest::pictures`], as long as it is among the newest
+    /// [`crate::Config::max_pictures`]; the words name each picture, so a model that cannot see them
+    /// still knows one was there.
+    pub pictures: Vec<Attachment>,
 }
 
 impl ToolOutput {
     pub fn ok(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { text: text.into(), ok: true }
+        ToolOutput { text: text.into(), ok: true, pictures: Vec::new() }
     }
 
     /// The tool could not do it. The model is told why and can try something else.
     pub fn error(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { text: text.into(), ok: false }
+        ToolOutput { text: text.into(), ok: false, pictures: Vec::new() }
     }
 
     /// The person said no.
     pub fn declined() -> ToolOutput {
-        ToolOutput { text: "The person declined this action. Do not try it again; finish or choose another way.".into(), ok: false }
+        ToolOutput { text: "The person declined this action. Do not try it again; finish or choose another way.".into(), ok: false, pictures: Vec::new() }
+    }
+
+    /// The same output with pictures that go with its text, for a model that can see them: a page
+    /// as it is drawn, so the model can check its own work. `data` is what your model call expects
+    /// (base64 for most). Give each a name the text can refer to, such as `page-3.png`.
+    pub fn with_pictures(mut self, pictures: Vec<Attachment>) -> ToolOutput {
+        self.pictures = pictures;
+        self
     }
 
     pub(crate) fn for_model(&self) -> String {

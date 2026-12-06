@@ -78,6 +78,10 @@ pub struct Config {
     /// are kept as a transcript the model sees, so the agent can carry on after it has finished
     /// ([`Agent::say`]). Off by default: one task, as before.
     pub chat: bool,
+    /// The most pictures from tool results ([`crate::ToolOutput::with_pictures`]) the model is
+    /// shown at once: the newest. Older ones are dropped, from the snapshot too, and the words say
+    /// where they were. 4 by default; pictures cost a model far more than words.
+    pub max_pictures: usize,
 }
 
 impl Default for Config {
@@ -99,6 +103,7 @@ impl Default for Config {
             small_edits: 0,
             question_help: String::new(),
             chat: false,
+            max_pictures: 4,
         }
     }
 }
@@ -113,6 +118,53 @@ pub struct ModelRequest {
     /// Files that go with the task (images, a scan), given to [`Agent::start_with`]. Send them
     /// to a model that can read them, in whatever shape it takes.
     pub attachments: Vec<Attachment>,
+    /// Pictures that tool results gave back ([`crate::ToolOutput::with_pictures`]), in the order
+    /// they come in `prompt`, each with its place there: right after the line that names it
+    /// (`[picture: page-3.png]`), under its result's words. Send them in place to a model that takes
+    /// a message in parts ([`ModelRequest::parts`] cuts the prompt for you), or after the prompt; a
+    /// model that cannot see pictures reads only the lines. Empty when no picture is in view.
+    pub pictures: Vec<Placed>,
+}
+
+/// A picture in a [`ModelRequest`], and where it goes in the prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// A byte offset in [`ModelRequest::prompt`], on a character boundary: the picture comes
+    /// after the text before it.
+    pub at: usize,
+    pub picture: Attachment,
+}
+
+/// One piece of a [`ModelRequest`]'s prompt, as [`ModelRequest::parts`] gives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part<'a> {
+    Text(&'a str),
+    Picture(&'a Attachment),
+}
+
+impl ModelRequest {
+    /// The prompt cut where its pictures go: text and pictures in order, for a model that takes a
+    /// message as a list of parts (text blocks and image blocks). Without pictures it is the prompt
+    /// alone. No empty text comes between two pictures.
+    pub fn parts(&self) -> Vec<Part<'_>> {
+        let mut out = Vec::new();
+        let mut from = 0;
+        for p in &self.pictures {
+            let at = p.at.clamp(from, self.prompt.len());
+            if !self.prompt.is_char_boundary(at) {
+                continue;
+            }
+            if at > from {
+                out.push(Part::Text(&self.prompt[from..at]));
+            }
+            out.push(Part::Picture(&p.picture));
+            from = at;
+        }
+        if from < self.prompt.len() || out.is_empty() {
+            out.push(Part::Text(&self.prompt[from..]));
+        }
+        out
+    }
 }
 
 /// A file that goes with a task: an image, a scan, a document the model should look at.
@@ -200,9 +252,63 @@ pub struct Event {
 #[derive(Clone, Debug)]
 enum Turn {
     Model(String),
-    Result(String),
+    /// A result, or anything else the model is told, with the pictures a tool gave back.
+    Result(String, Vec<Kept>),
     /// What the person said (only with [`Config::chat`]).
     Person(String),
+}
+
+/// A picture kept with a result: where its line goes in the result's text, and the picture. Its
+/// data is emptied once it is no longer shown (older than the newest [`Config::max_pictures`]).
+#[derive(Clone, Debug)]
+struct Kept {
+    at: usize,
+    file: Attachment,
+}
+
+/// A result's turn with no pictures.
+fn told(text: String) -> Turn {
+    Turn::Result(text, Vec::new())
+}
+
+/// How long the lines that name a result's pictures are, for the history's size.
+fn lines_len(pics: &[Kept]) -> usize {
+    pics.iter().map(|p| picture_line(&p.file.name, true).len()).sum()
+}
+
+/// The line that names a picture in the model's text.
+fn picture_line(name: &str, shown: bool) -> String {
+    if shown {
+        format!("\n[picture: {name}]")
+    } else {
+        format!("\n[picture: {name}, no longer shown]")
+    }
+}
+
+/// A result's text with the line of each of its pictures, all marked shown or all not: for the
+/// trace and for a summary.
+fn with_lines(text: &str, pics: &[Kept], shown: bool) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    for p in pics {
+        let at = place(text, p.at, from);
+        out.push_str(&text[from..at]);
+        out.push_str(&picture_line(&p.file.name, shown));
+        from = at;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// Where a picture's line goes in a result's text: its own place, kept in order and on a character
+/// boundary (the end of the text when a snapshot gave a place that is not).
+fn place(text: &str, at: usize, from: usize) -> usize {
+    let at = at.clamp(from, text.len());
+    if text.is_char_boundary(at) {
+        at
+    } else {
+        text.len()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -260,9 +366,10 @@ pub struct Agent {
     summary: String,
     phase: Phase,
     trace: Vec<Event>,
-    /// The calls of the current batch still to run, and the results of those already run.
+    /// The calls of the current batch still to run, and the results of those already run (with
+    /// their pictures).
     queue: Vec<ToolCall>,
-    batch_done: Vec<(ToolCall, String)>,
+    batch_done: Vec<(ToolCall, String, Vec<Attachment>)>,
     /// The reply that asked for the batch, kept for the history.
     batch_reply: String,
 }
@@ -470,7 +577,7 @@ impl Agent {
         }
         self.trace.push(Event { kind: "answer", text: text.trim().to_owned() });
         self.turns.push(Turn::Model(std::mem::take(&mut self.pending_raw)));
-        self.turns.push(Turn::Result(format!("The person answered: {}", text.trim())));
+        self.turns.push(told(format!("The person answered: {}", text.trim())));
         self.ask()
     }
 
@@ -507,7 +614,7 @@ impl Agent {
         // A skill whose text is no longer in front of the model is read again if it is wanted.
         let from = self.window_start();
         let turns = &self.turns;
-        self.loaded.retain(|n| turns.iter().skip(from).any(|t| matches!(t, Turn::Result(r) if r.starts_with(&format!("Skill {n}:")))));
+        self.loaded.retain(|n| turns.iter().skip(from).any(|t| matches!(t, Turn::Result(r, _) if r.starts_with(&format!("Skill {n}:")))));
         self.ask()
     }
 
@@ -553,7 +660,7 @@ impl Agent {
         self.approved = true;
         self.calls_before_plan = self.calls;
         if self.cfg.chat {
-            self.turns.push(Turn::Result("The person approved the plan. Carry it out.".into()));
+            self.turns.push(told("The person approved the plan. Carry it out.".into()));
         }
         self.ask()
     }
@@ -567,28 +674,72 @@ impl Agent {
             return self.resume();
         }
         let text = out.for_model();
-        self.trace.push(Event { kind: "result", text: text.clone() });
+        let pictures = out.pictures;
+        // Each picture's line goes after the result's words.
+        let kept = |text: &str| -> Vec<Kept> { pictures.iter().map(|p| Kept { at: text.len(), file: p.clone() }).collect() };
+        self.trace.push(Event { kind: "result", text: with_lines(&text, &kept(&text), true) });
         if !self.batch_reply.is_empty() {
-            self.batch_done.push((call, text));
+            self.batch_done.push((call, text, pictures));
             if !self.queue.is_empty() {
                 let next = self.queue.remove(0);
                 self.phase = Phase::Tool(next.clone());
                 return Step::Run(next);
             }
-            // The whole batch has run: one turn for the reply, one for all its results.
-            let results: Vec<String> = self
-                .batch_done
-                .drain(..)
-                .enumerate()
-                .map(|(i, (c, r))| format!("{}. {} {}\n{r}", i + 1, c.name, c.args))
-                .collect();
+            // The whole batch has run: one turn for the reply, one for all its results, each call's
+            // pictures under its own result.
+            let (mut joined, mut pics) = (String::new(), Vec::new());
+            for (i, (c, r, shown)) in self.batch_done.drain(..).enumerate() {
+                if i > 0 {
+                    joined.push_str("\n\n");
+                }
+                joined.push_str(&format!("{}. {} {}\n{r}", i + 1, c.name, c.args));
+                pics.extend(shown.into_iter().map(|file| Kept { at: joined.len(), file }));
+            }
             self.turns.push(Turn::Model(std::mem::take(&mut self.batch_reply)));
-            self.turns.push(Turn::Result(results.join("\n\n")));
+            self.turns.push(Turn::Result(joined, pics));
+            self.keep_newest_pictures();
             return self.ask();
         }
         self.turns.push(Turn::Model(json!({"tool": call.name, "args": call.args}).to_string()));
-        self.turns.push(Turn::Result(text));
+        let pics = kept(&text);
+        self.turns.push(Turn::Result(text, pics));
+        self.keep_newest_pictures();
         self.ask()
+    }
+
+    /// Drops every picture tool results gave back, leaving the lines that name them: for an app
+    /// that changed what a picture may show (a new rule about what must not leave the device), or
+    /// that keeps its snapshots small. Later results bring pictures as before.
+    pub fn forget_pictures(&mut self) {
+        for t in &mut self.turns {
+            if let Turn::Result(_, pics) = t {
+                for p in pics {
+                    p.file.data.clear();
+                }
+            }
+        }
+        for (_, _, pics) in &mut self.batch_done {
+            for p in pics {
+                p.data.clear();
+            }
+        }
+    }
+
+    /// Keeps the data of the newest [`Config::max_pictures`] pictures only: older ones are never
+    /// shown again, so they are not carried (nor kept in the snapshot).
+    fn keep_newest_pictures(&mut self) {
+        let mut left = self.cfg.max_pictures;
+        for t in self.turns.iter_mut().rev() {
+            if let Turn::Result(_, pics) = t {
+                for p in pics.iter_mut().rev().filter(|p| !p.file.data.is_empty()) {
+                    if left > 0 {
+                        left -= 1;
+                    } else {
+                        p.file.data.clear();
+                    }
+                }
+            }
+        }
     }
 
     /// The summary the model wrote for a [`Step::Summarize`]. The summarised steps are dropped
@@ -627,7 +778,7 @@ impl Agent {
         if !ended_well {
             return self.resume();
         }
-        self.turns.push(Turn::Result(why.trim().to_owned()));
+        self.turns.push(told(why.trim().to_owned()));
         self.trace.push(Event { kind: "check", text: why.trim().to_owned() });
         self.ask()
     }
@@ -701,7 +852,8 @@ impl Agent {
 
     fn len_of(t: &Turn) -> usize {
         match t {
-            Turn::Model(s) | Turn::Result(s) | Turn::Person(s) => s.len() + 8,
+            Turn::Model(s) | Turn::Person(s) => s.len() + 8,
+            Turn::Result(s, pics) => s.len() + 8 + lines_len(pics),
         }
     }
 
@@ -718,7 +870,7 @@ impl Agent {
             // The length of the line the model reads: its label and the text.
             let len = match t {
                 Turn::Model(s) => s.len() + "You: ".len(),
-                Turn::Result(s) => s.len() + "Result: ".len(),
+                Turn::Result(s, pics) => s.len() + "Result: ".len() + lines_len(pics),
                 Turn::Person(s) => s.len() + "Person: ".len(),
             };
             if size + len > self.cfg.history_chars && keep >= 2 {
@@ -728,7 +880,7 @@ impl Agent {
             keep += 1;
         }
         let mut from = self.turns.len() - keep;
-        while from > 0 && matches!(self.turns[from], Turn::Result(_)) {
+        while from > 0 && matches!(self.turns[from], Turn::Result(..)) {
             from -= 1;
         }
         from
@@ -737,7 +889,7 @@ impl Agent {
     /// Whether the text of a loaded skill is still in the history the model is shown.
     fn skill_in_view(&self, name: &str) -> bool {
         let label = format!("Skill {name}:");
-        self.turns.iter().skip(self.window_start()).any(|t| matches!(t, Turn::Result(r) if r.starts_with(&label)))
+        self.turns.iter().skip(self.window_start()).any(|t| matches!(t, Turn::Result(r, _) if r.starts_with(&label)))
     }
 
     /// A call that only looks: a tool that reads, when [`Config::look_first`] is on. Handing work
@@ -785,7 +937,7 @@ impl Agent {
             keep += 1;
         }
         let mut from = self.turns.len() - keep;
-        while from > 0 && matches!(self.turns[from], Turn::Result(_)) {
+        while from > 0 && matches!(self.turns[from], Turn::Result(..)) {
             from -= 1;
         }
         (from > 0).then_some(from)
@@ -801,7 +953,7 @@ impl Agent {
         for t in self.turns.iter().take(n) {
             match t {
                 Turn::Model(m) => p.push_str(&format!("You: {m}\n")),
-                Turn::Result(r) => p.push_str(&format!("Result: {r}\n")),
+                Turn::Result(r, pics) => p.push_str(&format!("Result: {}\n", with_lines(r, pics, false))),
                 Turn::Person(m) => p.push_str(&format!("Person: {m}\n")),
             }
         }
@@ -811,14 +963,14 @@ impl Agent {
         } else {
             "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only."
         };
-        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens }
+        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new() }
     }
 
     fn finish(&mut self, stop: Stop, summary: String) -> Step {
         self.trace.push(Event { kind: "stop", text: stop.label() });
         // A conversation goes on after a task that did not end well: the model is told how it ended.
         if self.cfg.chat && stop != Stop::Done {
-            self.turns.push(Turn::Result(format!("That task ended: {}.", stop.label())));
+            self.turns.push(told(format!("That task ended: {}.", stop.label())));
         }
         let o = Outcome { stop, summary, calls: self.calls, data: std::mem::take(&mut self.final_data) };
         self.phase = Phase::Done(o.clone());
@@ -831,7 +983,7 @@ impl Agent {
         if self.bad > self.cfg.bad_reply_limit {
             return self.finish(Stop::Failed(format!("the model kept giving replies that could not be used ({why})")), String::new());
         }
-        self.turns.push(Turn::Result(format!("Your reply could not be used: {why}. Reply with one JSON object.")));
+        self.turns.push(told(format!("Your reply could not be used: {why}. Reply with one JSON object.")));
         self.ask()
     }
 
@@ -844,13 +996,13 @@ impl Agent {
                     self.plan = steps;
                     if self.cfg.chat {
                         self.turns.push(Turn::Model(raw.trim().to_owned()));
-                        self.turns.push(Turn::Result("The plan is noted. Carry on.".into()));
+                        self.turns.push(told("The plan is noted. Carry on.".into()));
                     }
                     return self.ask();
                 }
                 if self.approved || !self.plan.is_empty() {
                     self.turns.push(Turn::Model(raw.trim().to_owned()));
-                    self.turns.push(Turn::Result("A plan was already approved. Reply with a tool call or the final.".into()));
+                    self.turns.push(told("A plan was already approved. Reply with a tool call or the final.".into()));
                     return self.ask();
                 }
                 if steps.len() > self.cfg.max_plan_steps {
@@ -889,7 +1041,7 @@ impl Agent {
                         }
                     };
                     self.turns.push(Turn::Model(raw.trim().to_owned()));
-                    self.turns.push(Turn::Result(reply));
+                    self.turns.push(told(reply));
                     return self.ask();
                 }
                 if name == ASK_USER {
@@ -907,7 +1059,7 @@ impl Agent {
                     self.memory.push(note.clone());
                     self.new_notes.push(note);
                     self.turns.push(Turn::Model(raw.trim().to_owned()));
-                    self.turns.push(Turn::Result("Noted. It will be remembered for future tasks.".into()));
+                    self.turns.push(told("Noted. It will be remembered for future tasks.".into()));
                     return self.ask();
                 }
                 if self.calls >= self.cfg.max_calls {
@@ -959,7 +1111,7 @@ impl Agent {
                     self.confirmed = true;
                     self.trace.push(Event { kind: "check", text: format!("{} calls for a plan of {} steps", made, self.plan.len()) });
                     self.turns.push(Turn::Model(raw.trim().to_owned()));
-                    self.turns.push(Turn::Result(format!(
+                    self.turns.push(told(format!(
                         "You said you were done, but only {} tool call{} were made for a plan of {} steps. Compare with the approved plan: do any step not yet done, or reply with the final again if everything is done.",
                         made,
                         if made == 1 { "" } else { "s" },
@@ -1102,7 +1254,8 @@ impl Agent {
     // ------------------------------------------------------------ what the model is told
 
     fn request(&self) -> ModelRequest {
-        ModelRequest { system: self.system(), prompt: self.prompt(), max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone() }
+        let (prompt, pictures) = self.prompt();
+        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures }
     }
 
     fn system(&self) -> String {
@@ -1170,7 +1323,8 @@ impl Agent {
         s
     }
 
-    fn prompt(&self) -> String {
+    /// The prompt, and the pictures in it with their places.
+    fn prompt(&self) -> (String, Vec<Placed>) {
         // A conversation has no single task: its transcript, which ends with what the person said last, says it.
         let chat = self.cfg.chat;
         let mut s = if chat { String::new() } else { format!("Task: {}\n", self.task) };
@@ -1197,15 +1351,6 @@ impl Agent {
         if !self.summary.is_empty() {
             s.push_str(&format!("\nSummary of the earlier {}:\n{}\n", if chat { "conversation" } else { "steps" }, self.summary));
         }
-        let lines: Vec<String> = self
-            .turns
-            .iter()
-            .map(|t| match t {
-                Turn::Model(m) => format!("You: {m}"),
-                Turn::Result(r) => format!("Result: {r}"),
-                Turn::Person(m) => format!("Person: {m}"),
-            })
-            .collect();
         let from = self.window_start();
         if from > 0 {
             s.push_str(if chat { "\n(earlier part of the conversation left out)\n" } else { "\n(earlier steps left out)\n" });
@@ -1214,9 +1359,46 @@ impl Agent {
         if chat && self.last_person().is_none_or(|p| p < from) {
             s.push_str(&format!("\nThe person's latest message, from before the steps below: {}\n", self.task));
         }
-        if from < lines.len() {
+        // The pictures shown: the newest in view, up to the limit (a snapshot may hold more).
+        let mut left = self.cfg.max_pictures;
+        let mut shown: Vec<(usize, usize)> = Vec::new();
+        for (ti, t) in self.turns.iter().enumerate().skip(from).rev() {
+            if let Turn::Result(_, pics) = t {
+                for (pi, _) in pics.iter().enumerate().rev().filter(|(_, p)| !p.file.data.is_empty()) {
+                    if left > 0 {
+                        left -= 1;
+                        shown.push((ti, pi));
+                    }
+                }
+            }
+        }
+        let mut placed = Vec::new();
+        if from < self.turns.len() {
             s.push('\n');
-            s.push_str(&lines[from..].join("\n"));
+            for (ti, t) in self.turns.iter().enumerate().skip(from) {
+                if ti > from {
+                    s.push('\n');
+                }
+                match t {
+                    Turn::Model(m) => s.push_str(&format!("You: {m}")),
+                    Turn::Person(m) => s.push_str(&format!("Person: {m}")),
+                    Turn::Result(r, pics) => {
+                        s.push_str("Result: ");
+                        let mut at = 0;
+                        for (pi, p) in pics.iter().enumerate() {
+                            let to = place(r, p.at, at);
+                            s.push_str(&r[at..to]);
+                            at = to;
+                            let on = shown.contains(&(ti, pi));
+                            s.push_str(&picture_line(&p.file.name, on));
+                            if on {
+                                placed.push(Placed { at: s.len(), picture: p.file.clone() });
+                            }
+                        }
+                        s.push_str(&r[at..]);
+                    }
+                }
+            }
             s.push('\n');
         }
         s.push_str(if self.cfg.require_plan && !self.approved {
@@ -1228,7 +1410,7 @@ impl Agent {
         } else {
             "\nReply with the next tool call, or the final."
         });
-        s
+        (s, placed)
     }
 
     // ------------------------------------------------------------ snapshot
@@ -1241,7 +1423,9 @@ impl Agent {
             .iter()
             .map(|t| match t {
                 Turn::Model(m) => json!(["m", m]),
-                Turn::Result(r) => json!(["r", r]),
+                // A picture as [place, name, type, data]; its data is empty once it is no longer shown.
+                Turn::Result(r, pics) if pics.is_empty() => json!(["r", r]),
+                Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, p.file.data])).collect::<Vec<_>>()]),
                 Turn::Person(p) => json!(["p", p]),
             })
             .collect();
@@ -1263,7 +1447,7 @@ impl Agent {
             "questions_on": self.questions_on, "pending_raw": self.pending_raw,
             "attachments": self.attachments.iter().map(|x| json!([x.name, x.mime, x.data])).collect::<Vec<_>>(),
             "queue": self.queue.iter().map(|c| json!({"id": c.id, "name": c.name, "args": c.args})).collect::<Vec<_>>(),
-            "batch_done": self.batch_done.iter().map(|(c, r)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r})).collect::<Vec<_>>(),
+            "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, x.data])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "phase": phase, "call": call, "outcome": outcome,
         })
         .to_string()
@@ -1302,12 +1486,13 @@ impl Agent {
         if v["questions_on"].as_bool().unwrap_or(false) {
             a.add_question_tool();
         }
+        let file_of = |name: &Value, mime: &Value, data: &Value| Attachment {
+            name: name.as_str().unwrap_or("").to_owned(),
+            mime: mime.as_str().unwrap_or("").to_owned(),
+            data: data.as_str().unwrap_or("").to_owned(),
+        };
         for x in v["attachments"].as_array().into_iter().flatten() {
-            a.attachments.push(Attachment {
-                name: x[0].as_str().unwrap_or("").to_owned(),
-                mime: x[1].as_str().unwrap_or("").to_owned(),
-                data: x[2].as_str().unwrap_or("").to_owned(),
-            });
+            a.attachments.push(file_of(&x[0], &x[1], &x[2]));
         }
         let call_of = |c: &Value, a: &Agent| -> Result<ToolCall, String> {
             let name = c["name"].as_str().unwrap_or("");
@@ -1320,14 +1505,18 @@ impl Agent {
         }
         for c in v["batch_done"].as_array().into_iter().flatten() {
             let call = call_of(c, &a)?;
-            a.batch_done.push((call, c["result"].as_str().unwrap_or("").to_owned()));
+            let pics = c["pictures"].as_array().into_iter().flatten().map(|x| file_of(&x[0], &x[1], &x[2])).collect();
+            a.batch_done.push((call, c["result"].as_str().unwrap_or("").to_owned(), pics));
         }
         for t in v["turns"].as_array().into_iter().flatten() {
             let body = t[1].as_str().unwrap_or("").to_owned();
             a.turns.push(match t[0].as_str() {
                 Some("m") => Turn::Model(body),
                 Some("p") => Turn::Person(body),
-                _ => Turn::Result(body),
+                _ => Turn::Result(
+                    body,
+                    t[2].as_array().into_iter().flatten().map(|p| Kept { at: p[0].as_u64().unwrap_or(0) as usize, file: file_of(&p[1], &p[2], &p[3]) }).collect(),
+                ),
             });
         }
         a.phase = match v["phase"].as_str().unwrap_or("") {

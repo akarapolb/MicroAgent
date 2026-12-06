@@ -50,7 +50,7 @@ mod skill;
 mod stream;
 mod tool;
 
-pub use agent::{Agent, Attachment, Config, Event, ModelRequest, Outcome, Step, Stop, ASK_USER, DELEGATE, REMEMBER, USE_SKILL};
+pub use agent::{Agent, Attachment, Config, Event, ModelRequest, Outcome, Part, Placed, Step, Stop, ASK_USER, DELEGATE, REMEMBER, USE_SKILL};
 pub use host::{run, say, Host};
 pub use recipe::{Param, Recipe, Specialist};
 pub use schedule::Trigger;
