@@ -1418,6 +1418,18 @@ impl Agent {
     /// The whole state as JSON text. Keep it anywhere (a file, a database row); after a restart
     /// give it to [`Agent::restore`] and call [`Agent::resume`].
     pub fn snapshot(&self) -> String {
+        self.snapshot_with(true)
+    }
+
+    /// [`Agent::snapshot`] without the data of the pictures tool results gave back, only the lines
+    /// that name them: for an app that keeps its snapshots small, or that must not store what a
+    /// picture shows. Restored from it, an agent shows those pictures as no longer shown.
+    pub fn snapshot_without_pictures(&self) -> String {
+        self.snapshot_with(false)
+    }
+
+    fn snapshot_with(&self, pictures: bool) -> String {
+        let data = |d: &str| if pictures { d.to_owned() } else { String::new() };
         let turns: Vec<Value> = self
             .turns
             .iter()
@@ -1425,7 +1437,7 @@ impl Agent {
                 Turn::Model(m) => json!(["m", m]),
                 // A picture as [place, name, type, data]; its data is empty once it is no longer shown.
                 Turn::Result(r, pics) if pics.is_empty() => json!(["r", r]),
-                Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, p.file.data])).collect::<Vec<_>>()]),
+                Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, data(&p.file.data)])).collect::<Vec<_>>()]),
                 Turn::Person(p) => json!(["p", p]),
             })
             .collect();
@@ -1447,7 +1459,7 @@ impl Agent {
             "questions_on": self.questions_on, "pending_raw": self.pending_raw,
             "attachments": self.attachments.iter().map(|x| json!([x.name, x.mime, x.data])).collect::<Vec<_>>(),
             "queue": self.queue.iter().map(|c| json!({"id": c.id, "name": c.name, "args": c.args})).collect::<Vec<_>>(),
-            "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, x.data])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, data(&x.data)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "phase": phase, "call": call, "outcome": outcome,
         })
         .to_string()

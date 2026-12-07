@@ -162,7 +162,7 @@ fn run_tool(&mut self, call: &ToolCall) -> ToolOutput {
 }
 ```
 
-The next `ModelRequest` carries it in `pictures`, with its place in the prompt: right after a line that names it, `[picture: page-3.png]`, under the result's words. `request.parts()` cuts the prompt there into text and pictures, in order, for a model call that takes a message as a list of parts (text blocks and image blocks); a model that reads words only sees the lines. A picture stays in view with its result, but only the newest `Config::max_pictures` are shown (4 by default; a picture costs a model far more than words): an older one's line says it is no longer shown, and it is dropped, from the snapshot too. `agent.forget_pictures()` drops them all, for an app that changed what a picture may show. A summary request carries none.
+The next `ModelRequest` carries it in `pictures`, with its place in the prompt: right after a line that names it, `[picture: page-3.png]`, under the result's words. `request.parts()` cuts the prompt there into text and pictures, in order, for a model call that takes a message as a list of parts (text blocks and image blocks); a model that reads words only sees the lines. A picture stays in view with its result, but only the newest `Config::max_pictures` are shown (4 by default; a picture costs a model far more than words): an older one's line says it is no longer shown, and it is dropped, from the snapshot too. `agent.forget_pictures()` drops them all, for an app that changed what a picture may show, and `agent.snapshot_without_pictures()` keeps the state without them, for an app that must not store what a picture shows (restored from it, the pictures are no longer shown). A summary request carries none.
 
 ## Several calls at once
 

@@ -132,6 +132,30 @@ fn forgetting_the_pictures_leaves_the_lines_that_named_them() {
 }
 
 #[test]
+fn a_snapshot_without_pictures_keeps_the_lines_only() {
+    let mut agent = Agent::new(Config { max_batch: 2, ..free() }, tools());
+    agent.start("Check pages 1 to 3", "");
+    call(&mut agent, &look(1), ToolOutput::ok("Page 1:").with_pictures(vec![pic("page-1.png", "MQ==")]));
+    // One picture in the history, one given in a batch not yet ended.
+    let Step::Run(two) = agent.reply(r#"{"tools":[{"tool":"look","args":{"page":2}},{"tool":"look","args":{"page":3}}]}"#) else { panic!() };
+    let Step::Run(three) = agent.result(two.id, ToolOutput::ok("Page 2:").with_pictures(vec![pic("page-2.png", "Mg==")])) else { panic!() };
+    let full = agent.snapshot();
+    assert!(full.contains("MQ==") && full.contains("Mg=="), "{full}");
+    let small = agent.snapshot_without_pictures();
+    assert!(!small.contains("MQ==") && !small.contains("Mg=="), "{small}");
+    assert!(small.contains("page-1.png") && small.contains("page-2.png"), "{small}");
+    // The agent itself still has them; one restored from the small snapshot shows them as no longer shown.
+    let mut back = Agent::restore(Config { max_batch: 2, ..free() }, tools(), &small).unwrap();
+    let req = ask_of(back.result(three.id, ToolOutput::ok("Page 3:").with_pictures(vec![pic("page-3.png", "Mw==")])));
+    assert!(req.prompt.contains("Result: Page 1:\n[picture: page-1.png, no longer shown]"), "{}", req.prompt);
+    assert!(req.prompt.contains("Page 2:\n[picture: page-2.png, no longer shown]"), "{}", req.prompt);
+    let names: Vec<&str> = req.pictures.iter().map(|p| p.picture.name.as_str()).collect();
+    assert_eq!(names, vec!["page-3.png"]);
+    let req = ask_of(agent.result(three.id, ToolOutput::ok("Page 3:").with_pictures(vec![pic("page-3.png", "Mw==")])));
+    assert_eq!(req.pictures.len(), 3);
+}
+
+#[test]
 fn a_batchs_pictures_each_follow_their_own_calls_result() {
     let mut agent = Agent::new(Config { max_batch: 2, ..free() }, tools());
     agent.start("Check pages 1 and 2", "");
