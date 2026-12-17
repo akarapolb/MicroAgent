@@ -9,12 +9,15 @@
 //!   event, always with an end date.
 //! - [`Job`] is the form of a job: when it starts, what it does, what it may do without asking,
 //!   and its limits. Anything this version does not know is refused.
+//! - [`Book`] is the check: is a job due, is it allowed, is it already running?
 
+mod book;
 mod clock;
 mod event;
 mod job;
 mod wait;
 
+pub use book::{Book, Check, Running, State, Why};
 pub use clock::{local_day, when_text, DAY, HOUR, MINUTE};
 pub use event::{glob, Event, Watch};
 pub use job::{permission, Job, Late, Limits, Start, MAX_CALLS, MAX_JOB_DAYS, MAX_PER_DAY};
