@@ -30,8 +30,13 @@
 //! |---|---|
 //! | `app` | The app's name: its program's name in lower case, without `.exe` |
 //! | `window` | The title of the app's window in front |
+//! | `appName` | The name the app shows, like `Microsoft Excel` |
 //! | `control` | The control the call is for: found by name, under the point, or with the keyboard. See below |
 //! | `point` | For a call at a point: `{"x", "y"}` |
+//! | `file` | The file open in the window, as a full path; `""` for one never saved |
+//! | `selection` | What is selected: `{"kind": "files" \| "cells" \| "text", "items": [names]}` |
+//! | `dialog` | A dialog of the app that is open: `{"title", "text", "kind": "save" \| "open" \| "print" \| "confirm", "default": the button Enter presses, "file": the full path a Save As would write, "exists": whether that file exists, "printer"}` |
+//! | `signin` | `true` on a sign-in window |
 //!
 //! A control is an object, from the app's own accessibility tree (UI Automation on Windows):
 //!
@@ -45,7 +50,31 @@
 //! | `path` | For a file in a list: its full path |
 //! | `risk` | The driver's own reasons to be careful, as a list of sentences |
 //!
+//! | `inDialog` | `true` for a control of the open dialog |
+//!
 //! For `computer_steps`, `steps` holds one object per step, each with its `control`.
+//!
+//! ## What a call does
+//!
+//! - Saving the open file (Save, Ctrl+S) changes it. Save As only opens its dialog; that dialog's
+//!   Save makes a file, or overwrites one when `exists` is true. Not knowing is not harmless.
+//! - Delete, Don't Save, and the Delete key on files delete; the Delete key on cells or text edits.
+//! - Share, Send, Email, Print and a link that leaves the app send.
+//! - A button of a dialog is judged by the dialog: "replace?" overwrites, "delete?" deletes, No and
+//!   Cancel only act. When the person has just allowed an overwrite or a deletion, the app's own
+//!   "are you sure?" about the same file only confirms it, and does not ask a second time.
+//! - While a dialog is open, a click or typing anywhere else is refused: the model answers the
+//!   dialog first.
+//! - The same thing (the same click, keys or text, in the same app) is done at most twice in a
+//!   task ([`Computer::repeat_limit`]); the next try is refused, as the browser refuses a third
+//!   "Add to cart".
+//!
+//! ## Just before acting
+//!
+//! A window can change between the judgement and the click: a dialog opens, another window comes
+//! to the front, a control moves under the point. The driver looks again just before acting and
+//! calls [`still_same`] with `judged.inspected` and what it sees now; when it is not the same, it
+//! does nothing and calls [`microagent::Agent::changed`], and the call is judged again.
 //!
 //! Every field is optional. A control the driver could not read is left out: then a click on it,
 //! or at a bare point, is unclear and asks. What the model says is at a point (`label`) is shown
@@ -82,8 +111,21 @@ pub use words::{says, Says};
 /// The extension's name: also what a permission for an app is given to.
 pub const NAME: &str = "computer";
 
+/// How many times one task may do the same thing in an app, before the next try is refused.
+pub const REPEAT_LIMIT: u32 = 2;
+
+/// What a call that the person allowed did, which the app's next dialog may ask to confirm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    pub app: String,
+    pub effect: microagent::Effect,
+    /// The files it was about, by name.
+    pub names: Vec<String>,
+    pub title: String,
+}
+
 /// Computer use as an extension of the gate.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Computer {
     /// The app the last call was in.
     app: String,
@@ -91,11 +133,41 @@ pub struct Computer {
     blocked: Vec<String>,
     /// Apps the computer only looks at, beside the browsers.
     view_only: Vec<String>,
+    /// Each thing done in this task that is not a look or a move, and how often.
+    done: Vec<(String, u32)>,
+    repeat_limit: u32,
+    /// What the last call did that the app may ask to confirm.
+    confirming: Option<Confirm>,
+}
+
+impl Default for Computer {
+    fn default() -> Computer {
+        Computer { app: String::new(), blocked: Vec::new(), view_only: Vec::new(), done: Vec::new(), repeat_limit: REPEAT_LIMIT, confirming: None }
+    }
+}
+
+/// What makes two calls "the same thing": the tool, and everything the person would be shown.
+fn same_key(j: &Judged) -> Option<String> {
+    let k = j.judgement.facts.iter().find(|f| f.name == "Key").map(|f| f.value.as_str()).unwrap_or("");
+    if j.judgement.only_looks() || j.tool == "computer_move" || judge::MOVES.contains(&k) {
+        return None;
+    }
+    let facts: Vec<String> = j.judgement.facts.iter().filter(|f| f.name != "Window").map(|f| format!("{}={}", f.name, f.value)).collect();
+    Some(format!("{}|{}|{}|{}", j.judgement.place, j.tool, j.judgement.title, facts.join("|")))
 }
 
 impl Computer {
     pub fn new() -> Computer {
         Computer::default()
+    }
+
+    /// How many times one task may do the same thing in an app (the same click, the same keys,
+    /// the same text in the same box); [`REPEAT_LIMIT`] unless set. The next try is refused, so
+    /// a model that loops on a button stops, as the browser stops at a third "Add to cart".
+    /// Looking, moving the pointer and keys that only move are not counted. Never below 1.
+    pub fn repeat_limit(mut self, n: u32) -> Computer {
+        self.repeat_limit = n.max(1);
+        self
     }
 
     /// Apps the agent may not use at all, not even look at: a bank's app, a broker's, a
@@ -157,10 +229,10 @@ impl Extension for Computer {
     }
 
     fn judge(&self, call: &Proposed, facts: &Value, _ctx: &Context) -> Judgement {
-        judge::judge(call, facts, &self.app)
+        judge::judge(call, facts, &self.app, self.confirming.as_ref())
     }
 
-    fn guard(&self, call: &Judged, _args: &Value, _ctx: &Context) -> Verdict {
+    fn guard(&self, call: &Judged, args: &Value, _ctx: &Context) -> Verdict {
         if call.extension != NAME {
             return Verdict::free();
         }
@@ -175,6 +247,21 @@ impl Extension for Computer {
             let why = if apps::is_browser(app) { "it is a browser: the agent only looks at it. Use the browser's own tools for a web page" } else { "the person allowed the agent only to look at it" };
             return Verdict::new(Level::Refuse, &format!("{app} is view only: {why}"));
         }
+        // While a dialog is open, the app answers nothing else: a click behind it would land on
+        // whatever the dialog covers.
+        let dialog = &call.inspected["dialog"];
+        if dialog.is_object() && outside_dialog(call, args) {
+            let title = dialog["title"].as_str().unwrap_or("");
+            let words = dialog["text"].as_str().unwrap_or("");
+            return Verdict::new(Level::Refuse, &format!("a dialog is open in {app}: \"{title}\" ({words}). Answer it first, by a control in it, or with Enter or Escape"));
+        }
+        if let Some(key) = same_key(call) {
+            let n = self.done.iter().find(|(k, _)| *k == key).map_or(0, |d| d.1);
+            if n >= self.repeat_limit {
+                let times = if n == 1 { "once".to_owned() } else { format!("{n} times") };
+                return Verdict::new(Level::Refuse, &format!("this task already did this {times}: {}. Do not do it again: take a picture of {app} to check whether it worked", call.judgement.title));
+            }
+        }
         Verdict::free()
     }
 
@@ -183,13 +270,39 @@ impl Extension for Computer {
         if !j.judgement.place.is_empty() {
             self.app = j.judgement.place.clone();
         }
+        self.confirming = None;
+        if out.ok {
+            if let Some(key) = same_key(j) {
+                match self.done.iter_mut().find(|(k, _)| *k == key) {
+                    Some(d) => d.1 += 1,
+                    None => self.done.push((key, 1)),
+                }
+            }
+            // An overwrite or a deletion the person allowed: the app's dialog that asks "are you
+            // sure?" about the same files next only confirms it.
+            let e = &j.judgement.effects;
+            let effect = [microagent::Effect::Overwrite, microagent::Effect::Delete].into_iter().find(|x| e.contains(x));
+            if let Some(effect) = effect {
+                let names: Vec<String> = j
+                    .judgement
+                    .facts
+                    .iter()
+                    .filter(|f| matches!(f.name.as_str(), "File" | "Items"))
+                    .flat_map(|f| f.value.split(", ").map(|v| judge::base(v).to_owned()).collect::<Vec<_>>())
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                if !names.is_empty() {
+                    self.confirming = Some(Confirm { app: j.judgement.place.clone(), effect, names, title: j.judgement.title.clone() });
+                }
+            }
+        }
         // What an app shows is from outside, and private to that app, unless the driver says more.
         let marks = out.marks.clone().unwrap_or_else(|| if j.judgement.place.is_empty() { Marks::both() } else { Marks::private_to(&j.judgement.place) });
         out.marked(marks)
     }
 
     fn save(&self) -> Value {
-        json!({"app": self.app})
+        json!({"app": self.app, "done": self.done.iter().map(|(k, n)| json!([k, n])).collect::<Vec<_>>()})
     }
 
     fn load(&mut self, saved_by: &str, state: &Value) -> Result<(), String> {
@@ -197,7 +310,23 @@ impl Extension for Computer {
             return Err(format!("cannot read computer state saved by version {saved_by}"));
         }
         self.app = state["app"].as_str().unwrap_or("").to_owned();
+        self.done = state["done"].as_array().into_iter().flatten().map(|d| (d[0].as_str().unwrap_or("").to_owned(), d[1].as_u64().unwrap_or(0) as u32)).collect();
         Ok(())
+    }
+}
+
+/// Whether a call reaches past the app's open dialog: a click or typing on a control that is not
+/// in it, or at a point where nothing of it is.
+fn outside_dialog(call: &Judged, args: &Value) -> bool {
+    let f = &call.inspected;
+    let in_dialog = |v: &Value| v["control"]["inDialog"].as_bool() == Some(true);
+    match call.tool.as_str() {
+        "computer_click_control" | "computer_click" | "computer_double_click" | "computer_right_click" | "computer_type" => !in_dialog(f),
+        "computer_steps" => {
+            let given: Vec<&Value> = f["steps"].as_array().into_iter().flatten().collect();
+            args["steps"].as_array().into_iter().flatten().enumerate().any(|(i, s)| matches!(s["do"].as_str(), Some("click_control") | Some("type")) && !given.get(i).is_some_and(|g| in_dialog(g)))
+        }
+        _ => false,
     }
 }
 

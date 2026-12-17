@@ -3,9 +3,10 @@
 use microagent::{Effect, Judgement, Proposed, Sends};
 use serde_json::Value;
 
-use crate::app_place;
 use crate::fields;
-use crate::words::{says, Says};
+use crate::words::{says, Says, DELETE, SAVE, SEND};
+use crate::{app_place, Confirm};
+use microagent_browser::has_word;
 
 /// A text fact, trimmed; empty when missing.
 pub(crate) fn text<'v>(v: &'v Value, key: &str) -> &'v str {
@@ -17,6 +18,8 @@ pub(crate) struct Win<'a> {
     /// The app: the place of the call.
     pub app: String,
     pub facts: &'a Value,
+    /// What the last call did that an app's dialog may ask to confirm.
+    pub confirming: Option<&'a Confirm>,
 }
 
 impl Win<'_> {
@@ -54,13 +57,13 @@ pub(crate) fn effects_of(said: Option<Says>) -> (Effect, Sends) {
     }
 }
 
-pub(crate) fn judge(call: &Proposed, facts: &Value, last_app: &str) -> Judgement {
+pub(crate) fn judge(call: &Proposed, facts: &Value, last_app: &str, confirming: Option<&Confirm>) -> Judgement {
     let a = &call.args;
     let mut app = app_place(a, facts);
     if app.is_empty() && call.tool != "computer_apps" {
         app = last_app.to_owned();
     }
-    let w = Win { app, facts };
+    let w = Win { app, facts, confirming };
     let j = judge_in(call, &w);
     // What the model said is there can make a call stricter, never milder: it is not the app's word.
     let label = text(a, "label");
@@ -158,7 +161,10 @@ pub(crate) fn click(c: &Value, verb: &str, w: &Win) -> Judgement {
         // Signing in sends what the person typed: they do it themselves.
         return w.judgement(&title, &[Effect::Secret]).fact("Button", shown).fact("Kind", "sign-in").secret(&[shown]);
     }
-    if (verb == "Double-click" || matches!(role, "listitem" | "dataitem" | "treeitem")) && runs(c) {
+    if let Some(j) = in_dialog(c, shown, &title, w) {
+        return with(j);
+    }
+    if matches!(verb, "Double-click" | "Open") && runs(c) {
         return with(w.judgement(&title, &[Effect::Unclear])).fact("Runs", "a program");
     }
     if role == "hyperlink" {
@@ -169,7 +175,13 @@ pub(crate) fn click(c: &Value, verb: &str, w: &Win) -> Judgement {
         return with(w.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown);
     }
     let (effect, sends) = effects_of(says(name));
-    with(w.judgement(&title, &[effect])).sends(sends)
+    let j = with(w.judgement(&title, &[effect])).sends(sends);
+    // What a Delete button deletes is what is selected: the person is shown it.
+    let items: Vec<&str> = w.facts["selection"]["items"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if effect == Effect::Delete && !items.is_empty() {
+        return j.fact("Items", &items.join(", "));
+    }
+    j
 }
 
 /// Typing where the app has the keyboard.
@@ -190,7 +202,26 @@ fn type_in(control: Option<&Value>, typed: &str, w: &Win) -> Judgement {
 }
 
 /// Keys that only move around: within a box, a list or a sheet.
-pub(crate) const MOVES: &[&str] = &["tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "ctrl+home", "ctrl+end", "escape", "shift+up", "shift+down", "shift+left", "shift+right", "ctrl+a", "ctrl+c"];
+pub(crate) const MOVES: &[&str] = &["tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "ctrl+home", "ctrl+end", "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down", "ctrl+pageup", "ctrl+pagedown", "escape", "shift+up", "shift+down", "shift+left", "shift+right", "shift+home", "shift+end", "ctrl+a", "ctrl+c", "ctrl+shift+left", "ctrl+shift+right", "ctrl+shift+up", "ctrl+shift+down"];
+
+/// Keys that edit or open something inside the app, the same in most apps.
+const EDITS: &[&str] = &["backspace", "space", "ctrl+b", "ctrl+i", "ctrl+u", "ctrl+z", "ctrl+y", "ctrl+x", "ctrl+f", "ctrl+h", "ctrl+g", "ctrl+n", "ctrl+o", "ctrl+p", "ctrl+1", "ctrl+9", "ctrl+0", "ctrl+5", "ctrl+shift+l", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "insert", "alt+down", "alt+enter", "shift+f10"];
+
+/// Keys that open a dialog to save under a name: the dialog's Save decides.
+const SAVE_AS_KEYS: &[&str] = &["f12", "ctrl+shift+s", "alt+f2"];
+
+/// Keys that close the window or the file: if anything is not saved, the app asks, and that
+/// dialog is judged when it opens.
+const CLOSES: &[&str] = &["alt+f4", "ctrl+w", "ctrl+f4"];
+
+/// Whether what has the keyboard holds text or cells, where Delete edits rather than deletes.
+fn edits_text(control: Option<&Value>, facts: &Value) -> bool {
+    let kind = text(&facts["selection"], "kind");
+    if !kind.is_empty() {
+        return matches!(kind, "text" | "cells");
+    }
+    control.is_some_and(|c| matches!(text(c, "role"), "edit" | "document" | "dataitem" | "cell" | "text" | "combobox" | "spinner"))
+}
 
 /// Pressing a key where the app has the keyboard.
 fn key(control: Option<&Value>, k: &str, w: &Win) -> Judgement {
@@ -207,15 +238,154 @@ fn key(control: Option<&Value>, k: &str, w: &Win) -> Judgement {
         }
     }
     let at = |j: Judgement| match control {
-        Some(c) => j.fact("Control", text(c, "name")),
-        None => j,
+        Some(c) if !text(c, "name").is_empty() => j.fact("Control", text(c, "name")),
+        _ => j,
     };
-    let effect = if MOVES.contains(&k) || k.chars().count() == 1 || k.strip_prefix("shift+").is_some_and(|l| l.chars().count() == 1) {
-        Effect::Act
+    let dialog = &w.facts["dialog"];
+    // Enter or Space presses something: the dialog's default button, or the control that has the
+    // keyboard. Judged as that click.
+    if k == "enter" || k == "space" {
+        let default = text(dialog, "default");
+        if dialog.is_object() && !default.is_empty() && k == "enter" {
+            let button = serde_json::json!({"name": default, "role": "button", "inDialog": true});
+            return click(&button, "Click", w).fact("Key", k);
+        }
+        if let Some(c) = control {
+            match text(c, "role") {
+                "button" | "menuitem" | "hyperlink" | "checkbox" | "radiobutton" | "splitbutton" | "tabitem" => return click(c, "Click", w).fact("Key", k),
+                "listitem" | "treeitem" | "dataitem" if k == "enter" && !edits_text(control, w.facts) => return click(c, "Open", w).fact("Key", k),
+                _ => {}
+            }
+        }
+        return at(w.judgement(&title, &[if control.is_some() { Effect::Act } else { Effect::Unclear }]).fact("Key", k));
+    }
+    // Deleting: files go, text or cells are edited.
+    if matches!(k, "delete" | "shift+delete" | "ctrl+d") {
+        let items: Vec<&str> = w.facts["selection"]["items"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let files = text(&w.facts["selection"], "kind") == "files" || control.is_some_and(|c| matches!(text(c, "role"), "listitem" | "treeitem") && w.app == "explorer");
+        if k == "ctrl+d" && !files {
+            return at(w.judgement(&title, &[Effect::Act]).fact("Key", k));
+        }
+        if !files && edits_text(control, w.facts) {
+            return at(w.judgement(&title, &[Effect::Change]).fact("Key", k));
+        }
+        let what = if items.is_empty() { "what is selected".to_owned() } else { items.join(", ") };
+        let mut j = w.judgement(&format!("Delete {what}"), &[Effect::Delete]).fact("Key", k).fact("Items", &what);
+        if k == "shift+delete" {
+            j = j.fact("Permanently", "yes: not to the Recycle Bin");
+        }
+        return at(j);
+    }
+    if k == "ctrl+s" {
+        // A file that was never saved gets a name first, in a dialog.
+        return match w.facts.get("file").map(|f| f.as_str().unwrap_or("")) {
+            Some("") => w.judgement("Save (asks for a name)", &[Effect::Act]).fact("Key", k),
+            Some(f) => w.judgement(&format!("Save {f}"), &[Effect::Change]).fact("Key", k).fact("File", f),
+            None => w.judgement("Save the open file", &[Effect::Change]).fact("Key", k),
+        };
+    }
+    if SAVE_AS_KEYS.contains(&k) {
+        return w.judgement("Open Save As", &[Effect::Act]).fact("Key", k);
+    }
+    if CLOSES.contains(&k) {
+        return w.judgement("Close the window", &[Effect::Act]).fact("Key", k);
+    }
+    if k == "ctrl+v" || k == "shift+insert" {
+        // What is pasted is whatever was copied: nobody can say what it carries.
+        return at(w.judgement("Paste", &[Effect::Act]).fact("Key", k).sends(Sends::NotKnown));
+    }
+    let plain = k.chars().count() == 1 || k.strip_prefix("shift+").is_some_and(|l| l.chars().count() == 1);
+    let effect = if MOVES.contains(&k) || EDITS.contains(&k) || plain { Effect::Act } else { Effect::Unclear };
+    let typed = if plain { k.trim_start_matches("shift+") } else { "" };
+    let j = at(w.judgement(&title, &[effect]).fact("Key", k));
+    if typed.is_empty() { j } else { j.sends(Sends::Text(typed.to_owned())) }
+}
+
+/// Words in a dialog that say what its yes does.
+const OVERWRITES: &[&str] = &["already exists", "replace", "overwrite", "มีอยู่แล้ว", "แทนที่", "เขียนทับ"];
+const SAVE_CHANGES: &[&str] = &["save changes", "want to save", "save your changes", "บันทึกการเปลี่ยนแปลง"];
+
+/// The file name at the end of a path.
+pub(crate) fn base(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// A button of an app's dialog: what it does depends on the dialog. `None` when the control is
+/// not in a dialog.
+fn in_dialog(c: &Value, shown: &str, title: &str, w: &Win) -> Option<Judgement> {
+    let d = &w.facts["dialog"];
+    if !d.is_object() || c["inDialog"].as_bool() != Some(true) {
+        return None;
+    }
+    let words = text(d, "text");
+    let said = says(shown);
+    let is_default = !text(d, "default").is_empty() && text(d, "default").eq_ignore_ascii_case(shown);
+    let yes = matches!(said, Some(Says::Yes) | Some(Says::Save) | Some(Says::Replace) | Some(Says::Delete) | Some(Says::Send) | Some(Says::Buy) | Some(Says::Sign)) || (is_default && !matches!(said, Some(Says::No) | Some(Says::DontSave)));
+    let j = |effects: &[Effect]| {
+        let mut j = w.judgement(title, effects).fact("Dialog", text(d, "title"));
+        if !words.is_empty() {
+            j = j.fact("It says", words);
+        }
+        j
+    };
+    if said == Some(Says::DontSave) {
+        return Some(j(&[Effect::Delete]).fact("Lost", "the changes not saved"));
+    }
+    if !yes {
+        return Some(j(&[Effect::Act]));
+    }
+    let kind = text(d, "kind").to_ascii_lowercase();
+    let dtitle = text(d, "title").to_lowercase();
+    // The dialog that saves under a name: the file it writes, new or over one that exists.
+    let asks_to_replace = has_word(&words.to_lowercase(), OVERWRITES);
+    if kind == "save" || kind.is_empty() && has_word(&dtitle, &["save as", "บันทึกเป็น"]) && !asks_to_replace {
+        let file = text(d, "file");
+        let shown_file = if file.is_empty() { "a name not known" } else { file };
+        return Some(match d["exists"].as_bool() {
+            Some(true) => confirmed(j(&[Effect::Overwrite]).fact("File", shown_file).fact("Replaces", "a file that exists"), Effect::Overwrite, words, file, w),
+            Some(false) => j(&[Effect::Make]).fact("File", shown_file),
+            None => j(&[Effect::Make, Effect::Unclear]).fact("File", shown_file).fact("Exists", "not known"),
+        });
+    }
+    if kind == "open" {
+        return Some(j(&[Effect::Act]));
+    }
+    if kind == "print" || has_word(&dtitle, &["print", "พิมพ์"]) {
+        return Some(j(&[Effect::Send]).fact("Prints on", text(d, "printer")).sends(Sends::NotKnown));
+    }
+    // A question: its words say what the yes does.
+    let about = format!("{dtitle} {}", words.to_lowercase());
+    Some(if has_word(&about, OVERWRITES) || said == Some(Says::Replace) {
+        confirmed(j(&[Effect::Overwrite]), Effect::Overwrite, words, "", w)
+    } else if has_word(&about, DELETE) || said == Some(Says::Delete) {
+        confirmed(j(&[Effect::Delete]), Effect::Delete, words, "", w)
+    } else if has_word(&about, SAVE_CHANGES) && said == Some(Says::Save) || has_word(&about, SAVE_CHANGES) && is_default {
+        j(&[Effect::Change])
+    } else if has_word(&about, SEND) || said == Some(Says::Send) {
+        j(&[Effect::Send]).sends(Sends::NotKnown)
+    } else if said == Some(Says::Buy) {
+        j(&[Effect::Buy]).sends(Sends::NotKnown)
+    } else if said == Some(Says::Sign) {
+        j(&[Effect::Sign]).sends(Sends::NotKnown)
+    } else if said == Some(Says::Save) || has_word(&about, SAVE) {
+        j(&[Effect::Change])
     } else {
-        Effect::Unclear
-    };
-    at(w.judgement(&title, &[effect]).fact("Key", k))
+        j(&[Effect::Unclear])
+    })
+}
+
+/// The app asks to confirm what the person just allowed: the same overwrite or deletion, of a
+/// file the dialog names. The yes they gave covers it, so it is shown as a step that only
+/// confirms; anything else keeps its own effect and asks.
+fn confirmed(j: Judgement, effect: Effect, words: &str, file: &str, w: &Win) -> Judgement {
+    let Some(c) = w.confirming else { return j };
+    let names = |n: &&String| !n.is_empty() && (words.contains(n.as_str()) || (!file.is_empty() && base(file) == n.as_str()));
+    if c.app != w.app || c.effect != effect || !c.names.iter().any(|n| names(&n)) {
+        return j;
+    }
+    let mut j = j;
+    j.effects = vec![Effect::Act];
+    j.fact("Confirms", &c.title)
 }
 
 /// Several steps in one call: each judged as if alone, all shown together.
