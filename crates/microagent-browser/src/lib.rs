@@ -28,6 +28,7 @@
 //! | `page` | The full address of the page open now (after any redirect); empty or missing when none is |
 //! | `element` | For `browser_click` and `browser_type`: the element the call is for, see below |
 //! | `elements` | For `browser_fill`: one per field, in the order of `args.fields` |
+//! | `signin` | `true` on a sign-in page (a password box is on it): its user-name box and its sign-in button are the person's |
 //! | `back` | For `browser_back`: the address of the page before |
 //! | `resubmits` | For `browser_back`: `true` when going back sends a form again |
 //!
@@ -49,7 +50,8 @@
 //! | `risk` | The driver's own reasons to be careful, as a list of sentences |
 //! | `item` | What a cart button is for: the product's name or number |
 //! | `total` | The amount next to a button that buys (also allowed on the page) |
-//! | `sensitive` | `password`, `payment`, `bank` or `code`: a box only the person fills in |
+//! | `sensitive` | `password`, `payment`, `bank`, `code` or `identity`: a box only the person fills in |
+//! | `autocomplete`, `name`, `placeholder` | What the page says a box is for, beside its label |
 //!
 //! Every field is optional.
 //!
@@ -68,7 +70,7 @@ use microagent::{normalize_address, site_of, Context, Extension, Info, Judged, J
 use serde_json::{json, Value};
 
 pub use address::{has_placeholder, is_private_address, resolve, Target};
-pub use fields::secret as secret_field;
+pub use fields::{secret as secret_field, signs_in};
 pub use tools::{browser_tools, LOOKS, MAX_FILL, MAX_TEXT, MAX_WAIT, TOOLS};
 pub use words::{has_word, says, Says};
 
@@ -123,6 +125,15 @@ fn landed(out: &ToolOutput) -> Option<String> {
     (!site_of(&url).is_empty()).then_some(url)
 }
 
+/// The web address a call goes to, for the calls that move the browser. (A form's facts are named
+/// by its boxes' labels, so a box called "Address" must not count.)
+fn address_of(j: &Judged) -> Option<&str> {
+    if !matches!(j.tool.as_str(), "browser_open" | "browser_click" | "browser_back") {
+        return None;
+    }
+    j.judgement.facts.iter().find(|f| f.name == "Address").map(|f| f.value.as_str())
+}
+
 /// The item a judgement puts in the cart, if it does.
 fn cart_item(j: &Judged) -> Option<&str> {
     if j.tool != "browser_click" {
@@ -157,8 +168,8 @@ impl Extension for Browser {
         if call.extension != NAME {
             return Verdict::free();
         }
-        if let Some(a) = call.judgement.facts.iter().find(|f| f.name == "Address") {
-            if is_private_address(&a.value) {
+        if let Some(a) = address_of(call) {
+            if is_private_address(a) {
                 return Verdict::new(Level::Refuse, "that address is on this computer or a private network; the browser only opens pages on the web");
             }
         }
@@ -184,7 +195,7 @@ impl Extension for Browser {
             }
         }
         // Opening a page, or following a link, moves the browser to the call's place.
-        let expected = if out.ok && j.judgement.facts.iter().any(|f| f.name == "Address") {
+        let expected = if out.ok && address_of(j).is_some() {
             Some(j.judgement.place.clone())
         } else {
             None
@@ -198,7 +209,7 @@ impl Extension for Browser {
         }
         // Where the browser really is now, as the driver's result says: a redirect, or a button
         // that led elsewhere.
-        let here = landed(&out).or_else(|| j.judgement.facts.iter().find(|f| f.name == "Address" && expected.is_some()).map(|f| f.value.clone())).or_else(|| j.inspected["page"].as_str().map(normalize_address)).unwrap_or_default();
+        let here = landed(&out).or_else(|| address_of(j).filter(|_| expected.is_some()).map(str::to_owned)).or_else(|| j.inspected["page"].as_str().map(normalize_address)).unwrap_or_default();
         // The page's links, as full addresses, so the kernel knows where each was seen.
         out.addresses = out.addresses.iter().filter_map(|a| match resolve(a, &here) {
             Target::Web(u) => Some(u),

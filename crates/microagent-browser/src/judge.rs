@@ -176,6 +176,10 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         // Nothing to show the person: nobody can say what it does.
         return page.new(&title, &[Effect::Unclear]).fact("Element", text(el, "id"));
     }
+    if fields::signs_in(el, page.facts) {
+        // Signing in sends what the person typed: they do it themselves.
+        return page.new(&title, &[Effect::Secret]).fact("Button", label).fact("Kind", "sign-in").secret(&[label]);
+    }
     let total = || {
         let t = text(el, "total");
         if t.is_empty() { text(page.facts, "total") } else { t }
