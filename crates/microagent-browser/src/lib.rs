@@ -61,8 +61,8 @@
 //!
 //! Every field is optional.
 //!
-//! A result that moves the browser should start with the address it ended on, as its first line:
-//! `Address: https://…`. Then a redirect to another site is seen at once: what comes back is
+//! A result that moves the browser should give the address it ended on in one of its first three
+//! lines: `Address: https://…`. Then a redirect to another site is seen at once: what comes back is
 //! marked as that site's, and the model is told that it moved.
 //!
 //! A result may carry its own marks ([`ToolOutput::marked`]): [`Marks::outside`] for a page where
@@ -127,13 +127,14 @@ impl Browser {
     }
 }
 
-/// The address a result says the browser is at now, from its first line: `Address: https://…`.
+/// The address a result says the browser is at now, from a line `Address: https://…` among its
+/// first three (the driver's own header, before any text of the page).
 fn landed(out: &ToolOutput) -> Option<String> {
     if !out.ok {
         return None;
     }
-    let first = out.text.lines().next()?.trim();
-    let url = first.strip_prefix("Address:").or_else(|| first.strip_prefix("URL:"))?.trim();
+    let line = out.text.lines().take(3).map(str::trim).find(|l| l.starts_with("Address:") || l.starts_with("URL:"))?;
+    let url = line.strip_prefix("Address:").or_else(|| line.strip_prefix("URL:"))?.trim();
     let url = normalize_address(url);
     (!site_of(&url).is_empty()).then_some(url)
 }

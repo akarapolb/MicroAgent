@@ -151,7 +151,7 @@ impl FakeBrowser {
 
     fn snapshot(&self) -> ToolOutput {
         let Some(p) = self.here() else { return ToolOutput::ok(format!("A page at {}.", self.url)) };
-        let mut text = format!("Address: {}\n{}", self.url, p.text);
+        let mut text = format!("From the web page:\nAddress: {}\n{}", self.url, p.text);
         let mut links = Vec::new();
         for e in &p.els {
             text.push_str(&format!("\n[{}] {} \"{}\"", e.id, e.facts["role"].as_str().unwrap_or("element"), e.facts["label"].as_str().unwrap_or("")));
