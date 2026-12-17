@@ -614,6 +614,8 @@ Chosen by the owner on 2026-12-17:
 2. **An address from nowhere known** asks each time. A host may refuse it with a guard, as Center does today.
 3. **The built-in runner without `approve_call`** declines money, and any ask raised by a guard or the data rule. Other asks stay approved, as today.
 
+4. **Part 14 (computer use) may control a real screen for its trial (14.5).** Given by the owner on 2026-12-17. It covers the trial only, on the apps the owner lists; the list is still to come. The person stays at the screen; the trial stops before anything is sent, bought, deleted or signed; password managers, banking apps and fields only the person fills in are never used; pictures are not stored by the library.
+
 Suggested, not yet confirmed: version 0.6.0, because of the changes marked in section 11, with three crates in one repository.
 
 ## 16. What building it changed
