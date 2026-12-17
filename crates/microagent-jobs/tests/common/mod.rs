@@ -1,7 +1,12 @@
 //! A scripted model and a clock the tests move by hand.
 #![allow(dead_code)]
 
-use microagent::{Agent, Step};
+#[path = "../../../microagent-files/tests/fake/mod.rs"]
+pub mod fake;
+
+use fake::FakeDisk;
+use microagent::{Agent, Step, ToolCall, ToolOutput};
+use microagent_jobs::nobody_there;
 use serde_json::{json, Value};
 
 /// 2026-12-17 09:00 in Bangkok (02:00 UTC).
@@ -47,4 +52,38 @@ pub fn until_other(a: &mut Agent, mut step: Step, model: &mut Model, prompts: &m
         };
     }
     panic!("the agent did not stop")
+}
+
+/// Drives a run with nobody there, on the fake disk: plays the model, gives facts, carries out
+/// allowed calls (the host's own tools through `host`), and stops at the first step that needs the
+/// person, or at the end.
+pub fn alone(a: &mut Agent, mut step: Step, d: &mut FakeDisk, model: &mut Model, prompts: &mut Vec<String>, host: &mut dyn FnMut(&ToolCall) -> ToolOutput) -> Step {
+    for _ in 0..300 {
+        if nobody_there(&step).is_some() {
+            return step;
+        }
+        step = match step {
+            Step::Ask(r) => {
+                prompts.push(r.prompt.clone());
+                a.reply(&model.next())
+            }
+            Step::Inspect(s) => a.facts(s.id, d.facts(&s.tool, &s.args)).expect("the step it asked for"),
+            Step::Run(c) if c.from_extension() && !d.still_same(&c) => a.changed(c.id).expect("its own call"),
+            Step::Run(c) if c.from_extension() => {
+                let out = d.run(&c);
+                a.result(c.id, out)
+            }
+            Step::Run(c) => {
+                let out = host(&c);
+                a.result(c.id, out)
+            }
+            other => return other,
+        };
+    }
+    panic!("the agent did not stop")
+}
+
+/// A host with no tools of its own.
+pub fn no_tools(c: &ToolCall) -> ToolOutput {
+    ToolOutput::error(format!("no tool {}", c.name))
 }
