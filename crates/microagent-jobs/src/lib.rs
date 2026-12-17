@@ -7,11 +7,15 @@
 //!
 //! - [`Waits`] gives the model a `wait` tool; [`Waiting`] is a task put away until a time or an
 //!   event, always with an end date.
+//! - [`Job`] is the form of a job: when it starts, what it does, what it may do without asking,
+//!   and its limits. Anything this version does not know is refused.
 
 mod clock;
 mod event;
+mod job;
 mod wait;
 
 pub use clock::{local_day, when_text, DAY, HOUR, MINUTE};
 pub use event::{glob, Event, Watch};
+pub use job::{permission, Job, Late, Limits, Start, MAX_CALLS, MAX_JOB_DAYS, MAX_PER_DAY};
 pub use wait::{Until, Wait, Waiting, Waits, Woke, DEFAULT_WAIT_DAYS, MAX_WAIT_DAYS, NAME as WAIT_NAME, WAIT};
