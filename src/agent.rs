@@ -8,7 +8,7 @@ use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, 
 use crate::marks::{addresses_in, Seen};
 use std::sync::Arc;
 
-use crate::model::{Block, Call, Job, Message, Reply, Role, Usage};
+use crate::model::{Block, Call, Job, Message, Reply, Role, Span, Usage};
 use crate::history::{estimate_tokens, too_long, Chunks, History};
 use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
 use std::borrow::Cow;
@@ -606,6 +606,8 @@ pub struct Agent {
     protocol: Arc<dyn Protocol>,
     /// What is kept and cut of the messages' history.
     history: Arc<dyn History>,
+    /// The trace as data.
+    spans: Vec<Span>,
 }
 
 /// An extension's call in progress.
@@ -688,6 +690,7 @@ impl Agent {
             talk: Talk::default(),
             protocol: Arc::new(TextProtocol),
             history: Arc::new(Chunks::default()),
+            spans: Vec::new(),
         }
     }
 
@@ -925,6 +928,7 @@ impl Agent {
         };
         let mut child = self.child.take().expect("a specialist is at work");
         self.take_back(&mut child);
+        self.spans.append(&mut child.spans);
         for e in child.trace.drain(..) {
             self.trace.push(Event { kind: e.kind, text: format!("[{}] {}", self.child_name, e.text) });
         }
@@ -1150,6 +1154,14 @@ impl Agent {
             self.protocol.read(&reply, &form)
         };
         let read = read.and_then(|m| self.take(m));
+        let result = match &read {
+            Err(_) => "unusable",
+            Ok(Action::Plan(_)) => "plan",
+            Ok(Action::Tool { .. }) => "call",
+            Ok(Action::Batch(_)) => "calls",
+            Ok(Action::Final(..)) => "final",
+        };
+        self.model_span(result, reply.usage, reply.ms);
         // The reply as the old prompt shows it: its words, or its native calls as JSON.
         let text = if reply.calls.is_empty() { reply.text.clone() } else { calls_json(&reply.calls) };
         self.talk.shrunk = false;
@@ -1309,9 +1321,11 @@ impl Agent {
         if call.id != id {
             return self.resume();
         }
-        if !out.ok && out.text == ToolOutput::declined().text {
+        let declined = !out.ok && out.text == ToolOutput::declined().text;
+        if declined {
             self.kept.clear();
         }
+        self.tool_span(&call, if declined { "declined" } else if out.ok { "ok" } else { "error" }, out.ms);
         let out = self.take_in(&call, out);
         let text = out.for_model();
         let pictures = out.pictures;
@@ -1471,6 +1485,7 @@ impl Agent {
         if text.is_empty() {
             return self.summary_failed();
         }
+        self.model_span("summary", None, None);
         self.trace.push(Event { kind: "summary", text: text.clone() });
         self.turns.drain(..n.min(self.turns.len()));
         self.summary = text;
@@ -2018,6 +2033,14 @@ impl Agent {
     fn end_open(&mut self, text: String, stops_batch: bool) -> Step {
         let call = self.open_call(0);
         self.open = None;
+        let result = if text == ToolOutput::declined().text {
+            "declined"
+        } else if text.starts_with("Not done") {
+            "not_done"
+        } else {
+            "ended"
+        };
+        self.tool_span(&call, result, None);
         if stops_batch {
             self.batch_stop = true;
         }
@@ -2546,13 +2569,7 @@ impl Agent {
         let (prompt, pictures) = self.prompt();
         let (messages, stable) = self.messages();
         let tools = if self.protocol.native() { self.protocol.tools(&self.form()) } else { Vec::new() };
-        let job = if self.talk.helper {
-            Job::Helper
-        } else if self.cfg.require_plan && !self.approved {
-            Job::Plan
-        } else {
-            Job::Work
-        };
+        let job = self.job();
         ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts, job, attempt: self.talk.attempt }
     }
 
@@ -2585,6 +2602,45 @@ impl Agent {
             Some("call") | None => Stop::CallLimit,
             Some(what) => Stop::Limit(what.to_owned()),
         });
+    }
+
+    /// What the next request to the model is for.
+    fn job(&self) -> Job {
+        if self.talk.helper {
+            Job::Helper
+        } else if self.cfg.require_plan && !self.approved {
+            Job::Plan
+        } else {
+            Job::Work
+        }
+    }
+
+    fn model_span(&mut self, result: &'static str, usage: Option<Usage>, ms: Option<u64>) {
+        let job = if matches!(self.phase, Phase::Summarize(_)) { Job::Summary } else { self.job() };
+        self.spans.push(Span { kind: "model", helper: self.talk.helper, job: Some(job), attempt: self.talk.attempt, ms, usage, result, ..Span::default() });
+    }
+
+    fn tool_span(&mut self, call: &ToolCall, result: &'static str, ms: Option<u64>) {
+        let verdict = match &call.judged {
+            Some(j) => match j.verdict.level {
+                Level::Free => "free",
+                Level::Ask => "ask",
+                Level::EveryTime => "every_time",
+                Level::HandOver => "hand_over",
+                Level::Refuse => "refuse",
+            },
+            None if call.ask => "ask",
+            None => "free",
+        };
+        self.spans.push(Span { kind: "tool", helper: self.talk.helper, tool: call.name.clone(), ms, verdict, result, ..Span::default() });
+    }
+
+    /// The trace as data: one [`Span`] for each request to the model and each tool call, with its
+    /// time, tokens, cached tokens, verdict and result. It holds no secrets: no arguments, no
+    /// results, no words of the model or the provider. Not kept in a snapshot; [`crate::run`] gives
+    /// each to [`crate::Host::span`].
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
     }
 
     /// The approved plan in words, after a first line.
@@ -2693,6 +2749,7 @@ impl Agent {
             Phase::Summarize(_) => return self.summary_failed(),
             _ => return self.resume(),
         }
+        self.model_span(if too_long(why).is_some() { "too_long" } else { "failed" }, None, None);
         if let Some((limit, used)) = too_long(why) {
             if !self.talk.shrunk {
                 self.talk.shrunk = true;

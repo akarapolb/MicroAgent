@@ -252,3 +252,53 @@ impl Job {
         }
     }
 }
+
+/// One request to the model or one tool call, as data, for the host to keep or send where it wants
+/// ([`crate::Agent::spans`]). Only names, numbers and fixed words: never arguments, results, or
+/// the words of the model, the person or the provider, so no secret can be in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Span {
+    /// `model` or `tool`.
+    pub kind: &'static str,
+    /// It was a specialist's.
+    pub helper: bool,
+    /// For a request: what it was for, and which try.
+    pub job: Option<Job>,
+    pub attempt: u32,
+    /// For a call: the tool's name.
+    pub tool: String,
+    /// How long it took, when the host said ([`Reply::ms`], [`crate::ToolOutput::took`]).
+    pub ms: Option<u64>,
+    /// For a request: tokens in (with those from the cache) and out, when the provider said.
+    pub usage: Option<Usage>,
+    /// For a call: `free`, `ask`, `every_time`, `hand_over` or `refuse`.
+    pub verdict: &'static str,
+    /// For a request: `plan`, `call`, `calls`, `final`, `unusable`, `too_long` or `failed`. For a
+    /// call: `ok`, `error`, `declined`, `not_done` or `ended`.
+    pub result: &'static str,
+}
+
+impl Span {
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({"kind": self.kind, "result": self.result});
+        if self.helper {
+            v["helper"] = json!(true);
+        }
+        if let Some(j) = self.job {
+            v["job"] = json!(j.name());
+            v["attempt"] = json!(self.attempt);
+        }
+        if !self.tool.is_empty() {
+            v["tool"] = json!(self.tool);
+            v["verdict"] = json!(self.verdict);
+        }
+        if let Some(ms) = self.ms {
+            v["ms"] = json!(ms);
+        }
+        if let Some(u) = self.usage {
+            v["tokens"] = json!({"input": u.input, "cached": u.cached, "output": u.output});
+        }
+        v
+    }
+}
