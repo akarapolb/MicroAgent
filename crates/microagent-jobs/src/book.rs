@@ -1,14 +1,20 @@
 //! Step 11.3: the check. Is a job due, is it allowed, is it already running? The [`Book`] keeps
 //! what the check needs for every job, and the host stores it as text between runs. Time always
 //! comes from the host, so a test moves it by hand.
+//!
+//! Step 11.6: no loops, a daily limit, and what to do after a missed run. A file written by any
+//! job's run never starts a job (so a job that writes to the folder it watches does not wake
+//! itself), a job runs at most `per_day` times a local day, and a scheduled time missed while the
+//! computer was off is skipped, or run once, as the job says; never caught up one by one.
 
 use std::collections::BTreeMap;
 
+use microagent::{Effect, Step};
 use serde_json::{json, Value};
 
+use crate::clock::{local_day, DAY, MINUTE};
 use crate::event::Event;
-use crate::job::{Job, Start};
-use crate::clock::MINUTE;
+use crate::job::{Job, Late, Start};
 
 /// What the check says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +85,17 @@ pub struct Book {
     states: BTreeMap<String, State>,
 }
 
-const KEEP_STARTS: u64 = 2 * 24 * 60 * MINUTE;
+const KEEP_STARTS: u64 = 2 * DAY;
+/// How long a job's writes are remembered, so they do not start a job.
+pub const KEEP_WRITES: u64 = 7 * DAY;
+/// The most writes remembered for one job.
+pub const MAX_WRITES: usize = 1000;
+
+/// A path in the one form used to compare writes and events: forward slashes, lower case, no
+/// slash at the end. Lower case errs on the side of ignoring an event, never of looping.
+pub fn same_path(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
 
 impl Book {
     pub fn new() -> Book {
@@ -130,10 +146,51 @@ impl Book {
             Start::On(w) => match event {
                 None => return Check::Wait(Why::NotDue),
                 Some(e) if !w.matches(e) => return Check::Wait(Why::NotWatched),
+                Some(e) if self.wrote_by_a_job(e, now) => return Check::Wait(Why::OwnWrite),
                 Some(_) => {}
             },
         }
+        let today = local_day(now, utc_offset_minutes);
+        if st.map_or(0, |s| s.starts.iter().filter(|t| local_day(**t, utc_offset_minutes) == today).count()) >= job.limits.per_day as usize {
+            return Check::Wait(Why::DailyLimit);
+        }
+        if let Start::Every(t) = &job.start {
+            let since = t.due_since(Some(last.unwrap_or(job.made)), now, utc_offset_minutes).unwrap_or(now);
+            if now.saturating_sub(since) > u64::from(job.limits.late_after) * MINUTE {
+                return match job.limits.late {
+                    Late::Skip => Check::Skip,
+                    Late::RunOnce => Check::Run { late: true },
+                };
+            }
+        }
         Check::Run { late: false }
+    }
+
+    /// Whether a file event comes from a write by any job's run in the last [`KEEP_WRITES`].
+    fn wrote_by_a_job(&self, event: &Event, now: u64) -> bool {
+        let Event::FileArrived { host, .. } = event else { return false };
+        let host = same_path(host);
+        self.states.values().any(|s| s.wrote.iter().any(|(p, t)| *p == host && now.saturating_sub(*t) < KEEP_WRITES))
+    }
+
+    /// Shows the book a step of a job's run before the host carries it out, so the paths the run
+    /// writes to are known. A call that does more than look and names a path in `host` or
+    /// `to_host` (as the files extension does) counts as a write there.
+    pub fn note(&mut self, job: &str, step: &Step, now: u64) {
+        let Step::Run(c) = step else { return };
+        let Some(j) = &c.judged else { return };
+        if j.judgement.effects.iter().all(|e| *e == Effect::Look) && !j.judgement.effects.is_empty() {
+            return;
+        }
+        let st = self.states.entry(job.to_owned()).or_default();
+        for key in ["host", "to_host"] {
+            if let Some(p) = c.args[key].as_str() {
+                st.wrote.push((same_path(p), now));
+            }
+        }
+        st.wrote.retain(|(_, t)| now.saturating_sub(*t) < KEEP_WRITES);
+        let over = st.wrote.len().saturating_sub(MAX_WRITES);
+        st.wrote.drain(..over);
     }
 
     /// Checks and, if the job should run, starts a run in the same step, so it cannot start twice.

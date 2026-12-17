@@ -57,8 +57,14 @@ pub fn until_other(a: &mut Agent, mut step: Step, model: &mut Model, prompts: &m
 /// Drives a run with nobody there, on the fake disk: plays the model, gives facts, carries out
 /// allowed calls (the host's own tools through `host`), and stops at the first step that needs the
 /// person, or at the end.
-pub fn alone(a: &mut Agent, mut step: Step, d: &mut FakeDisk, model: &mut Model, prompts: &mut Vec<String>, host: &mut dyn FnMut(&ToolCall) -> ToolOutput) -> Step {
+pub fn alone(a: &mut Agent, step: Step, d: &mut FakeDisk, model: &mut Model, prompts: &mut Vec<String>, host: &mut dyn FnMut(&ToolCall) -> ToolOutput) -> Step {
+    alone_seen(a, step, d, model, prompts, host, &mut |_| {})
+}
+
+/// As [`alone`], showing each step to `seen` first (as a host shows it to `Book::note`).
+pub fn alone_seen(a: &mut Agent, mut step: Step, d: &mut FakeDisk, model: &mut Model, prompts: &mut Vec<String>, host: &mut dyn FnMut(&ToolCall) -> ToolOutput, seen: &mut dyn FnMut(&Step)) -> Step {
     for _ in 0..300 {
+        seen(&step);
         if nobody_there(&step).is_some() {
             return step;
         }

@@ -91,7 +91,8 @@ fn the_ask_is_held_and_the_yes_comes_a_day_later() {
     assert!(d.text("/home/dana/Docs/old.txt").is_none());
     assert_eq!(d.ran.iter().filter(|(t, _)| t == "files_delete").count(), 1, "deleted once");
     assert_eq!(d.ran.iter().filter(|(t, _)| t == "files_edit").count(), 1, "the edit was not done again");
-    assert_eq!(book.check(&job, next, BANGKOK, None), Check::Run { late: false }, "today's run can start now");
+    // Today's 09:00 passed while the run waited: missed, so skipped (step 11.6), never stacked.
+    assert_eq!(book.check(&job, next, BANGKOK, None), Check::Skip);
 }
 
 #[test]
