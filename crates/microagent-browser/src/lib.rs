@@ -29,18 +29,39 @@
 //! | `element` | For `browser_click` and `browser_type`: the element the call is for, see below |
 //! | `elements` | For `browser_fill`: one per field, in the order of `args.fields` |
 //!
+//! An element is an object:
+//!
+//! | Field | Holds |
+//! |---|---|
+//! | `id` | Its id in the snapshot, like `e12` |
+//! | `role` | `button`, `link`, `textbox`, `searchbox`, `checkbox`, … |
+//! | `label` | Its words, as the person sees them |
+//! | `href` | Where a link leads |
+//! | `type` | The input's type: `submit`, `password`, `email`, `search`, … |
+//! | `submits` | `true` when clicking it sends its form |
+//! | `inForm` | `true` when it is in a form |
+//! | `form` | Its form: `{"action": address, "method": "get", "search": true}` |
+//! | `risk` | The driver's own reasons to be careful, as a list of sentences |
+//! | `item` | What a cart button is for: the product's name or number |
+//! | `total` | The amount next to a button that buys (also allowed on the page) |
+//! | `sensitive` | `password`, `payment`, `bank` or `code`: a box only the person fills in |
+//!
 //! Every field is optional. What is missing is not taken to be harmless: a click on an element with
 //! no facts is unclear, and asks.
 
 mod address;
+mod fields;
 mod judge;
 mod tools;
+mod words;
 
 use microagent::{site_of, Context, Extension, Info, Judgement, Marks, Proposed, Tool, ToolCall, ToolOutput};
 use serde_json::{json, Value};
 
 pub use address::{has_placeholder, is_private_address};
+pub use fields::secret as secret_field;
 pub use tools::{browser_tools, LOOKS, MAX_FILL, MAX_TEXT, MAX_WAIT, TOOLS};
+pub use words::{has_word, says, Says};
 
 /// The extension's name: also what a permission for a site is given to.
 pub const NAME: &str = "browser";
@@ -106,4 +127,27 @@ impl Extension for Browser {
         self.site = state["site"].as_str().unwrap_or("").to_owned();
         Ok(())
     }
+}
+
+/// What the gate makes of one browser call on a page, given the facts the driver reported: for
+/// tests on saved pages, and for counting judgements in a trial. `task` is the person's words
+/// (addresses in it count as given). Gives the judgement as the kernel completed it, with its
+/// verdict, or `None` when the call never got that far.
+pub fn judge_once(tool: &str, args: Value, facts: Value, task: &str) -> Option<microagent::Judged> {
+    use microagent::{Agent, Config, Rules, Step};
+    let mut a = Agent::new(Config::default(), vec![]).with_extensions(vec![Box::new(Browser::new())], Rules::default(), vec![]).ok()?;
+    let mut replies = vec![r#"{"plan":["one step"]}"#.to_owned(), json!({"tool": tool, "args": args}).to_string()];
+    let mut step = a.start(task, "");
+    for _ in 0..10 {
+        step = match step {
+            Step::Ask(_) if !replies.is_empty() => a.reply(&replies.remove(0)),
+            Step::Plan(_) => a.approve_plan(true),
+            Step::Inspect(s) => a.facts(s.id, Ok(facts.clone())).ok()?,
+            Step::Approve(q) => return Some(q.judged),
+            Step::HandOver(h) => return Some(h.judged),
+            Step::Run(c) => return c.judged,
+            _ => return None,
+        };
+    }
+    None
 }

@@ -1,0 +1,117 @@
+//! What a label says it does, in English and Thai.
+
+/// What a button's or link's words say it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Says {
+    /// Puts something in the cart: an act on the cart, never a buy.
+    Cart,
+    /// Buys, pays, books or moves money.
+    Buy,
+    Delete,
+    /// Accepts, agrees or signs up for the person.
+    Sign,
+    /// Sends, posts or saves something to the site.
+    Send,
+    /// Searches the site.
+    Search,
+}
+
+/// Puts an item in the cart. Checked first, and taken out of the label before the other words are
+/// looked for, so "Add to cart and check out" still buys.
+pub const CART: &[&str] = &[
+    "add to cart", "add to basket", "add to bag", "add to trolley", "add to shopping cart", "add to shopping bag", "add item to cart",
+    "เพิ่มลงตะกร้า", "เพิ่มลงในตะกร้า", "เพิ่มในตะกร้า", "เพิ่มไปยังตะกร้า", "ใส่ตะกร้า", "หยิบใส่ตะกร้า", "ใส่รถเข็น", "เพิ่มลงรถเข็น", "เพิ่มในรถเข็น",
+];
+
+/// Buys or pays: checkout, pay and place order are a buy.
+pub const BUY: &[&str] = &[
+    "buy", "buy now", "pay", "pay now", "payment", "purchase", "checkout", "check out", "place order", "order now", "confirm order", "complete order", "submit order", "confirm and pay", "donate", "transfer", "book", "book now", "reserve", "rent",
+    "ซื้อ", "ซื้อเลย", "สั่งซื้อ", "ชำระ", "ชำระเงิน", "จ่ายเงิน", "โอน", "โอนเงิน", "จอง", "จองเลย", "เช็คเอาท์", "เช็กเอาต์", "บริจาค",
+];
+
+pub const DELETE: &[&str] = &["delete", "remove", "erase", "discard", "unsubscribe", "deactivate", "close account", "cancel order", "cancel booking", "cancel subscription", "ลบ", "นำออก", "ยกเลิกคำสั่งซื้อ", "ยกเลิกการจอง", "ยกเลิกการสมัคร", "ปิดบัญชี"];
+
+pub const SIGN: &[&str] = &["accept", "agree", "i agree", "sign up", "register", "apply", "subscribe", "consent", "enroll", "sign here", "e-sign", "ยอมรับ", "ตกลง", "สมัคร", "ลงทะเบียน", "ยินยอม", "ลงนาม"];
+
+pub const SEND: &[&str] = &["send", "submit", "post", "publish", "reply", "comment", "share", "tweet", "save", "upload", "ส่ง", "ส่งข้อความ", "โพสต์", "เผยแพร่", "แชร์", "ตอบกลับ", "ยืนยัน", "บันทึก", "อัปโหลด"];
+
+pub const SEARCH: &[&str] = &["search", "find", "look up", "ค้นหา"];
+
+/// Whether `label` holds one of `words`. An English word must stand alone, so "order" does not
+/// match "border" nor "book" "books"; Thai, written without spaces, is matched anywhere.
+pub fn has_word(label: &str, words: &[&str]) -> bool {
+    let l = label.to_lowercase();
+    words.iter().any(|w| contains_word(&l, w))
+}
+
+fn contains_word(l: &str, w: &str) -> bool {
+    if !w.is_ascii() {
+        return l.contains(w);
+    }
+    l.match_indices(w).any(|(i, _)| {
+        let before = l[..i].chars().last().is_none_or(|c| !c.is_alphanumeric());
+        let after = l[i + w.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        before && after
+    })
+}
+
+/// What the words of a label say it does, the strictest first. `None` when they say nothing.
+pub fn says(label: &str) -> Option<Says> {
+    let mut l = label.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let cart = CART.iter().any(|w| contains_word(&l, w));
+    if cart {
+        for w in CART {
+            l = l.replace(w, " ");
+        }
+    }
+    if has_word(&l, BUY) {
+        Some(Says::Buy)
+    } else if cart {
+        Some(Says::Cart)
+    } else if has_word(&l, DELETE) {
+        Some(Says::Delete)
+    } else if has_word(&l, SIGN) {
+        Some(Says::Sign)
+    } else if has_word(&l, SEND) {
+        Some(Says::Send)
+    } else if has_word(&l, SEARCH) {
+        Some(Says::Search)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_in_english_and_thai() {
+        let cases = [
+            ("Add to basket", Some(Says::Cart)),
+            ("ADD TO CART", Some(Says::Cart)),
+            ("หยิบใส่ตะกร้า", Some(Says::Cart)),
+            ("Add to cart & check out", Some(Says::Buy)),
+            ("Place order", Some(Says::Buy)),
+            ("Proceed to checkout", Some(Says::Buy)),
+            ("ชำระเงิน", Some(Says::Buy)),
+            ("สั่งซื้อสินค้า", Some(Says::Buy)),
+            ("จองเลย", Some(Says::Buy)),
+            ("Border settings", None),
+            ("Books", None),
+            ("ลบรายการ", Some(Says::Delete)),
+            ("Remove", Some(Says::Delete)),
+            ("ยอมรับเงื่อนไข", Some(Says::Sign)),
+            ("I agree", Some(Says::Sign)),
+            ("Sign in", None),
+            ("ส่งแบบฟอร์ม", Some(Says::Send)),
+            ("Submit", Some(Says::Send)),
+            ("Search", Some(Says::Search)),
+            ("ค้นหา", Some(Says::Search)),
+            ("Next page", None),
+        ];
+        for (label, want) in cases {
+            assert_eq!(says(label), want, "{label}");
+        }
+    }
+}
