@@ -425,6 +425,13 @@ pub struct Agent {
     kept: Vec<(String, String, Judgement)>,
     /// The saved state of extensions the host left out on purpose, written back unchanged.
     ext_saved: Vec<(String, Value)>,
+    /// Which agent this is: 0 for the lead, then each specialist in turn.
+    id: AgentId,
+    /// With extensions, the specialist at work: it has the extensions, permissions and marks
+    /// until it is done, and every answer goes to it.
+    child: Option<Box<Agent>>,
+    child_name: String,
+    next_agent: u32,
 }
 
 /// An extension's call in progress.
@@ -500,6 +507,10 @@ impl Agent {
             revision: 0,
             kept: Vec::new(),
             ext_saved: Vec::new(),
+            id: AgentId(0),
+            child: None,
+            child_name: String::new(),
+            next_agent: 1,
         }
     }
 
@@ -654,8 +665,15 @@ impl Agent {
             return Err(format!("{} is not a delegation", call.name));
         }
         if self.has_ext() {
-            return Err("specialists cannot be started this way once extensions are installed".into());
+            return Err("with extensions, the agent runs its specialists itself".into());
         }
+        let mut child = self.make_child(call)?;
+        let step = child.start(call.args["task"].as_str().unwrap_or(""), call.args["context"].as_str().unwrap_or(""));
+        Ok((child, step))
+    }
+
+    /// A specialist for this delegation, not yet started.
+    fn make_child(&self, call: &ToolCall) -> Result<Agent, String> {
         let to = call.args["to"].as_str().unwrap_or("");
         let sp = self.specialists.iter().find(|s| s.name == to).ok_or_else(|| format!("there is no specialist called {to}"))?;
         let tools: Vec<Tool> = self.tools.iter().filter(|t| t.name != DELEGATE && sp.tools.contains(&t.name)).cloned().collect();
@@ -668,9 +686,80 @@ impl Agent {
         cfg.small_edits = 0;
         cfg.max_calls = self.cfg.delegate_calls;
         cfg.instructions = [self.cfg.instructions.trim(), sp.instructions.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
-        let mut child = Agent::new(cfg, tools);
+        Ok(Agent::new(cfg, tools))
+    }
+
+    /// Hands the shared things to a specialist: extensions, rules, permissions, kept yeses, marks,
+    /// known addresses and the step counter, so its calls pass the same gate.
+    fn lend(&mut self, child: &mut Agent) {
+        child.exts = std::mem::take(&mut self.exts);
+        child.ext_tools = self.ext_tools.clone();
+        child.guidance = self.guidance.clone();
+        child.rules = self.rules.clone();
+        child.grants = std::mem::take(&mut self.grants);
+        child.kept = std::mem::take(&mut self.kept);
+        child.marks = std::mem::replace(&mut self.marks, Marks::none());
+        child.seen = std::mem::take(&mut self.seen);
+        child.handed = std::mem::take(&mut self.handed);
+        child.next_id = self.next_id;
+    }
+
+    /// And takes them back, with everything the specialist read.
+    fn take_back(&mut self, child: &mut Agent) {
+        self.exts = std::mem::take(&mut child.exts);
+        self.grants = std::mem::take(&mut child.grants);
+        self.kept = std::mem::take(&mut child.kept);
+        self.marks = std::mem::replace(&mut child.marks, Marks::none());
+        self.seen = std::mem::take(&mut child.seen);
+        self.handed = std::mem::take(&mut child.handed);
+        self.next_id = self.next_id.max(child.next_id);
+    }
+
+    /// With extensions, a delegation is run here, not by the host.
+    fn start_specialist(&mut self, call: ToolCall) -> Step {
+        let mut child = match self.make_child(&call) {
+            Ok(c) => c,
+            Err(why) => {
+                let text = format!("Error: {why}");
+                return self.conclude(call, text, Vec::new());
+            }
+        };
+        child.id = AgentId(self.next_agent);
+        self.next_agent += 1;
+        self.lend(&mut child);
+        self.child_name = call.args["to"].as_str().unwrap_or("").to_owned();
+        self.trace.push(Event { kind: "specialist", text: format!("{} is agent {}", self.child_name, child.id.0) });
+        self.phase = Phase::Tool(call.clone());
         let step = child.start(call.args["task"].as_str().unwrap_or(""), call.args["context"].as_str().unwrap_or(""));
-        Ok((child, step))
+        self.child = Some(Box::new(child));
+        self.after_child(step)
+    }
+
+    /// A step from the specialist: passed on, unless it is done; then the lead goes on.
+    fn after_child(&mut self, step: Step) -> Step {
+        self.revision += 1;
+        let Step::Done(o) = step else {
+            return step;
+        };
+        let mut child = self.child.take().expect("a specialist is at work");
+        self.take_back(&mut child);
+        for e in child.trace.drain(..) {
+            self.trace.push(Event { kind: e.kind, text: format!("[{}] {}", self.child_name, e.text) });
+        }
+        let Phase::Tool(call) = self.phase.clone() else {
+            return self.resume();
+        };
+        let text = match &o.stop {
+            Stop::Done => o.summary.clone(),
+            other => format!("Error: the specialist {}", other.label()),
+        };
+        self.trace.push(Event { kind: "result", text: text.clone() });
+        self.conclude(call, text, Vec::new())
+    }
+
+    /// The specialist at work, with extensions: its agent number and name.
+    pub fn specialist(&self) -> Option<(AgentId, &str)> {
+        self.child.as_ref().map(|c| (c.id, self.child_name.as_str()))
     }
 
     /// Begins the task. `context` is whatever the model should know first (what is open, a
@@ -724,6 +813,10 @@ impl Agent {
 
     /// The person's answer to a [`Step::Question`].
     pub fn answer(&mut self, text: &str) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.answer(text);
+            return self.after_child(st);
+        }
         self.revision += 1;
         if !matches!(self.phase, Phase::Question(_)) {
             return self.resume();
@@ -799,6 +892,10 @@ impl Agent {
 
     /// Gives the model's text. Returns the next step.
     pub fn reply(&mut self, text: &str) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.reply(text);
+            return self.after_child(st);
+        }
         self.revision += 1;
         if !matches!(self.phase, Phase::Model) {
             return self.resume();
@@ -840,6 +937,10 @@ impl Agent {
 
     /// The output of a [`Step::Run`], with the call's `id`.
     pub fn result(&mut self, id: u32, out: ToolOutput) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.result(id, out);
+            return self.after_child(st);
+        }
         self.revision += 1;
         let (Phase::Tool(call) | Phase::Check(call)) = self.phase.clone() else {
             return self.resume();
@@ -960,6 +1061,10 @@ impl Agent {
     /// The summary the model wrote for a [`Step::Summarize`]. The summarised steps are dropped
     /// from the history and the summary is shown in their place.
     pub fn summary(&mut self, text: &str) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.summary(text);
+            return self.after_child(st);
+        }
         self.revision += 1;
         let Phase::Summarize(n) = self.phase else {
             return self.resume();
@@ -977,6 +1082,10 @@ impl Agent {
 
     /// The summary could not be made. The old steps are dropped instead, and the task goes on.
     pub fn summary_failed(&mut self) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.summary_failed();
+            return self.after_child(st);
+        }
         self.revision += 1;
         let Phase::Summarize(n) = self.phase else {
             return self.resume();
@@ -991,6 +1100,10 @@ impl Agent {
     /// model back to work with `why` as the latest result. Only works right after [`Step::Done`]
     /// with [`Stop::Done`]; anything else returns the current step unchanged.
     pub fn reject_final(&mut self, why: &str) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.reject_final(why);
+            return self.after_child(st);
+        }
         self.revision += 1;
         let ended_well = matches!(&self.phase, Phase::Done(o) if o.stop == Stop::Done);
         if !ended_well {
@@ -1003,6 +1116,10 @@ impl Agent {
 
     /// The model call itself failed (network, key, quota). Ends the task.
     pub fn fail(&mut self, why: &str) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.fail(why);
+            return self.after_child(st);
+        }
         self.revision += 1;
         self.finish(Stop::Failed(why.to_owned()), String::new())
     }
@@ -1011,6 +1128,24 @@ impl Agent {
     /// handed over and not yet answered is in [`Outcome::unsettled`]. Permissions for the task end.
     pub fn stop(&mut self) -> Step {
         self.revision += 1;
+        if let Some(mut child) = self.child.take() {
+            // The specialist ends with the lead; a call it had under way is the task's.
+            let under = match child.stop() {
+                Step::Done(o) => o.unsettled,
+                _ => None,
+            };
+            self.take_back(&mut child);
+            self.open = None;
+            self.grants.retain(|g| g.always);
+            self.kept.clear();
+            self.unsettled = under.clone();
+            let step = self.finish(Stop::Stopped, String::new());
+            if let (Some(u), Phase::Done(o)) = (under, &mut self.phase) {
+                o.unsettled = Some(u);
+                return Step::Done(o.clone());
+            }
+            return step;
+        }
         let under_way = match &self.phase {
             Phase::Tool(c) | Phase::Check(c) => Some(c.clone()),
             Phase::HandOver(h) => {
@@ -1041,6 +1176,9 @@ impl Agent {
     /// The step the agent is waiting on. Safe to call at any time, and what you call after
     /// [`Agent::restore`]. Calling a method at the wrong time also just returns this.
     pub fn resume(&mut self) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            return c.resume();
+        }
         match self.phase.clone() {
             Phase::Idle => self.finish(Stop::Failed("the task was never started".into()), String::new()),
             Phase::Model => Step::Ask(self.request()),
@@ -1231,7 +1369,15 @@ impl Agent {
     // ---- Extensions: one call from the request to its result ----
 
     fn has_ext(&self) -> bool {
-        !self.exts.is_empty()
+        !self.all_exts().is_empty()
+    }
+
+    /// The extensions, wherever they are now: here, or lent to the specialist at work.
+    fn all_exts(&self) -> &[Box<dyn Extension>] {
+        match &self.child {
+            Some(c) if self.exts.is_empty() => c.all_exts(),
+            _ => &self.exts,
+        }
     }
 
     /// The extension that owns this tool.
@@ -1242,6 +1388,17 @@ impl Agent {
     /// The host's own tool: its policy as before. Once extensions are installed, guards and the
     /// data rule can make it ask, or refuse it.
     fn start_host(&mut self, name: String, args: Value) -> Step {
+        if name == DELEGATE && self.has_ext() {
+            let id = self.take_id();
+            self.calls += 1;
+            let mut call = ToolCall::new(DELEGATE, args);
+            call.id = id;
+            call.call = id;
+            call.agent = self.id;
+            call.summary = self.summary_for(DELEGATE, &call.args);
+            self.trace.push(Event { kind: "call", text: format!("{} {}", call.name, call.args) });
+            return self.start_specialist(call);
+        }
         let tool = self.visible().find(|t| t.name == name).expect("checked when read");
         let (risk, summary, sends_out) = (tool.risk, tool.summary_of(&args), tool.sends_out);
         if !self.approved && risk == Risk::Write {
@@ -1251,14 +1408,14 @@ impl Agent {
         let id = self.next_id;
         self.next_id += 1;
         self.calls += 1;
-        let mut call = ToolCall { id, name, args, risk, ask: self.cfg.policy.asks(risk), summary, call: id, agent: AgentId(0), judged: None };
+        let mut call = ToolCall { id, name, args, risk, ask: self.cfg.policy.asks(risk), summary, call: id, agent: self.id, judged: None };
         self.trace.push(Event { kind: "call", text: format!("{} {}", call.name, call.args) });
         if self.has_ext() {
             let sends = if sends_out { Sends::Text(call.args.to_string()) } else { Sends::Nothing };
             let j = Judgement::new(&call.summary, "app", &[Effect::from_risk(risk)]).sends(sends);
             let mut raised = gate::data_rule(&j, &self.marks, &self.rules, false).unwrap_or_else(Verdict::free);
             let mut judged = Judged { extension: "host".into(), tool: call.name.clone(), judgement: j, inspected: Value::Null, verdict: Verdict::free() };
-            let ctx = Context { agent: AgentId(0), marks: &self.marks, seen: &self.seen, handed: &self.handed };
+            let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
             for e in &self.exts {
                 raised = raised.strictest(e.guard(&judged, &call.args, &ctx));
             }
@@ -1294,10 +1451,10 @@ impl Agent {
     fn look_or_judge(&mut self) -> Step {
         let open = self.open.clone().expect("a call is open");
         let ext = open.ext.expect("an extension's call");
-        let p = Proposed { agent: AgentId(0), tool: open.tool.clone(), args: open.args.clone() };
-        let ctx = Context { agent: AgentId(0), marks: &self.marks, seen: &self.seen, handed: &self.handed };
+        let p = Proposed { agent: self.id, tool: open.tool.clone(), args: open.args.clone() };
+        let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
         if self.exts[ext].needs_facts(&p, &ctx) {
-            let s = Inspect { id: self.take_id(), call: open.call, agent: AgentId(0), tool: open.tool, args: open.args };
+            let s = Inspect { id: self.take_id(), call: open.call, agent: self.id, tool: open.tool, args: open.args };
             self.phase = Phase::Inspect(s.clone());
             return Step::Inspect(s);
         }
@@ -1314,8 +1471,8 @@ impl Agent {
     fn judge_open(&mut self, facts: Value) -> Step {
         let mut open = self.open.clone().expect("a call is open");
         let ext = open.ext.expect("an extension's call");
-        let p = Proposed { agent: AgentId(0), tool: open.tool.clone(), args: open.args.clone() };
-        let ctx = Context { agent: AgentId(0), marks: &self.marks, seen: &self.seen, handed: &self.handed };
+        let p = Proposed { agent: self.id, tool: open.tool.clone(), args: open.args.clone() };
+        let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
         let judgement = self.exts[ext].judge(&p, &facts, &ctx);
         let mut verdict = gate::floor(&judgement, &self.cfg.policy, &self.rules);
         if let Some(v) = gate::data_rule(&judgement, &self.marks, &self.rules, false) {
@@ -1360,13 +1517,13 @@ impl Agent {
                 self.run_open()
             }
             Level::Ask | Level::EveryTime => {
-                let a = Approval { id: self.take_id(), call: open.call, agent: AgentId(0), offers: gate::offers(verdict.level, &judged.judgement), why: verdict.why, judged };
+                let a = Approval { id: self.take_id(), call: open.call, agent: self.id, offers: gate::offers(verdict.level, &judged.judgement), why: verdict.why, judged };
                 self.trace.push(Event { kind: "approve", text: a.judged.judgement.title.clone() });
                 self.phase = Phase::Approve(a.clone());
                 Step::Approve(a)
             }
             Level::HandOver => {
-                let h = HandOver { id: self.take_id(), call: open.call, agent: AgentId(0), judged };
+                let h = HandOver { id: self.take_id(), call: open.call, agent: self.id, judged };
                 self.trace.push(Event { kind: "hand_over", text: h.judged.judgement.title.clone() });
                 self.phase = Phase::HandOver(h.clone());
                 Step::HandOver(h)
@@ -1392,6 +1549,7 @@ impl Agent {
         let open = self.open.as_ref().expect("a call is open");
         let mut c = ToolCall::new(&open.tool, open.args.clone());
         c.id = id;
+        c.agent = self.id;
         c.call = open.call;
         c.risk = self.tools.iter().find(|t| t.name == open.tool).map(|t| t.risk).unwrap_or(Risk::Read);
         c.summary = match open.judged.as_ref().map(|j| j.judgement.title.as_str()) {
@@ -1428,7 +1586,7 @@ impl Agent {
         let why = "Text from outside was read in this task, and this note would be read in every later task.".to_owned();
         let judged = Judged { extension: "microagent".into(), tool: REMEMBER.into(), judgement: j, inspected: Value::Null, verdict: Verdict::new(Level::EveryTime, &why) };
         self.open = Some(Open { call, ext: None, tool: REMEMBER.into(), args, judged: Some(judged.clone()), approved: None, changes: 0, restored: false });
-        let a = Approval { id: self.take_id(), call, agent: AgentId(0), judged, why, offers: vec![Answer::Once, Answer::No] };
+        let a = Approval { id: self.take_id(), call, agent: self.id, judged, why, offers: vec![Answer::Once, Answer::No] };
         self.phase = Phase::Approve(a.clone());
         Step::Approve(a)
     }
@@ -1469,6 +1627,10 @@ impl Agent {
 
     /// The facts for a [`Step::Inspect`], or why the host could not look.
     pub fn facts(&mut self, id: u32, facts: Result<Value, String>) -> Result<Step, AgentError> {
+        if let Some(c) = self.child.as_mut() {
+            let r = c.facts(id, facts);
+            return r.map(|st| self.after_child(st));
+        }
         self.revision += 1;
         let Phase::Inspect(s) = &self.phase else {
             return Err(AgentError::WrongStep);
@@ -1487,6 +1649,10 @@ impl Agent {
 
     /// The person's answer to a [`Step::Approve`]. Only an answer the step offered is taken.
     pub fn decide(&mut self, id: u32, answer: Answer) -> Result<Step, AgentError> {
+        if let Some(c) = self.child.as_mut() {
+            let r = c.decide(id, answer);
+            return r.map(|st| self.after_child(st));
+        }
         self.revision += 1;
         let Phase::Approve(a) = self.phase.clone() else {
             return Err(AgentError::WrongStep);
@@ -1537,6 +1703,10 @@ impl Agent {
 
     /// What became of a [`Step::HandOver`].
     pub fn handed(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
+        if let Some(c) = self.child.as_mut() {
+            let r = c.handed(id, ended);
+            return r.map(|st| self.after_child(st));
+        }
         self.revision += 1;
         let Phase::HandOver(h) = self.phase.clone() else {
             return Err(AgentError::WrongStep);
@@ -1557,6 +1727,10 @@ impl Agent {
     /// The thing a [`Step::Run`] was for has changed since it was judged, as the driver found just
     /// before acting: it is judged again. A yes holds only if the judgement is the same.
     pub fn changed(&mut self, id: u32) -> Result<Step, AgentError> {
+        if let Some(c) = self.child.as_mut() {
+            let r = c.changed(id);
+            return r.map(|st| self.after_child(st));
+        }
         self.revision += 1;
         let Phase::Tool(c) = &self.phase else {
             return Err(AgentError::WrongStep);
@@ -1583,6 +1757,10 @@ impl Agent {
     /// or an extension's [`Step::Run`], or the one in [`Outcome::unsettled`] after the task ended.
     pub fn settle(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
         self.revision += 1;
+        if let Some(c) = self.child.as_mut() {
+            let r = c.settle(id, ended);
+            return r.map(|st| self.after_child(st));
+        }
         if let Phase::Tool(c) | Phase::Check(c) = self.phase.clone() {
             if c.id != id {
                 return Err(AgentError::WrongCall);
@@ -1621,6 +1799,10 @@ impl Agent {
 
     /// The careful answer to a step this host does not know: never runs anything, never means yes.
     pub fn unsupported(&mut self) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.unsupported();
+            return self.after_child(st);
+        }
         match self.phase.clone() {
             Phase::Model => self.fail("the app cannot reach the model"),
             Phase::Summarize(_) => self.summary_failed(),
@@ -1777,7 +1959,7 @@ impl Agent {
                 for (name, args) in calls.into_iter().take(room) {
                     let tool = self.visible().find(|t| t.name == name).expect("checked when read");
                     let (risk, summary) = (tool.risk, tool.summary_of(&args));
-                    let call = ToolCall { id: self.next_id, name, args, risk, ask: self.cfg.policy.asks(risk), summary, call: self.next_id, agent: AgentId(0), judged: None };
+                    let call = ToolCall { id: self.next_id, name, args, risk, ask: self.cfg.policy.asks(risk), summary, call: self.next_id, agent: self.id, judged: None };
                     self.next_id += 1;
                     self.calls += 1;
                     self.trace.push(Event { kind: "call", text: format!("{} {}", call.name, call.args) });
@@ -2158,7 +2340,7 @@ impl Agent {
         });
         if self.has_ext() {
             let mut exts = serde_json::Map::new();
-            for e in &self.exts {
+            for e in self.all_exts() {
                 let info = e.info();
                 exts.insert(info.name, json!({"version": info.version, "state": e.save()}));
             }
@@ -2182,6 +2364,13 @@ impl Agent {
             v["rest"] = json!(self.rest.iter().map(|(n, a)| json!([n, a])).collect::<Vec<_>>());
             v["batch_stop"] = json!(self.batch_stop);
             v["unsettled"] = self.unsettled.as_ref().map(call_json).unwrap_or(Value::Null);
+            v["agent"] = json!(self.id.0);
+            v["next_agent"] = json!(self.next_agent);
+            if let Some(c) = &self.child {
+                // The specialist holds the shared things while it works: they are saved with it.
+                v["child"] = serde_json::from_str(&c.snapshot_with(pictures)).unwrap_or(Value::Null);
+                v["child_name"] = json!(self.child_name);
+            }
         }
         v.to_string()
     }
@@ -2236,6 +2425,21 @@ impl Agent {
             }
         }
         let mut a = Agent::fill(a, &v).map_err(AgentError::BadSnapshot)?;
+        if v["child"].is_object() {
+            let Phase::Tool(call) = a.phase.clone() else {
+                return Err(AgentError::BadSnapshot("a specialist is saved, but not the call that started it".into()));
+            };
+            let mut child = a.make_child(&call).map_err(AgentError::BadSnapshot)?;
+            child.id = AgentId(v["child"]["agent"].as_u64().unwrap_or(1) as u32);
+            a.lend(&mut child);
+            let mut child = Agent::fill(child, &v["child"]).map_err(AgentError::BadSnapshot)?;
+            child.next_id = child.next_id.max(a.next_id);
+            a.child_name = v["child_name"].as_str().unwrap_or("").to_owned();
+            if !with.sealed {
+                child.unseal();
+            }
+            a.child = Some(Box::new(child));
+        }
         if a.has_ext() && v["v"] == 1 {
             // Saved before marks existed: nobody knows what was read.
             a.marks.add(&Marks::both());
@@ -2269,6 +2473,7 @@ impl Agent {
     fn fill(mut a: Agent, v: &Value) -> Result<Agent, String> {
         let text = |k: &str| v[k].as_str().unwrap_or("").to_owned();
         a.revision = v["revision"].as_u64().unwrap_or(0);
+        a.next_agent = v["next_agent"].as_u64().unwrap_or(1) as u32;
         a.task = text("task");
         a.context = text("context");
         a.plan = v["plan"].as_array().map(|p| p.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -2370,16 +2575,16 @@ impl Agent {
             "inspect" | "approve" | "hand_over" if a.open.is_none() => return Err("the snapshot is waiting on a call it does not describe".into()),
             "inspect" => {
                 let (call, tool, args, _) = open_part(&a).expect("checked");
-                Phase::Inspect(Inspect { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: AgentId(0), tool, args })
+                Phase::Inspect(Inspect { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: a.id, tool, args })
             }
             "approve" => {
                 let (call, ..) = open_part(&a).expect("checked");
                 let offers = v["call"]["offers"].as_array().into_iter().flatten().filter_map(|o| Answer::from_name(o.as_str().unwrap_or(""))).collect();
-                Phase::Approve(Approval { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: AgentId(0), judged: gate::judged_from(&v["call"]["judged"]), why: v["call"]["why"].as_str().unwrap_or("").to_owned(), offers })
+                Phase::Approve(Approval { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: a.id, judged: gate::judged_from(&v["call"]["judged"]), why: v["call"]["why"].as_str().unwrap_or("").to_owned(), offers })
             }
             "hand_over" => {
                 let (call, ..) = open_part(&a).expect("checked");
-                Phase::HandOver(HandOver { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: AgentId(0), judged: gate::judged_from(&v["call"]["judged"]) })
+                Phase::HandOver(HandOver { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: a.id, judged: gate::judged_from(&v["call"]["judged"]) })
             }
             // An extension's call that was handed over may have happened: it is checked, not run again.
             "tool" | "check" if v["call"]["judged"].is_object() && a.ext_of(v["call"]["name"].as_str().unwrap_or("")).is_some() => Phase::Check(a.call_from(&v["call"])),
@@ -2465,7 +2670,7 @@ impl Agent {
             ask: false,
             summary: self.summary_for(name, &c["args"]),
             call: c["call"].as_u64().unwrap_or(id as u64) as u32,
-            agent: AgentId(0),
+            agent: self.id,
             judged: c["judged"].is_object().then(|| gate::judged_from(&c["judged"])),
         }
     }
