@@ -69,6 +69,19 @@ pub struct Files {
     folders: Vec<Folder>,
     /// Each file read in this task, as shown, and the version that was read.
     reads: Vec<(String, String)>,
+    /// Each part sent to the model: the file as shown, the fingerprint of its whole text, the part.
+    sent: Vec<(String, String, u64)>,
+    /// Each change the driver can undo: its id, what it was, its place, and the paths it touched.
+    undo: Vec<Undo>,
+}
+
+/// A change the driver said it can undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Undo {
+    id: String,
+    title: String,
+    place: String,
+    paths: Vec<String>,
 }
 
 impl Files {
@@ -80,7 +93,7 @@ impl Files {
                 list.push(f);
             }
         }
-        Files { folders: list, reads: Vec::new() }
+        Files { folders: list, reads: Vec::new(), sent: Vec::new(), undo: Vec::new() }
     }
 
     /// The folders the person picked.
@@ -94,6 +107,13 @@ impl Files {
 
     fn read_version(&self, shown: &str) -> Option<&str> {
         self.reads.iter().find(|(p, _)| p == shown).map(|(_, v)| v.as_str())
+    }
+
+    /// Forgets what was read and sent of a path and of everything in it.
+    fn forget(&mut self, shown: &str) {
+        let inner = format!("{shown}/");
+        self.reads.retain(|(p, _)| p != shown && !p.starts_with(&inner));
+        self.sent.retain(|(p, _, _)| p != shown && !p.starts_with(&inner));
     }
 
     fn set_read(&mut self, shown: &str, version: Option<String>) {
@@ -256,6 +276,15 @@ impl Extension for Files {
     }
 
     fn judge(&self, call: &Proposed, facts: &Value, _ctx: &Context) -> Judgement {
+        if call.tool == "files_undo" {
+            let id = call.args["id"].as_str().unwrap_or("");
+            let Some(u) = self.undo.iter().find(|u| u.id == id) else { return Judgement::new(&format!("Undo \"{id}\""), "", &[Effect::Unclear]) };
+            let mut j = Judgement::new(&format!("Undo: {}", u.title), &u.place, &[Effect::Change]).fact("Undoes", &u.title);
+            for p in &u.paths {
+                j = j.fact("Path", p);
+            }
+            return j;
+        }
         if call.tool == "files_move" {
             let (Some(from), Some(to)) = (self.at(&call.args, "from"), self.at(&call.args, "to")) else { return Judgement::unclear() };
             let place = self.place(self.real_folder(&from, facts), Some(self.real_folder(&to, &facts["to"])));
@@ -325,6 +354,19 @@ impl Extension for Files {
             return Verdict::free();
         }
         let f = &call.inspected;
+        if call.tool == "files_undo" {
+            let id = call.judgement.title.strip_prefix("Undo \"").map(|t| t.trim_end_matches('"'));
+            if call.judgement.place.is_empty() || id.is_some() {
+                return Verdict::new(Level::Refuse, "there is no change with that id to undo in this task");
+            }
+            if f["undo"].as_bool() == Some(false) {
+                return Verdict::new(Level::Refuse, "the app can no longer undo that change");
+            }
+            if call.judgement.facts.iter().any(|x| x.name == "Path" && holds_secrets(&x.value)) {
+                return Verdict::new(Level::EveryTime, "It puts back a file that may hold passwords, keys or other secrets. That is asked every time.");
+            }
+            return Verdict::free();
+        }
         // The second check: where the path really leads, links followed.
         let fact = |name: &str| call.judgement.facts.iter().find(|x| x.name == name).map_or(String::new(), |x| x.value.clone());
         let first = ["File", "Folder", "Path", "From"].iter().map(|n| fact(n)).find(|v| !v.is_empty()).unwrap_or_default();
@@ -376,32 +418,54 @@ impl Extension for Files {
                     out = self.cut(call, out);
                 }
                 // The model knows what it wrote: with the new version it may edit again.
-                "files_write" | "files_edit" => self.set_read(&path, version),
-                "files_delete" => {
-                    let inner = format!("{path}/");
-                    self.reads.retain(|(p, _)| *p != path && !p.starts_with(&inner));
+                "files_write" | "files_edit" => {
+                    self.forget(&path);
+                    self.set_read(&path, version);
                 }
-                                "files_move" => {
+                "files_delete" | "files_folder" => self.forget(&path),
+                "files_move" => {
                     let (from, to) = (call.args["from"].as_str().unwrap_or(""), call.args["to"].as_str().unwrap_or(""));
+                    self.forget(to);
                     let inner = format!("{from}/");
-                    for (p, _) in self.reads.iter_mut() {
+                    let moved = |p: &mut String| {
                         if p == from {
                             *p = to.to_owned();
                         } else if let Some(rest) = p.strip_prefix(&inner) {
                             *p = format!("{to}/{rest}");
                         }
+                    };
+                    self.reads.iter_mut().for_each(|(p, _)| moved(p));
+                    self.sent.iter_mut().for_each(|(p, _, _)| moved(p));
+                }
+                "files_undo" => {
+                    let id = call.args["id"].as_str().unwrap_or("");
+                    if let Some(i) = self.undo.iter().position(|u| u.id == id) {
+                        let u = self.undo.remove(i);
+                        for p in &u.paths {
+                            self.forget(p);
+                        }
                     }
                 }
                 _ => {}
             }
+            // A change the driver can undo: the model is told how.
+            if let Some((_, id)) = head.iter().find(|(n, _)| n == "Undo") {
+                if call.name != "files_read" && call.name != "files_undo" {
+                    let paths: Vec<String> = ["path", "from", "to"].iter().filter_map(|k| call.args[*k].as_str().map(str::to_owned)).collect();
+                    let j = call.judged.as_ref();
+                    self.undo.retain(|u| u.id != *id);
+                    self.undo.push(Undo { id: id.clone(), title: j.map_or(call.summary.clone(), |j| j.judgement.title.clone()), place: j.map_or(String::new(), |j| j.judgement.place.clone()), paths });
+                    out.text = format!("{}\n(This can be undone: files_undo with id \"{id}\".)", body.trim_end());
+                }
+            }
             if call.name == "files_search" {
                 out.text = without_secrets(&body);
-            } else if call.name != "files_read" {
+            } else if call.name != "files_read" && !head.iter().any(|(n, _)| n == "Undo") {
                 out.text = body;
             }
         } else if matches!(call.name.as_str(), "files_write" | "files_edit") {
             // It may have changed in part: read it again before editing.
-            self.set_read(&path, None);
+            self.forget(&path);
         }
         // What a file holds is the person's own, and it may carry orders from someone else.
         let marks = out.marks.clone().unwrap_or_else(Marks::both);
@@ -409,7 +473,12 @@ impl Extension for Files {
     }
 
     fn save(&self) -> Value {
-        serde_json::json!({"reads": self.reads.iter().map(|(p, v)| serde_json::json!([p, v])).collect::<Vec<_>>()})
+        use serde_json::json;
+        json!({
+            "reads": self.reads.iter().map(|(p, v)| json!([p, v])).collect::<Vec<_>>(),
+            "sent": self.sent.iter().map(|(p, f, n)| json!([p, f, n])).collect::<Vec<_>>(),
+            "undo": self.undo.iter().map(|u| json!({"id": u.id, "title": u.title, "place": u.place, "paths": u.paths})).collect::<Vec<_>>(),
+        })
     }
 
     fn load(&mut self, saved_by: &str, state: &Value) -> Result<(), String> {
@@ -418,6 +487,9 @@ impl Extension for Files {
         }
         let pair = |v: &Value| (v[0].as_str().unwrap_or("").to_owned(), v[1].as_str().unwrap_or("").to_owned());
         self.reads = state["reads"].as_array().into_iter().flatten().map(pair).collect();
+        self.sent = state["sent"].as_array().into_iter().flatten().map(|v| (v[0].as_str().unwrap_or("").to_owned(), v[1].as_str().unwrap_or("").to_owned(), v[2].as_u64().unwrap_or(0))).collect();
+        let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+        self.undo = state["undo"].as_array().into_iter().flatten().map(|u| Undo { id: text(&u["id"]), title: text(&u["title"]), place: text(&u["place"]), paths: u["paths"].as_array().into_iter().flatten().map(text).collect() }).collect();
         Ok(())
     }
 }
@@ -433,6 +505,17 @@ impl Files {
         let Some(p) = all.get(want.saturating_sub(1)) else {
             return ToolOutput::error(format!("{shown} has {n} part{}; ask for part 1 to {n}", if n == 1 { "" } else { "s" }));
         };
+        let print = fingerprint(&body);
+        let key = (shown.to_owned(), print, want as u64);
+        if self.sent.contains(&key) && call.args["again"].as_bool() != Some(true) {
+            let which = if n == 1 { String::new() } else { format!(" (part {want})") };
+            let mut o = ToolOutput::ok(format!("{shown}{which} has not changed since you read it in this task: the text is as you read it then, and is not sent again. Read it with again: true if you need it."));
+            o.marks = out.marks;
+            return o;
+        }
+        if !self.sent.contains(&key) {
+            self.sent.push(key);
+        }
         let lines = body.lines().count();
         let head = if n == 1 {
             format!("{shown}, {lines} line{}:", if lines == 1 { "" } else { "s" })

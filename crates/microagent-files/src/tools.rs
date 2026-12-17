@@ -14,7 +14,7 @@ pub const MAX_SEARCH: usize = 200;
 pub const MAX_WRITE: usize = 1_000_000;
 
 /// Every tool's name, in the order they are given to the model.
-pub const TOOLS: &[&str] = &["files_list", "files_read", "files_search", "files_write", "files_edit", "files_folder", "files_move", "files_delete"];
+pub const TOOLS: &[&str] = &["files_list", "files_read", "files_search", "files_write", "files_edit", "files_folder", "files_move", "files_delete", "files_undo"];
 
 /// The tools that only look: they change nothing.
 pub const LOOKS: &[&str] = &["files_list", "files_read", "files_search"];
@@ -157,6 +157,17 @@ pub fn files_tools(folders: &[Folder]) -> Vec<Tool> {
                     return Err("a picked folder itself cannot be deleted".into());
                 }
                 Ok(json!({"path": p.shown, "host": p.host}))
+            }),
+            Tool::new("files_undo", "Undoes one change made in this task, when the app can: the result of a change says so, with its id.")
+            .arg("id", Kind::Text, "The id the change's result gave")
+            .summary(|a| format!("Undo change {}", a["id"].as_str().unwrap_or("")))
+            .risk(Risk::Write)
+            .validate(|a| {
+                let id = a.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("");
+                if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+                    return Err("args.id must be the id a change's result gave, like u3".into());
+                }
+                Ok(json!({"id": id}))
             }),
     ]
 }
