@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 use crate::extension::{Context, Extension, Proposed};
 use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, Marks, Rules, Sends, Verdict};
 use crate::marks::{addresses_in, Seen};
+use std::sync::Arc;
+
 use crate::model::{Block, Call, Message, Reply, Role};
+use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
 use crate::types::Reopen;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
@@ -315,15 +318,6 @@ struct Native {
 }
 
 impl Native {
-    /// The calls as the old prompt shows them: the same JSON a text reply would have.
-    fn json(&self) -> String {
-        let one = |c: &Call| json!({"tool": c.name, "args": c.args});
-        match self.calls.as_slice() {
-            [c] => one(c).to_string(),
-            many => json!({"tools": many.iter().map(one).collect::<Vec<_>>()}).to_string(),
-        }
-    }
-
     fn to_json(&self) -> Value {
         json!({"text": self.text, "calls": self.calls.iter().map(|c| json!([c.id, c.name, c.args])).collect::<Vec<_>>(), "raw": self.raw, "from": self.from})
     }
@@ -434,8 +428,6 @@ pub struct Agent {
     /// Whether the model may ask the person questions, and the reply that asked the open one.
     questions_on: bool,
     pending_raw: String,
-    /// The words of the latest reply, while it is read.
-    last_text: String,
     /// The final reply's JSON, held between reading it and finishing.
     final_data: Value,
     attachments: Vec<Attachment>,
@@ -503,6 +495,8 @@ pub struct Agent {
     next_agent: u32,
     /// The messages' own state (only with [`Config::messages`]).
     talk: Talk,
+    /// How tools are shown and replies read.
+    protocol: Arc<dyn Protocol>,
 }
 
 /// An extension's call in progress.
@@ -541,7 +535,6 @@ impl Agent {
             memory_on: false,
             questions_on: false,
             pending_raw: String::new(),
-            last_text: String::new(),
             final_data: Value::Null,
             attachments: Vec::new(),
             skills: Vec::new(),
@@ -584,6 +577,7 @@ impl Agent {
             child_name: String::new(),
             next_agent: 1,
             talk: Talk::default(),
+            protocol: Arc::new(TextProtocol),
         }
     }
 
@@ -760,7 +754,9 @@ impl Agent {
         cfg.small_edits = 0;
         cfg.max_calls = self.cfg.delegate_calls;
         cfg.instructions = [self.cfg.instructions.trim(), sp.instructions.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
-        Ok(Agent::new(cfg, tools))
+        let mut child = Agent::new(cfg, tools);
+        child.protocol = self.protocol.clone();
+        Ok(child)
     }
 
     /// Hands the shared things to a specialist: extensions, rules, permissions, kept yeses, marks,
@@ -1028,11 +1024,15 @@ impl Agent {
         if !matches!(self.phase, Phase::Model) {
             return self.resume();
         }
+        let read = {
+            let form = self.form();
+            self.protocol.read(&reply, &form)
+        };
+        let read = read.and_then(|m| self.take(m));
+        // The reply as the old prompt shows it: its words, or its native calls as JSON.
+        let text = if reply.calls.is_empty() { reply.text.clone() } else { calls_json(&reply.calls) };
         self.talk.native = self.native_of(reply);
-        let canonical = self.talk.native.as_ref().map(Native::json);
-        let text = canonical.as_deref().unwrap_or(&self.last_text);
-        let text = text.to_owned();
-        match self.read(&text) {
+        match read {
             Err(why) => {
                 let why = if self.bad >= self.cfg.bad_reply_limit {
                     // The last try failed too: say what the model sent, to help whoever is looking.
@@ -1053,7 +1053,6 @@ impl Agent {
     /// The native part of a reply, with an id for each call that came without one. The reply's
     /// words are kept apart for reading when it made no call.
     fn native_of(&mut self, reply: Reply) -> Option<Native> {
-        self.last_text = reply.text;
         if reply.calls.is_empty() {
             return None;
         }
@@ -1064,13 +1063,89 @@ impl Agent {
                 c.id = format!("call_{}", self.talk.ids);
             }
         }
-        Some(Native { text: self.last_text.clone(), calls, raw: reply.raw, from: reply.from })
+        Some(Native { text: reply.text, calls, raw: reply.raw, from: reply.from })
+    }
+
+    /// What the protocol read, with each call's tool found among those the model may call now and
+    /// its arguments checked.
+    fn take(&self, m: Move) -> Result<Action, String> {
+        let check = |name: &str, args: &Value| -> Result<Value, String> {
+            let tool = self.visible().find(|t| t.name == name).ok_or_else(|| {
+                let names: Vec<&str> = self.visible().map(|t| t.name.as_str()).collect();
+                format!("there is no tool called {name}; the tools are {}", names.join(", "))
+            })?;
+            tool.check(args)
+        };
+        Ok(match m {
+            Move::Plan(steps) => Action::Plan(steps),
+            Move::Final { text, data } => Action::Final(text, data),
+            Move::Call { name, args } => {
+                let args = check(&name, &args)?;
+                Action::Tool { name, args }
+            }
+            Move::Calls(list) => {
+                if self.cfg.max_batch <= 1 {
+                    return Err(r#"one tool call per reply: {"tool":"<name>","args":{...}}"#.into());
+                }
+                if list.len() > self.cfg.max_batch {
+                    return Err(format!("at most {} calls at once", self.cfg.max_batch));
+                }
+                let mut calls = Vec::new();
+                for (name, args) in list {
+                    let args = check(&name, &args)?;
+                    if [REMEMBER, USE_SKILL, ASK_USER].contains(&name.as_str()) {
+                        return Err(format!("{name} goes in a reply of its own, not in a list of calls"));
+                    }
+                    calls.push((name, args));
+                }
+                if calls.is_empty() {
+                    return Err("tools is empty; name at least one call".into());
+                }
+                if calls.len() == 1 {
+                    let (name, args) = calls.remove(0);
+                    Action::Tool { name, args }
+                } else {
+                    Action::Batch(calls)
+                }
+            }
+        })
+    }
+
+    /// What the agent allows now, for the protocol.
+    fn form(&self) -> Form<'_> {
+        Form {
+            tools: self.visible().map(|t| (t, self.ext_of(&t.name).is_some())).collect(),
+            chat: self.cfg.chat,
+            require_plan: self.cfg.require_plan,
+            look_first: self.cfg.look_first,
+            small_edits: self.cfg.small_edits,
+            max_plan_steps: self.cfg.max_plan_steps,
+            max_batch: self.cfg.max_batch,
+            skills: !self.skills.is_empty(),
+            questions: self.questions_on,
+        }
+    }
+
+    /// Sets how tools are shown to the model and its replies read: [`TextProtocol`] (the default)
+    /// or [`NativeProtocol`], or your own. A native protocol also turns on [`Config::messages`].
+    /// Not kept in a snapshot: set it again on a restored agent. Specialists use the same.
+    pub fn with_protocol(mut self, protocol: impl Protocol + 'static) -> Agent {
+        if protocol.native() {
+            self.cfg.messages = true;
+        }
+        self.protocol = Arc::new(protocol);
+        self
+    }
+
+    /// The protocol's name: `text`, `native`, or your own's.
+    pub fn protocol(&self) -> &str {
+        self.protocol.name()
     }
 
     /// Puts the model's turn into the history, with the native calls of the reply if it had them.
     fn push_model(&mut self, text: String) {
         let turn = match self.talk.native.take() {
-            Some(n) => Turn::Model(n.json(), Some(Box::new(n))),
+            Some(n) => Turn::Model(calls_json(&n.calls), Some(Box::new(n))),
             None => Turn::Model(text, None),
         };
         self.turns.push(turn);
@@ -2052,7 +2127,8 @@ impl Agent {
         if self.bad > self.cfg.bad_reply_limit {
             return self.finish(Stop::Failed(format!("the model kept giving replies that could not be used ({why})")), String::new());
         }
-        self.turns.push(told(format!("Your reply could not be used: {why}. Reply with one JSON object.")));
+        let again = self.protocol.try_again().to_owned();
+        self.turns.push(told(format!("Your reply could not be used: {why}. {again}")));
         self.ask()
     }
 
@@ -2203,132 +2279,13 @@ impl Agent {
 
     // ------------------------------------------------------------ reading the model
 
-    fn read(&self, text: &str) -> Result<Action, String> {
-        let clean = strip_thinking(text);
-        let v = first_action_object(&clean)?;
-        if let Some(plan) = v.get("plan") {
-            let steps: Vec<String> = plan
-                .as_array()
-                .ok_or("the plan must be a list of steps")?
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if steps.is_empty() {
-                return Err("a plan needs at least one step".into());
-            }
-            return Ok(Action::Plan(steps));
-        }
-        if let Some(f) = v.get("final") {
-            return Ok(Action::Final(f.as_str().map(str::to_owned).unwrap_or_else(|| f.to_string()), v.clone()));
-        }
-        if let Some(list) = v.get("tools") {
-            if self.cfg.max_batch <= 1 {
-                return Err(r#"one tool call per reply: {"tool":"<name>","args":{...}}"#.into());
-            }
-            let list = list.as_array().ok_or(r#"tools must be a list of {"tool":"<name>","args":{...}}"#)?;
-            if list.is_empty() {
-                return Err("tools is empty; name at least one call".into());
-            }
-            if list.len() > self.cfg.max_batch {
-                return Err(format!("at most {} calls at once", self.cfg.max_batch));
-            }
-            let mut calls = Vec::new();
-            for item in list {
-                let (name, args) = self.read_call(item)?;
-                if [REMEMBER, USE_SKILL, ASK_USER].contains(&name.as_str()) {
-                    return Err(format!("{name} goes in a reply of its own, not in a list of calls"));
-                }
-                calls.push((name, args));
-            }
-            return Ok(if calls.len() == 1 {
-                let (name, args) = calls.remove(0);
-                Action::Tool { name, args }
-            } else {
-                Action::Batch(calls)
-            });
-        }
-        let (name, args) = self.read_call(&v)?;
-        Ok(Action::Tool { name, args })
-    }
-
-    /// One `{"tool": .., "args": {..}}` object: the tool must exist and the arguments must pass.
-    fn read_call(&self, v: &Value) -> Result<(String, Value), String> {
-        // Where the tool's name is. Models don't always say "tool": some write "name" (or
-        // "tool_name", "function", "action"), some write {"<tool>": {..args..}}. Those are
-        // taken only when the value really is one of the tools, so an argument that happens
-        // to be called "name" is never mistaken for one.
-        let is_tool = |n: &str| self.visible().any(|t| t.name == n);
-        let (name, key, wrapped): (&str, &str, Option<&Value>) = if let Some(n) = v.get("tool").and_then(Value::as_str) {
-            (n, "tool", None)
-        } else if let Some((k, n)) = ["name", "tool_name", "function", "action"]
-            .iter()
-            .find_map(|k| v.get(*k).and_then(Value::as_str).filter(|n| is_tool(n)).map(|n| (*k, n)))
-        {
-            (n, k, None)
-        } else if let Some((n, inner)) = v.as_object().and_then(|o| o.iter().find(|(k, val)| val.is_object() && is_tool(k))) {
-            (n.as_str(), n.as_str(), Some(inner))
-        } else if let Some(n) = self.tool_named_by_args(v) {
-            // No name anywhere, only arguments: the one tool they fit.
-            (n, "", None)
-        } else {
-            return Err(r#"the reply named no tool, plan or final. Reply with exactly one of {"plan":["step", ...]}, {"tool":"<name>","args":{...}} or {"final":"what was done"}"#.into());
-        };
-        let tool = self.visible().find(|t| t.name == name).ok_or_else(|| {
-            let names: Vec<&str> = self.visible().map(|t| t.name.as_str()).collect();
-            format!("there is no tool called {name}; the tools are {}", names.join(", "))
-        })?;
-        // Some models put the arguments next to the tool name instead of inside `args`, or split
-        // them between the two: take both, with `args` winning.
-        let mut given = serde_json::Map::new();
-        if let Some(Value::Object(inner)) = wrapped {
-            for (k, val) in inner {
-                given.insert(k.clone(), val.clone());
-            }
-        } else if let Value::Object(o) = v {
-            for (k, val) in o {
-                if k != key && k != "args" {
-                    given.insert(k.clone(), val.clone());
-                }
-            }
-        }
-        if let Some(Value::Object(a)) = v.get("args").or_else(|| wrapped.and_then(|w| w.get("args"))) {
-            for (k, val) in a {
-                given.insert(k.clone(), val.clone());
-            }
-        }
-        given.remove("args");
-        let args = tool.check(&Value::Object(given))?;
-        Ok((name.to_owned(), args))
-    }
-
-    /// For a reply that gives arguments but no tool name (`{"args":{"query":"x","limit":8}}`):
-    /// the single visible tool whose required arguments are all present and which declares
-    /// every argument given. Two tools fitting, or none, is no match, so a guess is never
-    /// made between tools.
-    fn tool_named_by_args(&self, v: &Value) -> Option<&str> {
-        let given: Vec<&str> = match v.get("args") {
-            Some(Value::Object(a)) if !a.is_empty() => a.keys().map(String::as_str).collect(),
-            _ => return None,
-        };
-        let mut fits = self.visible().filter(|t| {
-            t.name != DELEGATE
-                && t.name != REMEMBER
-                && t.name != USE_SKILL
-                && t.args.iter().filter(|a| a.required).all(|a| given.contains(&a.name.as_str()))
-                && given.iter().all(|g| t.args.iter().any(|a| a.name == *g))
-        });
-        let first = fits.next()?;
-        fits.next().is_none().then_some(first.name.as_str())
-    }
-
     // ------------------------------------------------------------ what the model is told
 
     fn request(&self) -> ModelRequest {
         let (prompt, pictures) = self.prompt();
         let (messages, stable) = self.messages();
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools: Vec::new() }
+        let tools = if self.protocol.native() { self.protocol.tools(&self.form()) } else { Vec::new() };
+        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools }
     }
 
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
@@ -2479,55 +2436,7 @@ impl Agent {
             s.push_str(self.cfg.instructions.trim());
             s.push_str("\n\n");
         }
-        if self.cfg.chat {
-            s.push_str("You talk with a person and do what they ask, one step at a time. The conversation so far is below; what the person said last is what to answer now. Reply with exactly one JSON object and nothing else: no code fences, no explanation.\n");
-        } else {
-            s.push_str("You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.\n");
-        }
-        if self.cfg.require_plan && (self.cfg.look_first || self.cfg.small_edits > 0) {
-            // What may come before the plan, in words.
-            let mut free: Vec<String> = Vec::new();
-            if self.cfg.look_first {
-                free.push("look with the read-only tools below".into());
-                if !self.skills.is_empty() {
-                    free.push("load skills".into());
-                }
-                if self.questions_on {
-                    free.push("ask the person questions".into());
-                }
-            }
-            if self.cfg.small_edits > 0 {
-                free.push(format!("make up to {} small changes that need no plan", self.cfg.small_edits));
-            }
-            let list = match free.as_slice() {
-                [only] => only.clone(),
-                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                [] => String::new(),
-            };
-            s.push_str(&format!(
-                "Until the plan is approved you may {list}. Anything else needs a plan first: reply {{\"plan\":[\"short step\", ...]}} with at most {} steps; it is carried out once the person approves it.\nEach reply is one tool call, a plan or the end:\n",
-                self.cfg.max_plan_steps
-            ));
-        } else if self.cfg.require_plan {
-            s.push_str(&format!("First reply: {{\"plan\":[\"short step\", ...]}} with at most {} steps.\nAfter the plan is approved, each reply is one tool call or the end:\n", self.cfg.max_plan_steps));
-        } else {
-            s.push_str("Each reply is a plan, one tool call, or the end:\n  {\"plan\":[\"short step\", ...]}\n");
-        }
-        for t in self.visible() {
-            s.push_str(&if self.ext_of(&t.name).is_some() { t.describe_with(None) } else { t.describe() });
-            s.push('\n');
-        }
-        if self.cfg.max_batch > 1 {
-            s.push_str(&format!(
-                "  {{\"tools\":[{{\"tool\":\"<name>\",\"args\":{{...}}}}, ...]}}  up to {} calls at once, only for calls that do not need each other's results\n",
-                self.cfg.max_batch
-            ));
-        }
-        s.push_str(if self.cfg.chat {
-            "  {\"final\":\"your reply to the person: an answer, your questions, or what was done\"}\n"
-        } else {
-            "  {\"final\":\"one or two sentences on what was done\"}\n"
-        });
+        s.push_str(&self.protocol.how_to_reply(&self.form()));
         if !self.skills.is_empty() {
             s.push_str("Skills you can load with use_skill:\n");
             for k in &self.skills {
@@ -3048,7 +2957,7 @@ impl Agent {
 /// The first JSON object in the text that looks like an answer (it has `plan`, `tool` or
 /// `final`), even when the model wrote words around it or a second object after it. Falls back
 /// to the first object that parses at all.
-fn first_action_object(text: &str) -> Result<Value, String> {
+pub(crate) fn first_action_object(text: &str) -> Result<Value, String> {
     let bytes = text.as_bytes();
     let mut first_ok: Option<Value> = None;
     let mut cut = false;
@@ -3109,7 +3018,7 @@ fn first_action_object(text: &str) -> Result<Value, String> {
 }
 
 /// Removes the thinking some models put in front of an answer (`<think>...</think>`).
-fn strip_thinking(text: &str) -> String {
+pub(crate) fn strip_thinking(text: &str) -> String {
     let mut out = text.to_owned();
     while let (Some(a), Some(b)) = (out.find("<think>"), out.find("</think>")) {
         if b < a {

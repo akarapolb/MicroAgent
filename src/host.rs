@@ -3,6 +3,7 @@
 
 use crate::agent::{Agent, Event, ModelRequest, Outcome, Step, Stop, DELEGATE};
 use crate::gate::{Answer, Ended};
+use crate::model::Reply;
 use crate::tool::{Risk, ToolCall, ToolOutput};
 use crate::types::{Approval, HandOver, Inspect};
 use serde_json::Value;
@@ -11,6 +12,14 @@ use serde_json::Value;
 pub trait Host {
     /// Send the request to your model and return its text. An `Err` ends the task.
     fn ask_model(&mut self, request: &ModelRequest) -> Result<String, String>;
+
+    /// Like [`Host::ask_model`], with what came with the reply: tool calls made natively (for
+    /// [`crate::NativeProtocol`]), what it cost and how long it took. By default it asks
+    /// [`Host::ask_model`] for text. A host that writes this one may leave `ask_model` returning
+    /// an error.
+    fn ask(&mut self, request: &ModelRequest) -> Result<Reply, String> {
+        self.ask_model(request).map(|text| Reply::text(&text))
+    }
 
     /// Run a tool. Checking the arguments' meaning is your job here: if they make no sense,
     /// return [`ToolOutput::error`] with a sentence the model can act on.
@@ -100,8 +109,8 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -
         }
         seen = agent.trace().len();
         step = match step {
-            Step::Ask(req) => match host.ask_model(&req) {
-                Ok(text) => agent.reply(&text),
+            Step::Ask(req) => match host.ask(&req) {
+                Ok(reply) => agent.reply_with(reply),
                 Err(why) => agent.fail(&why),
             },
             Step::Summarize(req) => match host.summarize(&req) {
