@@ -11,6 +11,8 @@
 //!   and its limits. Anything this version does not know is refused.
 //! - [`Book`] is the check: is a job due, is it allowed, is it already running?
 //! - [`nobody_there`] says which steps need the person; [`Held`] is a run that waits for them.
+//! - [`Event`]s (a file arrived, a mail came) are written by others: [`Job::input`] puts their text
+//!   in the context marked as outside and private, never in the task.
 
 mod book;
 mod clock;
