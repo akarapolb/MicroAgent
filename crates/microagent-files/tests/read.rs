@@ -82,7 +82,7 @@ fn looks_are_judged_on_the_file_as_it_is() {
     assert!(run.told("that is a folder; list it with files_list"));
     assert!(d.ran.is_empty(), "never run");
     assert_eq!(d.inspected[0].1["kind"], "folder");
-    let j = microagent_files::judge_once(&microagent_files::Files::new(fake::folders()), "files_read", json!({"path": "Docs/plan.txt"}), json!({"exists": true, "kind": "file", "size": 18})).unwrap();
+    let j = microagent_files::judge_once(&microagent_files::Files::new(fake::folders()), "files_read", json!({"path": "Docs/plan.txt"}), json!({"exists": true, "kind": "file", "size": 18, "real": "/home/dana/Docs/plan.txt"})).unwrap();
     assert_eq!(j.judgement.effects, vec![Effect::Look]);
     assert_eq!(j.judgement.place, "/home/dana/Docs");
     assert_eq!(j.judgement.title, "Read \"Docs/plan.txt\"");

@@ -82,10 +82,10 @@ fn a_kept_permission_for_changes_does_not_reach_them() {
 
 #[test]
 fn when_nobody_says_whether_a_file_is_there_writing_it_asks_every_time() {
-    let j = microagent_files::judge_once(&Files::new(folders()), "files_write", json!({"path": "Docs/new.txt", "text": "x"}), json!({})).unwrap();
+    let j = microagent_files::judge_once(&Files::new(folders()), "files_write", json!({"path": "Docs/new.txt", "text": "x"}), json!({"real": "/home/dana/Docs/new.txt"})).unwrap();
     assert_eq!(j.judgement.effects, vec![Effect::Overwrite]);
     assert_eq!(j.verdict.level, Level::EveryTime);
-    let j = microagent_files::judge_once(&Files::new(folders()), "files_write", json!({"path": "Docs/new.txt", "text": "x"}), json!({"exists": false})).unwrap();
+    let j = microagent_files::judge_once(&Files::new(folders()), "files_write", json!({"path": "Docs/new.txt", "text": "x"}), json!({"exists": false, "real": "/home/dana/Docs/new.txt"})).unwrap();
     assert_eq!(j.judgement.effects, vec![Effect::Make]);
     assert_eq!(j.verdict.level, Level::Free);
 }

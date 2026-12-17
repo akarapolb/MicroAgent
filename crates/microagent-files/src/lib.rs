@@ -99,12 +99,67 @@ impl Files {
     }
 
     /// The place of a call: its folder, or for a move from one folder to another, both.
-    fn place(&self, a: &Located, b: Option<&Located>) -> String {
+    fn place(&self, a: usize, b: Option<usize>) -> String {
         match b {
-            Some(b) if b.folder != a.folder => format!("{} -> {}", self.folders[a.folder].path, self.folders[b.folder].path),
-            _ => self.folders[a.folder].path.clone(),
+            Some(b) if b != a => format!("{} -> {}", self.folders[a].path, self.folders[b].path),
+            _ => self.folders[a].path.clone(),
         }
     }
+
+    /// Where a path really leads, from the driver's facts: the second check.
+    fn real(&self, facts: &Value) -> Real {
+        match facts["real"].as_str() {
+            Some(r) => match inside(r, &self.folders) {
+                Some((i, names)) => Real::Inside(Located::new(i, names, &self.folders)),
+                None => Real::Outside(host_form(r)),
+            },
+            None if facts["link"].as_bool() == Some(true) => Real::LinkUnknown,
+            None => Real::Unknown,
+        }
+    }
+
+    /// The folder a path really is in, and what the person is told about where it leads.
+    fn lead(&self, loc: &Located, facts: &Value, mut j: Judgement, label: &str) -> Judgement {
+        match self.real(facts) {
+            Real::Inside(r) if r.host != loc.host => j = j.fact(&format!("{label} leads to"), &r.shown),
+            Real::Inside(_) => {}
+            Real::Outside(r) => j = j.fact(&format!("{label} leads to"), &r),
+            Real::Unknown | Real::LinkUnknown => {
+                j = j.fact(&format!("{label} leads to"), "not reported");
+                if !j.effects.contains(&Effect::Unclear) {
+                    j.effects.push(Effect::Unclear);
+                }
+            }
+        }
+        j
+    }
+
+    /// The folder a path is really in: by the driver's real path when it is inside one.
+    fn real_folder(&self, loc: &Located, facts: &Value) -> usize {
+        match self.real(facts) {
+            Real::Inside(r) => r.folder,
+            _ => loc.folder,
+        }
+    }
+
+    /// Refuses a path that leads outside the folders, or a link nobody followed.
+    fn check_real(&self, shown: &str, facts: &Value) -> Option<Verdict> {
+        match self.real(facts) {
+            Real::Outside(r) => Some(Verdict::new(Level::Refuse, &format!("{shown} leads outside the folders the person picked (to {r}), through a link"))),
+            Real::LinkUnknown => Some(Verdict::new(Level::Refuse, &format!("{shown} is a link, and the app did not say where it leads"))),
+            _ => None,
+        }
+    }
+}
+
+/// Where a path leads once links are followed, as the driver reported.
+enum Real {
+    Inside(Located),
+    Outside(String),
+    /// Nobody said.
+    Unknown,
+    /// A link, and nobody said where it leads.
+    LinkUnknown,
 }
 
 /// A text as the person is shown it: at most [`SHOW_CHARS`] characters, and how many more.
@@ -163,7 +218,7 @@ impl Extension for Files {
     fn judge(&self, call: &Proposed, facts: &Value, _ctx: &Context) -> Judgement {
         if call.tool == "files_move" {
             let (Some(from), Some(to)) = (self.at(&call.args, "from"), self.at(&call.args, "to")) else { return Judgement::unclear() };
-            let place = self.place(&from, Some(&to));
+            let place = self.place(self.real_folder(&from, facts), Some(self.real_folder(&to, &facts["to"])));
             let mut effects = vec![Effect::Change];
             let there = &facts["to"];
             if there["exists"].as_bool() != Some(false) {
@@ -171,14 +226,16 @@ impl Extension for Files {
                 effects.push(Effect::Overwrite);
             }
             let mut j = describe(Judgement::new(&format!("Move \"{}\" to \"{}\"", from.shown, to.shown), &place, &effects), "From", &from, facts).fact("To", &to.shown);
+            j = self.lead(&from, facts, j, "From");
+            j = self.lead(&to, there, j, "To");
             if there["exists"].as_bool() == Some(true) {
                 j = j.fact("Replaces", &format!("what is at {} now{}", to.shown, there["size"].as_u64().map(|n| format!(" ({})", size_text(n))).unwrap_or_default()));
             }
             return j;
         }
         let Some(loc) = self.at(&call.args, "path") else { return Judgement::unclear() };
-        let place = self.folders[loc.folder].path.clone();
-        match call.tool.as_str() {
+        let place = self.place(self.real_folder(&loc, facts), None);
+        let j = match call.tool.as_str() {
             "files_list" => describe(Judgement::new(&format!("List \"{}\"", loc.shown), &place, &[Effect::Look]), "Folder", &loc, facts),
             "files_read" => describe(Judgement::new(&format!("Read \"{}\"", loc.shown), &place, &[Effect::Look]), "File", &loc, facts),
             "files_search" => {
@@ -214,8 +271,9 @@ impl Extension for Files {
                 let effects = if facts["exists"].as_bool() == Some(false) { vec![Effect::Make] } else { vec![Effect::Unclear] };
                 Judgement::new(&format!("Make the folder \"{}\"", loc.shown), &place, &effects).fact("Folder", &loc.shown)
             }
-            _ => Judgement::unclear(),
-        }
+            _ => return Judgement::unclear(),
+        };
+        self.lead(&loc, facts, j, "It")
     }
 
     fn guard(&self, call: &Judged, _args: &Value, _ctx: &Context) -> Verdict {
@@ -223,6 +281,17 @@ impl Extension for Files {
             return Verdict::free();
         }
         let f = &call.inspected;
+        // The second check: where the path really leads, links followed.
+        let fact = |name: &str| call.judgement.facts.iter().find(|x| x.name == name).map_or(String::new(), |x| x.value.clone());
+        let first = ["File", "Folder", "Path", "From"].iter().map(|n| fact(n)).find(|v| !v.is_empty()).unwrap_or_default();
+        if let Some(v) = self.check_real(&first, f) {
+            return v;
+        }
+        if call.tool == "files_move" {
+            if let Some(v) = self.check_real(&fact("To"), &f["to"]) {
+                return v;
+            }
+        }
         if call.tool == "files_read" {
             if f["size"].as_u64().is_some_and(|n| n > MAX_READ) {
                 return Verdict::new(Level::Refuse, &format!("the file is larger than {}; it is not read here", size_text(MAX_READ)));
