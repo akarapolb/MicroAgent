@@ -40,20 +40,29 @@
 //! | `name` | Its name, as the person sees it |
 //! | `role` | Its control type: `button`, `menuitem`, `edit`, `document`, `dataitem`, `listitem`, `hyperlink`, … |
 //! | `automationId` | The app's own id for it, when it has one |
+//! | `enabled` | `false` when it cannot be used now |
+//! | `value` | Its value: a link's address, a box's text |
+//! | `path` | For a file in a list: its full path |
+//! | `risk` | The driver's own reasons to be careful, as a list of sentences |
 //!
-//! Every field is optional. A control the driver could not read is left out: then the call is
-//! unclear.
+//! For `computer_steps`, `steps` holds one object per step, each with its `control`.
+//!
+//! Every field is optional. A control the driver could not read is left out: then a click on it,
+//! or at a bare point, is unclear and asks. What the model says is at a point (`label`) is shown
+//! to the person, and can make a call stricter, never milder.
 //!
 //! A result may carry its own marks. Without them, what an app shows counts as from outside and
 //! private to that app: text read in one app asks before it is typed into another.
 
 mod judge;
 mod tools;
+mod words;
 
 use microagent::{Context, Extension, Info, Judgement, Marks, Proposed, Tool, ToolCall, ToolOutput};
 use serde_json::{json, Value};
 
 pub use tools::{computer_tools, key_of, LOOKS, MAX_STEPS, MAX_TEXT, MAX_WAIT, POINTERS, TOOLS};
+pub use words::{says, Says};
 
 /// The extension's name: also what a permission for an app is given to.
 pub const NAME: &str = "computer";
