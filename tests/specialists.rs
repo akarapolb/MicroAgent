@@ -37,8 +37,10 @@ fn a_specialists_order_is_asked_about_and_names_the_specialist() {
     };
     assert_eq!(q.agent, AgentId(1));
     assert_eq!(a.specialist(), Some((AgentId(1), "buyer")));
-    assert_eq!(q.judged.judgement.effects, vec![Effect::Act], "the specialist asks to open the shop");
-    let step = a.decide(q.id, Answer::Task).unwrap();
+    // The address is in the lead model's words, not the person's: it counts as sending.
+    assert_eq!(q.judged.judgement.effects, vec![Effect::Send], "the specialist asks to open the shop");
+    assert_eq!(q.offers, vec![Answer::Once, Answer::No]);
+    let step = a.decide(q.id, Answer::Once).unwrap();
     let order = match go(&mut a, step, &mut shop, &mut model) {
         Step::Approve(o) => o,
         other => panic!("{other:?}"),

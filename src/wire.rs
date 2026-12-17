@@ -142,7 +142,7 @@ impl Agent {
         let v: Value = serde_json::from_str(answer).map_err(|_| AgentError::BadAnswer("not JSON".into()))?;
         let text = |k: &str| -> Result<String, AgentError> { v[k].as_str().map(str::to_owned).ok_or_else(|| AgentError::BadAnswer(format!("{k} is missing"))) };
         let opt = |k: &str| v[k].as_str().unwrap_or("").to_owned();
-        let id = || -> Result<u32, AgentError> { v["id"].as_u64().map(|n| n as u32).ok_or_else(|| AgentError::BadAnswer("id is missing".into())) };
+        let id = || -> Result<u32, AgentError> { v["id"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| AgentError::BadAnswer("id is missing or too large".into())) };
         let ended = || -> Result<Ended, AgentError> { v["ended"].as_str().and_then(Ended::from_name).ok_or_else(|| AgentError::BadAnswer("ended must be done, not_done or unknown".into())) };
         let marks = |k: &str| v[k].is_object().then(|| gate::marks_from(&v[k]));
         match v["do"].as_str().unwrap_or("") {
@@ -153,7 +153,7 @@ impl Agent {
                 input.attachments = v["attachments"].as_array().into_iter().flatten().map(|f| (file_from(f), f["marks"].is_object().then(|| gate::marks_from(&f["marks"])))).collect();
                 Ok(self.begin(input))
             }
-            "say" => Ok(self.say(&text("text")?, &opt("context"))),
+            "say" => Ok(self.say_marked(&text("text")?, &opt("context"), marks("marks"))),
             "reply" => Ok(self.reply(&text("text")?)),
             "summary" => Ok(self.summary(&text("text")?)),
             "fail" => Ok(self.fail(&opt("why"))),
@@ -161,9 +161,10 @@ impl Agent {
             "approve_plan" => Ok(self.approve_plan(v["yes"].as_bool().ok_or_else(|| AgentError::BadAnswer("yes is missing".into()))?)),
             "answer" => Ok(self.answer(&text("text")?)),
             "facts" => {
-                let facts = match v.get("error").and_then(Value::as_str) {
-                    Some(e) => Err(e.to_owned()),
-                    None => Ok(v["facts"].clone()),
+                let facts = match (v.get("error").and_then(Value::as_str), v.get("facts")) {
+                    (Some(e), _) => Err(e.to_owned()),
+                    (None, Some(f)) => Ok(f.clone()),
+                    (None, None) => return Err(AgentError::BadAnswer("facts or error is missing".into())),
                 };
                 self.facts(id()?, facts)
             }

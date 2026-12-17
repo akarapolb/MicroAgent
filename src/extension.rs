@@ -89,8 +89,8 @@ pub struct Context<'a> {
     pub(crate) agent: AgentId,
     pub(crate) marks: &'a Marks,
     pub(crate) seen: &'a Seen,
-    /// Each call handed over so far: its extension, tool and place.
-    pub(crate) handed: &'a [(String, String, String)],
+    /// Each call handed over so far: its extension, tool, place and number.
+    pub(crate) handed: &'a [(String, String, String, u32)],
 }
 
 impl Context<'_> {
@@ -109,10 +109,11 @@ impl Context<'_> {
         self.seen.origin(address, place)
     }
 
-    /// The places this extension's calls were handed over for, so far.
+    /// The places this extension's calls were handed over for so far: to the host to carry out,
+    /// or to the person.
     pub fn places(&self, extension: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for (e, _, p) in self.handed {
+        for (e, _, p, _) in self.handed {
             if e == extension && !out.contains(p) {
                 out.push(p.clone());
             }
@@ -120,8 +121,9 @@ impl Context<'_> {
         out
     }
 
-    /// How many calls to this tool were handed over so far.
+    /// How many calls to this tool were handed over so far, to the host or the person. Each call
+    /// counts once, however many steps it took.
     pub fn count(&self, extension: &str, tool: &str) -> u32 {
-        self.handed.iter().filter(|(e, t, _)| e == extension && t == tool).count() as u32
+        self.handed.iter().filter(|(e, t, _, _)| e == extension && t == tool).count() as u32
     }
 }

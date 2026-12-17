@@ -266,7 +266,7 @@ impl Grant {
     /// Whether this permission covers every effect of the call, other than looking.
     pub(crate) fn covers(&self, judged: &Judged) -> bool {
         let acting = judged.judgement.acting();
-        self.extension == judged.extension && self.place == judged.judgement.place && !acting.is_empty() && acting.iter().all(|e| self.effects.contains(e))
+        !self.place.is_empty() && self.extension == judged.extension && self.place == judged.judgement.place && !acting.is_empty() && acting.iter().all(|e| self.effects.contains(e))
     }
 }
 
@@ -485,7 +485,8 @@ pub(crate) fn same(approved: &Judgement, now: &Judgement) -> bool {
 
 /// The answers the person may give to an ask at this level.
 pub(crate) fn offers(level: Level, j: &Judgement) -> Vec<Answer> {
-    if level != Level::Ask {
+    // Without a place, a permission would cover every place.
+    if level != Level::Ask || j.place.trim().is_empty() {
         return vec![Answer::Once, Answer::No];
     }
     let acting = j.acting();
@@ -722,6 +723,8 @@ mod tests {
         assert_eq!(offers(Level::Ask, &j(&[Effect::Change])), vec![Once, Task, No]);
         assert_eq!(offers(Level::Ask, &j(&[Effect::Unclear])), vec![Once, Task, No]);
         assert_eq!(offers(Level::Ask, &j(&[Effect::Act, Effect::Unclear])), vec![Once, No]);
+        assert_eq!(offers(Level::Ask, &Judgement::unclear()), vec![Once, No], "no place, no permission");
+        assert!(!Grant::new("b", "", &[Effect::Unclear], false).covers(&Judged { extension: "b".into(), tool: "t".into(), judgement: Judgement::unclear(), inspected: Value::Null, verdict: Verdict::free() }));
     }
 
     #[test]
