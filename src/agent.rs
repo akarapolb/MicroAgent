@@ -288,6 +288,8 @@ enum Turn {
 struct Kept {
     at: usize,
     file: Attachment,
+    /// From an extension's call, such as a picture of the screen: never in a snapshot.
+    ext: bool,
 }
 
 /// A result's turn with no pictures.
@@ -993,7 +995,7 @@ impl Agent {
         let text = out.for_model();
         let pictures = out.pictures;
         // Each picture's line goes after the result's words.
-        let kept: Vec<Kept> = pictures.iter().map(|p| Kept { at: text.len(), file: p.clone() }).collect();
+        let kept: Vec<Kept> = pictures.iter().map(|p| Kept { at: text.len(), file: p.clone(), ext: false }).collect();
         self.trace.push(Event { kind: "result", text: with_lines(&text, &kept, true) });
         self.conclude(call, text, pictures)
     }
@@ -1012,7 +1014,8 @@ impl Agent {
             return self.next_in_batch();
         }
         self.turns.push(Turn::Model(json!({"tool": call.name, "args": call.args}).to_string()));
-        let pics: Vec<Kept> = pictures.into_iter().map(|file| Kept { at: text.len(), file }).collect();
+        let ext = self.ext_of(&call.name).is_some();
+        let pics: Vec<Kept> = pictures.into_iter().map(|file| Kept { at: text.len(), file, ext }).collect();
         self.turns.push(Turn::Result(text, pics));
         self.keep_newest_pictures();
         self.ask()
@@ -1052,12 +1055,14 @@ impl Agent {
         // The whole batch is over: one turn for the reply, one for all its results, each call's
         // pictures under its own result.
         let (mut joined, mut pics) = (String::new(), Vec::new());
-        for (i, (c, r, shown)) in self.batch_done.drain(..).enumerate() {
+        let done = std::mem::take(&mut self.batch_done);
+        for (i, (c, r, shown)) in done.into_iter().enumerate() {
             if i > 0 {
                 joined.push_str("\n\n");
             }
             joined.push_str(&format!("{}. {} {}\n{r}", i + 1, c.name, c.args));
-            pics.extend(shown.into_iter().map(|file| Kept { at: joined.len(), file }));
+            let ext = self.ext_of(&c.name).is_some();
+            pics.extend(shown.into_iter().map(|file| Kept { at: joined.len(), file, ext }));
         }
         self.batch_stop = false;
         self.turns.push(Turn::Model(std::mem::take(&mut self.batch_reply)));
@@ -2363,7 +2368,8 @@ impl Agent {
                 Turn::Model(m) => json!(["m", m]),
                 // A picture as [place, name, type, data]; its data is empty once it is no longer shown.
                 Turn::Result(r, pics) if pics.is_empty() => json!(["r", r]),
-                Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, data(&p.file.data)])).collect::<Vec<_>>()]),
+                // An extension's pictures (the screen, a page) are never saved (contract, section 7).
+                Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, if p.ext { String::new() } else { data(&p.file.data) }])).collect::<Vec<_>>()]),
                 Turn::Person(p) => json!(["p", p]),
             })
             .collect();
@@ -2390,7 +2396,7 @@ impl Agent {
             "questions_on": self.questions_on, "pending_raw": self.pending_raw,
             "attachments": self.attachments.iter().map(|x| json!([x.name, x.mime, x.data])).collect::<Vec<_>>(),
             "queue": self.queue.iter().map(|c| json!({"id": c.id, "name": c.name, "args": c.args})).collect::<Vec<_>>(),
-            "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, data(&x.data)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, if self.ext_of(&c.name).is_some() { String::new() } else { data(&x.data) }])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "phase": phase, "call": call, "outcome": outcome,
         });
         if self.has_ext() {
@@ -2584,7 +2590,7 @@ impl Agent {
                 Some("p") => Turn::Person(body),
                 _ => Turn::Result(
                     body,
-                    t[2].as_array().into_iter().flatten().map(|p| Kept { at: p[0].as_u64().unwrap_or(0) as usize, file: file_of(&p[1], &p[2], &p[3]) }).collect(),
+                    t[2].as_array().into_iter().flatten().map(|p| Kept { at: p[0].as_u64().unwrap_or(0) as usize, file: file_of(&p[1], &p[2], &p[3]), ext: false }).collect(),
                 ),
             });
         }
