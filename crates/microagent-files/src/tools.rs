@@ -14,7 +14,7 @@ pub const MAX_SEARCH: usize = 200;
 pub const MAX_WRITE: usize = 1_000_000;
 
 /// Every tool's name, in the order they are given to the model.
-pub const TOOLS: &[&str] = &["files_list", "files_read", "files_search", "files_write", "files_edit", "files_folder", "files_move"];
+pub const TOOLS: &[&str] = &["files_list", "files_read", "files_search", "files_write", "files_edit", "files_folder", "files_move", "files_delete"];
 
 /// The tools that only look: they change nothing.
 pub const LOOKS: &[&str] = &["files_list", "files_read", "files_search"];
@@ -37,7 +37,7 @@ fn summary_path(a: &Value, name: &str) -> String {
 pub fn files_tools(folders: &[Folder]) -> Vec<Tool> {
     let named = folders.iter().map(|f| format!("\"{}\"", f.name)).collect::<Vec<_>>().join(", ");
     let paths = format!("Paths start with the name of a folder the person picked ({named}), like {}/notes/plan.txt.", folders.first().map_or("Documents", |f| f.name.as_str()));
-    let (f1, f2, f3, f4, f5, f6, f7) = (folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec());
+    let (f1, f2, f3, f4, f5, f6, f7, f8) = (folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec());
     vec![
         Tool::new("files_list", &format!("Lists what is in a folder: each name, whether it is a folder, and its size. {paths}"))
             .arg("path", Kind::Text, "The folder to list")
@@ -146,6 +146,17 @@ pub fn files_tools(folders: &[Folder]) -> Vec<Tool> {
                     return Err("a folder cannot be moved into itself".into());
                 }
                 Ok(json!({"from": from.shown, "from_host": from.host, "to": to.shown, "to_host": to.host}))
+            }),
+            Tool::new("files_delete", &format!("Deletes a file, or a folder with all that is in it. It is shown to the person every time. {paths}"))
+            .arg("path", Kind::Text, "What to delete")
+            .summary(|a| format!("Delete {}", summary_path(a, "path")))
+            .risk(Risk::Write)
+            .validate(move |a| {
+                let p = path_arg(a, "path", &f8)?;
+                if p.names.is_empty() {
+                    return Err("a picked folder itself cannot be deleted".into());
+                }
+                Ok(json!({"path": p.shown, "host": p.host}))
             }),
     ]
 }

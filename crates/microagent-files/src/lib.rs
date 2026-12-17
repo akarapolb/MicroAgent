@@ -203,7 +203,14 @@ impl Extension for Files {
                     j
                 }
             }
-            "files_folder" => {
+            "files_delete" => {
+                let mut j = describe(Judgement::new(&format!("Delete \"{}\"", loc.shown), &place, &[Effect::Delete]), "Path", &loc, facts);
+                if let Some(n) = facts["files"].as_u64() {
+                    j = j.fact("Holds", &format!("{n} file{} and folder{}", if n == 1 { "" } else { "s" }, if n == 1 { "" } else { "s" }));
+                }
+                j
+            }
+                        "files_folder" => {
                 let effects = if facts["exists"].as_bool() == Some(false) { vec![Effect::Make] } else { vec![Effect::Unclear] };
                 Judgement::new(&format!("Make the folder \"{}\"", loc.shown), &place, &effects).fact("Folder", &loc.shown)
             }
@@ -253,7 +260,11 @@ impl Extension for Files {
                 }
                 // The model knows what it wrote: with the new version it may edit again.
                 "files_write" | "files_edit" => self.set_read(&path, version),
-                "files_move" => {
+                "files_delete" => {
+                    let inner = format!("{path}/");
+                    self.reads.retain(|(p, _)| *p != path && !p.starts_with(&inner));
+                }
+                                "files_move" => {
                     let (from, to) = (call.args["from"].as_str().unwrap_or(""), call.args["to"].as_str().unwrap_or(""));
                     let inner = format!("{from}/");
                     for (p, _) in self.reads.iter_mut() {
