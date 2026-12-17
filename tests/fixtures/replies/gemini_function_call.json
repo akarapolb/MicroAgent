@@ -1,0 +1,20 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "functionCall": { "name": "look", "args": { "page": 3 } },
+            "thoughtSignature": "CiQB0e2Kb7z1yYq8V0xPmyQ0cZ1rN3XcGfZ9bH2e6lD5Jp8KQwH0gTn+4Rk="
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": { "promptTokenCount": 1290, "candidatesTokenCount": 18, "totalTokenCount": 1402, "cachedContentTokenCount": 1024, "thoughtsTokenCount": 94 },
+  "modelVersion": "gemini-2.5-flash",
+  "responseId": "q3xvaKiRFt2Wz7IP8sW-uQk"
+}

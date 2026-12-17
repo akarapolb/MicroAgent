@@ -254,6 +254,26 @@ impl Tool {
         s
     }
 
+    /// The tool for a provider's native tool calls: `name`, `description` and `parameters`, a
+    /// JSON Schema of its arguments.
+    pub fn schema(&self) -> Value {
+        let mut props = Map::new();
+        for a in &self.args {
+            let mut p = match a.kind {
+                Kind::Text => json!({"type": "string"}),
+                Kind::Number => json!({"type": "number"}),
+                Kind::Bool => json!({"type": "boolean"}),
+                Kind::List => json!({"type": "array"}),
+                Kind::Object => json!({"type": "object"}),
+                Kind::Any => json!({}),
+            };
+            p["description"] = json!(a.help);
+            props.insert(a.name.clone(), p);
+        }
+        let required: Vec<&str> = self.args.iter().filter(|a| a.required).map(|a| a.name.as_str()).collect();
+        json!({"name": self.name, "description": self.help, "parameters": {"type": "object", "properties": props, "required": required}})
+    }
+
     /// Checks the model's arguments against the declared ones and returns them in one clean
     /// shape: only the declared names, numbers as numbers, text as text.
     pub fn check(&self, given: &Value) -> Result<Value, String> {

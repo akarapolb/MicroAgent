@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use crate::extension::{Context, Extension, Proposed};
 use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, Marks, Rules, Sends, Verdict};
 use crate::marks::{addresses_in, Seen};
-use crate::model::{Block, Message, Role};
+use crate::model::{Block, Call, Message, Reply, Role};
 use crate::types::Reopen;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
@@ -143,6 +143,10 @@ pub struct ModelRequest {
     /// How many of the first `messages` stay the same for the whole task (the instructions and
     /// the task): where to mark the end of the stable part for a provider that must be told.
     pub stable: usize,
+    /// The tools for a provider's native tool calls, one JSON object each: `name`, `description`
+    /// and `parameters` (a JSON Schema). Empty unless the agent's protocol uses native calls
+    /// ([`Agent::with_protocol`]); then the instructions do not list the tools.
+    pub tools: Vec<Value>,
 }
 
 /// A picture in a [`ModelRequest`], and where it goes in the prompt.
@@ -289,7 +293,8 @@ pub struct Event {
 
 #[derive(Clone, Debug)]
 enum Turn {
-    Model(String),
+    /// The model's reply as the old prompt shows it, and its native calls if it made them so.
+    Model(String, Option<Box<Native>>),
     /// A result, or anything else the model is told, with the pictures a tool gave back.
     Result(String, Vec<Kept>),
     /// What the person said (only with [`Config::chat`]).
@@ -299,10 +304,44 @@ enum Turn {
     Aside(String),
 }
 
+/// A reply with native tool calls: its words, its calls with their ids, and the provider's own
+/// message, kept to be sent back as it came.
+#[derive(Clone, Debug, PartialEq)]
+struct Native {
+    text: String,
+    calls: Vec<Call>,
+    raw: Value,
+    from: String,
+}
+
+impl Native {
+    /// The calls as the old prompt shows them: the same JSON a text reply would have.
+    fn json(&self) -> String {
+        let one = |c: &Call| json!({"tool": c.name, "args": c.args});
+        match self.calls.as_slice() {
+            [c] => one(c).to_string(),
+            many => json!({"tools": many.iter().map(one).collect::<Vec<_>>()}).to_string(),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({"text": self.text, "calls": self.calls.iter().map(|c| json!([c.id, c.name, c.args])).collect::<Vec<_>>(), "raw": self.raw, "from": self.from})
+    }
+
+    fn from_json(v: &Value) -> Option<Native> {
+        let calls = v["calls"].as_array()?.iter().map(|c| Call { id: c[0].as_str().unwrap_or("").to_owned(), name: c[1].as_str().unwrap_or("").to_owned(), args: c[2].clone() }).collect();
+        Some(Native { text: v["text"].as_str().unwrap_or("").to_owned(), calls, raw: v["raw"].clone(), from: v["from"].as_str().unwrap_or("").to_owned() })
+    }
+}
+
 /// The state of the messages: where their history starts, and the note that stands for what
 /// was cut. It changes only at a cut, so the beginning stays the same between cuts.
 #[derive(Clone, Debug, Default)]
 struct Talk {
+    /// The native calls of the reply being carried out, until its turn goes into the history.
+    native: Option<Native>,
+    /// How many call ids the agent has made, for calls a provider gave none.
+    ids: u32,
     /// The first turn the messages show.
     from: usize,
     /// What stands for the turns before `from`: the summary, the plan and the person's latest
@@ -395,6 +434,8 @@ pub struct Agent {
     /// Whether the model may ask the person questions, and the reply that asked the open one.
     questions_on: bool,
     pending_raw: String,
+    /// The words of the latest reply, while it is read.
+    last_text: String,
     /// The final reply's JSON, held between reading it and finishing.
     final_data: Value,
     attachments: Vec<Attachment>,
@@ -500,6 +541,7 @@ impl Agent {
             memory_on: false,
             questions_on: false,
             pending_raw: String::new(),
+            last_text: String::new(),
             final_data: Value::Null,
             attachments: Vec::new(),
             skills: Vec::new(),
@@ -886,7 +928,8 @@ impl Agent {
             return self.resume();
         }
         self.trace.push(Event { kind: "answer", text: text.trim().to_owned() });
-        self.turns.push(Turn::Model(std::mem::take(&mut self.pending_raw)));
+        let raw = std::mem::take(&mut self.pending_raw);
+        self.push_model(raw);
         self.turns.push(told(format!("The person answered: {}", text.trim())));
         self.ask()
     }
@@ -970,15 +1013,26 @@ impl Agent {
 
     /// Gives the model's text. Returns the next step.
     pub fn reply(&mut self, text: &str) -> Step {
+        self.reply_with(Reply::text(text))
+    }
+
+    /// Gives the model's reply with what came with it: tool calls made natively (with the
+    /// provider's own ids and message, which go back to it as they came), what it cost and how
+    /// long it took. See [`Reply::from_openai`] and the others. Returns the next step.
+    pub fn reply_with(&mut self, reply: Reply) -> Step {
         if let Some(c) = self.child.as_mut() {
-            let st = c.reply(text);
+            let st = c.reply_with(reply);
             return self.after_child(st);
         }
         self.revision += 1;
         if !matches!(self.phase, Phase::Model) {
             return self.resume();
         }
-        match self.read(text) {
+        self.talk.native = self.native_of(reply);
+        let canonical = self.talk.native.as_ref().map(Native::json);
+        let text = canonical.as_deref().unwrap_or(&self.last_text);
+        let text = text.to_owned();
+        match self.read(&text) {
             Err(why) => {
                 let why = if self.bad >= self.cfg.bad_reply_limit {
                     // The last try failed too: say what the model sent, to help whoever is looking.
@@ -991,9 +1045,35 @@ impl Agent {
             }
             Ok(action) => {
                 self.bad = 0;
-                self.act(action, text)
+                self.act(action, &text)
             }
         }
+    }
+
+    /// The native part of a reply, with an id for each call that came without one. The reply's
+    /// words are kept apart for reading when it made no call.
+    fn native_of(&mut self, reply: Reply) -> Option<Native> {
+        self.last_text = reply.text;
+        if reply.calls.is_empty() {
+            return None;
+        }
+        let mut calls = reply.calls;
+        for c in &mut calls {
+            if c.id.is_empty() {
+                self.talk.ids += 1;
+                c.id = format!("call_{}", self.talk.ids);
+            }
+        }
+        Some(Native { text: self.last_text.clone(), calls, raw: reply.raw, from: reply.from })
+    }
+
+    /// Puts the model's turn into the history, with the native calls of the reply if it had them.
+    fn push_model(&mut self, text: String) {
+        let turn = match self.talk.native.take() {
+            Some(n) => Turn::Model(n.json(), Some(Box::new(n))),
+            None => Turn::Model(text, None),
+        };
+        self.turns.push(turn);
     }
 
     /// The person's answer to a [`Step::Plan`].
@@ -1053,7 +1133,7 @@ impl Agent {
             }
             return self.next_in_batch();
         }
-        self.turns.push(Turn::Model(json!({"tool": call.name, "args": call.args}).to_string()));
+        self.push_model(json!({"tool": call.name, "args": call.args}).to_string());
         let pics: Vec<Kept> = pictures.into_iter().map(|file| Kept { at: text.len(), file }).collect();
         self.turns.push(Turn::Result(text, pics));
         self.keep_newest_pictures();
@@ -1094,7 +1174,9 @@ impl Agent {
         // The whole batch is over: one turn for the reply, one for all its results, each call's
         // pictures under its own result.
         let (mut joined, mut pics) = (String::new(), Vec::new());
+        let mut split: Vec<(String, Vec<Kept>)> = Vec::new();
         for (i, (c, r, shown)) in self.batch_done.drain(..).enumerate() {
+            split.push((r.clone(), shown.iter().map(|file| Kept { at: r.len(), file: file.clone() }).collect()));
             if i > 0 {
                 joined.push_str("\n\n");
             }
@@ -1102,7 +1184,17 @@ impl Agent {
             pics.extend(shown.into_iter().map(|file| Kept { at: joined.len(), file }));
         }
         self.batch_stop = false;
-        self.turns.push(Turn::Model(std::mem::take(&mut self.batch_reply)));
+        let reply = std::mem::take(&mut self.batch_reply);
+        if self.talk.native.as_ref().is_some_and(|n| n.calls.len() == split.len()) {
+            // Native calls: each result goes back with its own call's id.
+            self.push_model(reply);
+            for (text, pics) in split {
+                self.turns.push(Turn::Result(text, pics));
+            }
+            self.keep_newest_pictures();
+            return self.ask();
+        }
+        self.push_model(reply);
         self.turns.push(Turn::Result(joined, pics));
         self.keep_newest_pictures();
         self.ask()
@@ -1327,7 +1419,7 @@ impl Agent {
 
     fn len_of(t: &Turn) -> usize {
         match t {
-            Turn::Model(s) | Turn::Person(s) => s.len() + 8,
+            Turn::Model(s, _) | Turn::Person(s) => s.len() + 8,
             Turn::Result(s, pics) => s.len() + 8 + lines_len(pics),
             // Not in the old prompt, so not in its size.
             Turn::Aside(_) => 0,
@@ -1344,7 +1436,7 @@ impl Agent {
     fn window_start(&self) -> usize {
         // The length of the line the model reads: its label and the text.
         self.tail_start(self.cfg.history_chars, |t| match t {
-            Turn::Model(s) => s.len() + "You: ".len(),
+            Turn::Model(s, _) => s.len() + "You: ".len(),
             Turn::Result(s, pics) => s.len() + "Result: ".len() + lines_len(pics),
             Turn::Person(s) => s.len() + "Person: ".len(),
             Turn::Aside(_) => 0,
@@ -1440,7 +1532,7 @@ impl Agent {
         p.push_str(if chat { "\nThe next part of the conversation, to fold into the summary:\n" } else { "\nSteps to fold into the summary:\n" });
         for t in self.turns.iter().take(n) {
             match t {
-                Turn::Model(m) => p.push_str(&format!("You: {m}\n")),
+                Turn::Model(m, _) => p.push_str(&format!("You: {m}\n")),
                 Turn::Result(r, pics) => p.push_str(&format!("Result: {}\n", with_lines(r, pics, false))),
                 Turn::Person(m) => p.push_str(&format!("Person: {m}\n")),
                 Turn::Aside(_) => {}
@@ -1792,7 +1884,7 @@ impl Agent {
             self.trace.push(Event { kind: "note", text: note.clone() });
             self.memory.push(note.clone());
             self.new_notes.push(note);
-            self.turns.push(Turn::Model(json!({"tool": REMEMBER, "args": open.args}).to_string()));
+            self.push_model(json!({"tool": REMEMBER, "args": open.args}).to_string());
             self.turns.push(told("Noted. It will be remembered for future tasks.".into()));
             return Ok(self.ask());
         }
@@ -1972,13 +2064,13 @@ impl Agent {
                     self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                     self.plan = steps;
                     if self.cfg.chat {
-                        self.turns.push(Turn::Model(raw.trim().to_owned()));
+                        self.push_model(raw.trim().to_owned());
                         self.turns.push(told("The plan is noted. Carry on.".into()));
                     }
                     return self.ask();
                 }
                 if self.approved || !self.plan.is_empty() {
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told("A plan was already approved. Reply with a tool call or the final.".into()));
                     return self.ask();
                 }
@@ -1988,7 +2080,7 @@ impl Agent {
                 self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                 self.plan = steps.clone();
                 if self.cfg.chat {
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                 }
                 self.phase = Phase::PlanApproval;
                 Step::Plan(steps)
@@ -2017,7 +2109,7 @@ impl Agent {
                             format!("Skill {wanted}:\n{body}{}", if s.body.chars().count() > MAX_SKILL_GIVEN { "\n(cut here)" } else { "" })
                         }
                     };
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told(reply));
                     return self.ask();
                 }
@@ -2039,7 +2131,7 @@ impl Agent {
                     self.trace.push(Event { kind: "note", text: note.clone() });
                     self.memory.push(note.clone());
                     self.new_notes.push(note);
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told("Noted. It will be remembered for future tasks.".into()));
                     return self.ask();
                 }
@@ -2090,7 +2182,7 @@ impl Agent {
                 if self.cfg.check_plan_before_final && !self.confirmed && self.approved && (made as usize) + 1 < self.plan.len() {
                     self.confirmed = true;
                     self.trace.push(Event { kind: "check", text: format!("{} calls for a plan of {} steps", made, self.plan.len()) });
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told(format!(
                         "You said you were done, but only {} tool call{} were made for a plan of {} steps. Compare with the approved plan: do any step not yet done, or reply with the final again if everything is done.",
                         made,
@@ -2101,7 +2193,7 @@ impl Agent {
                 }
                 self.trace.push(Event { kind: "final", text: summary.clone() });
                 if self.cfg.chat {
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                 }
                 self.final_data = data;
                 self.finish(Stop::Done, summary)
@@ -2236,20 +2328,22 @@ impl Agent {
     fn request(&self) -> ModelRequest {
         let (prompt, pictures) = self.prompt();
         let (messages, stable) = self.messages();
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable }
+        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools: Vec::new() }
     }
 
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
     fn save_talk(&self, v: &mut Value) {
         let t = &self.talk;
-        if t.from > 0 || !t.cut_note.is_empty() {
-            v["talk"] = json!({"from": t.from, "note": t.cut_note});
+        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 {
+            v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids});
         }
     }
 
     fn load_talk(&mut self, t: &Value) {
         self.talk.from = (t["from"].as_u64().unwrap_or(0) as usize).min(self.turns.len());
         self.talk.cut_note = t["note"].as_str().unwrap_or("").to_owned();
+        self.talk.native = Native::from_json(&t["native"]);
+        self.talk.ids = t["ids"].as_u64().unwrap_or(0) as u32;
     }
 
     /// The approved plan in words, after a first line.
@@ -2326,13 +2420,30 @@ impl Agent {
         if !self.talk.cut_note.is_empty() {
             out.push(Message::new(Role::User, self.talk.cut_note.clone()));
         }
+        // The ids of a native reply's calls whose results have not come yet.
+        let mut owed: Vec<String> = Vec::new();
         for t in self.turns.iter().skip(self.talk.from) {
+            if !matches!(t, Turn::Result(..)) {
+                for id in owed.drain(..) {
+                    out.push(Message { call_id: id, ..Message::new(Role::Tool, "Not done.") });
+                }
+            }
             out.push(match t {
-                Turn::Model(m) => Message::new(Role::Assistant, m.clone()),
+                Turn::Model(_, Some(n)) => {
+                    let mut content: Vec<Block> = Vec::new();
+                    if !n.text.trim().is_empty() {
+                        content.push(Block::Text(n.text.clone()));
+                    }
+                    content.extend(n.calls.iter().cloned().map(Block::Call));
+                    owed = n.calls.iter().map(|c| c.id.clone()).collect();
+                    Message { raw: n.raw.clone(), from: n.from.clone(), ..Message::with(Role::Assistant, content) }
+                }
+                Turn::Model(m, None) => Message::new(Role::Assistant, m.clone()),
                 Turn::Person(m) | Turn::Aside(m) => Message::new(Role::User, m.clone()),
                 Turn::Result(r, pics) => {
+                    let native = !owed.is_empty();
                     let mut content = Vec::new();
-                    let mut s = String::from("Result: ");
+                    let mut s = String::from(if native { "" } else { "Result: " });
                     let mut at = 0;
                     for p in pics {
                         let to = place(r, p.at, at);
@@ -2348,9 +2459,16 @@ impl Agent {
                     if !s.is_empty() {
                         content.push(Block::Text(s));
                     }
-                    Message { role: Role::User, content }
+                    if native {
+                        Message { call_id: owed.remove(0), ..Message::with(Role::Tool, content) }
+                    } else {
+                        Message::with(Role::User, content)
+                    }
                 }
             });
+        }
+        for id in owed {
+            out.push(Message { call_id: id, ..Message::new(Role::Tool, "Not done.") });
         }
         (out, stable)
     }
@@ -2487,7 +2605,7 @@ impl Agent {
                 first = false;
                 match t {
                     Turn::Aside(_) => {}
-                    Turn::Model(m) => s.push_str(&format!("You: {m}")),
+                    Turn::Model(m, _) => s.push_str(&format!("You: {m}")),
                     Turn::Person(m) => s.push_str(&format!("Person: {m}")),
                     Turn::Result(r, pics) => {
                         s.push_str("Result: ");
@@ -2541,7 +2659,8 @@ impl Agent {
             .turns
             .iter()
             .map(|t| match t {
-                Turn::Model(m) => json!(["m", m]),
+                Turn::Model(m, None) => json!(["m", m]),
+                Turn::Model(m, Some(n)) => json!(["m", m, n.to_json()]),
                 // A picture as [place, name, type, data]; its data is empty once it is no longer shown.
                 Turn::Result(r, pics) if pics.is_empty() => json!(["r", r]),
                 Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, data(&p.file.data)])).collect::<Vec<_>>()]),
@@ -2763,7 +2882,7 @@ impl Agent {
         for t in v["turns"].as_array().into_iter().flatten() {
             let body = t[1].as_str().unwrap_or("").to_owned();
             a.turns.push(match t[0].as_str() {
-                Some("m") => Turn::Model(body),
+                Some("m") => Turn::Model(body, Native::from_json(&t[2]).map(Box::new)),
                 Some("p") => Turn::Person(body),
                 Some("a") => Turn::Aside(body),
                 _ => Turn::Result(
@@ -2795,7 +2914,7 @@ impl Agent {
                     // Its extension was left out: the call cannot go on.
                     let started = v["phase"] == "tool";
                     let why = if started { "It is not known whether this happened; its tool is not available now. Look before doing it again." } else { "Not done: its tool is not available now." };
-                    a.turns.push(Turn::Model(json!({"tool": o["tool"], "args": o["args"]}).to_string()));
+                    a.turns.push(Turn::Model(json!({"tool": o["tool"], "args": o["args"]}).to_string(), None));
                     a.turns.push(told(why.into()));
                     a.phase = Phase::Model;
                     return Ok(a);
