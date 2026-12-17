@@ -91,10 +91,11 @@ pub const KEEP_WRITES: u64 = 7 * DAY;
 /// The most writes remembered for one job.
 pub const MAX_WRITES: usize = 1000;
 
-/// A path in the one form used to compare writes and events: forward slashes, lower case, no
-/// slash at the end. Lower case errs on the side of ignoring an event, never of looping.
+/// A path in the one form used to compare writes and events: forward slashes, ASCII letters in
+/// lower case, no slash at the end. Lower case errs on the side of ignoring an event, never of
+/// looping; only ASCII is folded, so the form has the same length as the path.
 pub fn same_path(path: &str) -> String {
-    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+    path.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
 }
 
 impl Book {

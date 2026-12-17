@@ -22,6 +22,23 @@ impl Event {
         Event::FileArrived { folder: folder.to_owned(), path: path.to_owned(), host: host.to_owned() }
     }
 
+    /// The event for a file a folder watcher saw at `host`, its full path on the computer, given
+    /// the picked folders as (name, full path). `None` for a path outside them: such a file
+    /// starts nothing. The path the person sees starts with the folder's name.
+    pub fn arrived(folders: &[(&str, &str)], host: &str) -> Option<Event> {
+        let at = crate::book::same_path(host);
+        // The longest folder that holds it, if two are nested.
+        let (name, root) = folders
+            .iter()
+            .filter(|(_, root)| {
+                let root = crate::book::same_path(root);
+                at.strip_prefix(&root).is_some_and(|rest| rest.starts_with('/') && rest.len() > 1 && !rest.split('/').any(|n| n == ".." || n == "."))
+            })
+            .max_by_key(|(_, root)| root.len())?;
+        let rest = &host.replace('\\', "/")[crate::book::same_path(root).len()..];
+        Some(Event::file(name, &format!("{name}{rest}"), host))
+    }
+
     pub fn mail(from: &str, subject: &str, body: &str) -> Event {
         Event::Mail { from: from.to_owned(), subject: subject.to_owned(), body: body.to_owned() }
     }
@@ -169,6 +186,12 @@ mod tests {
         assert!(!w.matches(&Event::file("Inbox", "Inbox/old/a.pdf", "/h/Inbox/old/a.pdf")));
         assert!(!w.matches(&Event::file("Other", "Other/a.pdf", "/h/Other/a.pdf")));
         assert!(!w.matches(&Event::mail("a@b", "a.pdf", "")));
+        let picked = [("Inbox", "C:\\Users\\dana\\Inbox"), ("Old", "C:/Users/dana/Inbox/Old")];
+        assert_eq!(Event::arrived(&picked, "C:\\Users\\dana\\Inbox\\a.pdf"), Some(Event::file("Inbox", "Inbox/a.pdf", "C:\\Users\\dana\\Inbox\\a.pdf")));
+        assert_eq!(Event::arrived(&picked, "c:/users/dana/inbox/old/b.pdf").map(|e| e.text()), Some("A file arrived: Old/b.pdf".into()));
+        assert_eq!(Event::arrived(&picked, "C:/Users/dana/Inboxes/a.pdf"), None);
+        assert_eq!(Event::arrived(&picked, "C:/Users/dana/Inbox/../secret.txt"), None);
+        assert_eq!(Event::arrived(&picked, "C:/Users/dana/Inbox"), None);
         let e = Event::mail("a@b", "hi", "there");
         assert_eq!(Event::from_json(&e.to_json()), Ok(e));
         assert_eq!(Watch::from_json(&w.to_json()), Ok(w));

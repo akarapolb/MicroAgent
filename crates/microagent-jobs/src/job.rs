@@ -139,10 +139,13 @@ impl Job {
     /// ```json
     /// { "id": "invoices", "name": "File invoices", "task": "File each new invoice in Invoices",
     ///   "when": {"file": {"folder": "Inbox", "match": "*.pdf"}},
-    ///   "may": [{"extension": "files", "place": "Inbox -> Invoices", "effects": ["change"]}],
+    ///   "may": [{"extension": "files", "place": "C:/Users/dana/Inbox -> C:/Users/dana/Invoices", "effects": ["change"]}],
     ///   "limits": {"per_day": 20, "calls": 15, "late": "skip"},
     ///   "made": 1797472800000, "ends": 1805248800000 }
     /// ```
+    ///
+    /// A permission's place is written as its extension names it, matched exactly: for the files
+    /// extension, a folder's full path, or two joined by ` -> ` for a move between them.
     ///
     /// `when` is a trigger (`{"every": minutes}`, `{"daily": [h, m]}`, `{"weekly": [d, h, m]}`) or
     /// a watch (`{"file": {...}}`, `{"mail": {"from": ...}}`).

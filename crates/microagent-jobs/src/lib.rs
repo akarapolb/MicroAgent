@@ -14,7 +14,8 @@
 //!   after a missed time.
 //! - [`nobody_there`] says which steps need the person; [`Held`] is a run that waits for them.
 //! - [`Event`]s (a file arrived, a mail came) are written by others: [`Job::input`] puts their text
-//!   in the context marked as outside and private, never in the task.
+//!   in the context marked as outside and private, never in the task. [`Event::arrived`] turns a
+//!   folder watcher's path into the event, only inside the folders the person picked.
 
 mod book;
 mod clock;
