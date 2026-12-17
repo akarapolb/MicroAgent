@@ -25,7 +25,7 @@ impl<'a> Page<'a> {
         Page { url, site, facts }
     }
 
-    fn new(&self, title: &str, effects: &[Effect]) -> Judgement {
+    fn judgement(&self, title: &str, effects: &[Effect]) -> Judgement {
         Judgement::new(title, &self.site, effects)
     }
 }
@@ -41,6 +41,17 @@ pub(crate) fn flag(v: &Value, key: &str) -> bool {
 
 pub(crate) fn judge(call: &Proposed, facts: &Value, ctx: &Context, last_site: &str) -> Judgement {
     let page = Page::of(facts, last_site);
+    let j = judge_on(call, &page, ctx);
+    // What is done on a site the person is signed in to is done on their account: say so.
+    if flag(facts, "signedIn") && j.place == page.site && !j.only_looks() {
+        return j.fact("Signed in", "yes");
+    }
+    j
+}
+
+fn judge_on(call: &Proposed, page: &Page, ctx: &Context) -> Judgement {
+    let facts = page.facts;
+    let page = Page { url: page.url.clone(), site: page.site.clone(), facts };
     let a = &call.args;
     let tool = call.tool.as_str();
     if LOOKS.contains(&tool) {
@@ -51,7 +62,7 @@ pub(crate) fn judge(call: &Proposed, facts: &Value, ctx: &Context, last_site: &s
             "browser_screenshot" => "Take a picture of the page",
             _ => "Close the browser",
         };
-        return page.new(what, &[Effect::Look]).fact("Page", &page.url);
+        return page.judgement(what, &[Effect::Look]).fact("Page", &page.url);
     }
     // A page that stops to check for a person: only the person may go on there.
     if flag(facts, "captcha") && matches!(tool, "browser_click" | "browser_type" | "browser_fill" | "browser_key") {
@@ -66,19 +77,19 @@ pub(crate) fn judge(call: &Proposed, facts: &Value, ctx: &Context, last_site: &s
         "browser_back" => back(&page),
         "browser_key" => {
             let key = a["key"].as_str().unwrap_or("");
-            page.new(&format!("Press {key}"), &[Effect::Act]).fact("Key", key)
+            page.judgement(&format!("Press {key}"), &[Effect::Act]).fact("Key", key)
         }
         "browser_click" => match facts.get("element").filter(|e| e.is_object()) {
             Some(el) => click(el, &page, ctx),
             // The driver could not say what is there: nothing to show the person.
-            None => page.new("Click", &[Effect::Unclear]).fact("Element", a["element"].as_str().unwrap_or("")),
+            None => page.judgement("Click", &[Effect::Unclear]).fact("Element", a["element"].as_str().unwrap_or("")),
         },
         "browser_type" => match facts.get("element").filter(|e| e.is_object()) {
             Some(el) => type_in(el, a, &page),
-            None => page.new("Type", &[Effect::Unclear]).fact("Element", a["element"].as_str().unwrap_or("")),
+            None => page.judgement("Type", &[Effect::Unclear]).fact("Element", a["element"].as_str().unwrap_or("")),
         },
         "browser_fill" => fill(a, &page),
-        _ => page.new(&call.tool, &[Effect::Unclear]),
+        _ => page.judgement(&call.tool, &[Effect::Unclear]),
     }
 }
 
@@ -110,8 +121,8 @@ fn follow(href: &str, title: String, page: &Page, ctx: &Context) -> Judgement {
             Judgement::new(&title, &format!("{scheme}:"), &[Effect::Send]).fact("Opens", &address).sends(Sends::Text(address))
         }
         // A script, a file or anything else: nobody can say what it does.
-        Target::Other { address, .. } => page.new(&title, &[Effect::Unclear]).fact("Opens", &address),
-        Target::Nothing => page.new(&title, &[Effect::Unclear]),
+        Target::Other { address, .. } => page.judgement(&title, &[Effect::Unclear]).fact("Opens", &address),
+        Target::Nothing => page.judgement(&title, &[Effect::Unclear]),
     }
 }
 
@@ -119,11 +130,11 @@ fn follow(href: &str, title: String, page: &Page, ctx: &Context) -> Judgement {
 /// a form again.
 fn back(page: &Page) -> Judgement {
     if flag(page.facts, "resubmits") {
-        return page.new("Go back and send the form again", &[Effect::Send]).fact("Page", &page.url).sends(Sends::NotKnown);
+        return page.judgement("Go back and send the form again", &[Effect::Send]).fact("Page", &page.url).sends(Sends::NotKnown);
     }
     match resolve(text(page.facts, "back"), &page.url) {
         Target::Web(url) => Judgement::new(&format!("Go back to {url}"), &site_of(&url), &[Effect::Act]).fact("Address", &url),
-        _ => page.new("Go back", &[Effect::Act]).fact("Page", &page.url),
+        _ => page.judgement("Go back", &[Effect::Act]).fact("Page", &page.url),
     }
 }
 
@@ -138,7 +149,7 @@ fn is_search(el: &Value) -> bool {
     role == "searchbox" || text(el, "type").eq_ignore_ascii_case("search") || flag(&el["form"], "search") || text(&el["form"], "role") == "search"
 }
 
-/// The driver's own reasons to be careful about an element, as Center's gives them.
+/// The driver's own reasons to be careful about an element, as sentences.
 fn reasons(el: &Value) -> Vec<&str> {
     el["risk"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
@@ -176,22 +187,22 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
     };
     if el.get("download").is_some_and(|d| d.as_bool() != Some(false)) {
         // A download is not part of this release: it asks, and says so.
-        return with(page.new(&title, &[Effect::Unclear])).fact("Downloads", "a file");
+        return with(page.judgement(&title, &[Effect::Unclear])).fact("Downloads", "a file");
     }
     if label.is_empty() && href.is_empty() {
         // Nothing to show the person: nobody can say what it does.
-        return page.new(&title, &[Effect::Unclear]).fact("Element", text(el, "id"));
+        return page.judgement(&title, &[Effect::Unclear]).fact("Element", text(el, "id"));
     }
     if prompts::is_captcha(el, page.facts) {
         return prompts::captcha(&title, page);
     }
     if let Some(effect) = prompts::banner(el) {
-        let j = page.new(&title, &[effect]).fact("Button", label).fact("Banner", text(el, "banner"));
+        let j = page.judgement(&title, &[effect]).fact("Button", label).fact("Banner", text(el, "banner"));
         return if effect == Effect::Sign { j.sends(Sends::NotKnown) } else { j };
     }
     if fields::signs_in(el, page.facts) {
         // Signing in sends what the person typed: they do it themselves.
-        return page.new(&title, &[Effect::Secret]).fact("Button", label).fact("Kind", "sign-in").secret(&[label]);
+        return page.judgement(&title, &[Effect::Secret]).fact("Button", label).fact("Kind", "sign-in").secret(&[label]);
     }
     let total = || {
         let t = text(el, "total");
@@ -202,29 +213,29 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         Some(Says::Cart) => {
             let item = text(el, "item");
             let item = if item.is_empty() { page.url.as_str() } else { item };
-            with(page.new(&title, &[Effect::Act])).fact("Item", item)
+            with(page.judgement(&title, &[Effect::Act])).fact("Item", item)
         }
         Some(Says::Buy) => {
-            let mut j = with(page.new(&title, &[Effect::Buy]));
+            let mut j = with(page.judgement(&title, &[Effect::Buy]));
             if !total().is_empty() {
                 j = j.fact("Total", total());
             }
             j.sends(Sends::NotKnown)
         }
-        Some(Says::Delete) => with(page.new(&title, &[Effect::Delete])).sends(Sends::NotKnown),
-        Some(Says::Sign) => with(page.new(&title, &[Effect::Sign])).sends(Sends::NotKnown),
-        Some(Says::Send) => with(page.new(&title, &[Effect::Send])).sends(Sends::NotKnown),
+        Some(Says::Delete) => with(page.judgement(&title, &[Effect::Delete])).sends(Sends::NotKnown),
+        Some(Says::Sign) => with(page.judgement(&title, &[Effect::Sign])).sends(Sends::NotKnown),
+        Some(Says::Send) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
         // A search sends its words to the site.
-        _ if form_sends && is_search(el) => with(page.new(&title, &[Effect::Send])).sends(Sends::NotKnown),
-        Some(Says::Search) if form_sends || el["inForm"].as_bool().unwrap_or(false) => with(page.new(&title, &[Effect::Send])).sends(Sends::NotKnown),
+        _ if form_sends && is_search(el) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
+        Some(Says::Search) if form_sends || el["inForm"].as_bool().unwrap_or(false) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
         // A form that sends, or one the driver warns of, with no words to say more: a send.
-        _ if form_sends || !why.is_empty() => with(page.new(&title, &[Effect::Send])).sends(Sends::NotKnown),
+        _ if form_sends || !why.is_empty() => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
         // A link: where it leads decides, as for opening that address.
         _ if !href.is_empty() => {
             let j = follow(href, title, page, ctx).fact("Link", label);
             if new_window { j.fact("Opens in", "a new window") } else { j }
         }
-        _ => with(page.new(&title, &[Effect::Act])),
+        _ => with(page.judgement(&title, &[Effect::Act])),
     }
 }
 
@@ -235,21 +246,21 @@ fn type_in(el: &Value, a: &Value, page: &Page) -> Judgement {
         return prompts::captcha(&format!("Fill in \"{label}\""), page);
     }
     if let Some(kind) = fields::secret(el, page.facts) {
-        return page.new(&format!("Fill in \"{label}\""), &[Effect::Secret]).fact("Field", label).fact("Kind", kind).secret(&[label]);
+        return page.judgement(&format!("Fill in \"{label}\""), &[Effect::Secret]).fact("Field", label).fact("Kind", kind).secret(&[label]);
     }
     let enter = flag(a, "enter");
     // Enter in a form, or in a search box, sends what was typed to the site.
     let sends_form = enter && (flag(el, "inForm") || is_search(el));
     let title = if enter { format!("Type into \"{label}\" and press Enter") } else { format!("Type into \"{label}\"") };
     let effect = if sends_form { Effect::Send } else { Effect::Act };
-    page.new(&title, &[effect]).fact("Box", label).fact("Text", typed).sends(Sends::Text(typed.to_owned()))
+    page.judgement(&title, &[effect]).fact("Box", label).fact("Text", typed).sends(Sends::Text(typed.to_owned()))
 }
 
 fn fill(a: &Value, page: &Page) -> Judgement {
     let els: Vec<&Value> = page.facts["elements"].as_array().into_iter().flatten().collect();
     let fields: Vec<&Value> = a["fields"].as_array().into_iter().flatten().collect();
     if els.len() != fields.len() || els.is_empty() || els.iter().any(|e| !e.is_object()) {
-        return page.new("Fill a form", &[Effect::Unclear]);
+        return page.judgement("Fill a form", &[Effect::Unclear]);
     }
     let secret: Vec<&str> = els.iter().filter(|e| fields::secret(e, page.facts).is_some()).map(|e| text(e, "label")).collect();
     let effects = match secret.len() {
@@ -257,7 +268,7 @@ fn fill(a: &Value, page: &Page) -> Judgement {
         n if n == els.len() => vec![Effect::Secret],
         _ => vec![Effect::Secret, Effect::Act],
     };
-    let mut j = page.new(&format!("Fill {} boxes", els.len()), &effects).secret(&secret);
+    let mut j = page.judgement(&format!("Fill {} boxes", els.len()), &effects).secret(&secret);
     let mut sent = Vec::new();
     for (e, f) in els.iter().zip(&fields) {
         let label = text(e, "label");

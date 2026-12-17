@@ -28,6 +28,7 @@
 //! | `page` | The full address of the page open now (after any redirect); empty or missing when none is |
 //! | `element` | For `browser_click` and `browser_type`: the element the call is for, see below |
 //! | `elements` | For `browser_fill`: one per field, in the order of `args.fields` |
+//! | `signedIn` | `true` when the person is signed in to the site, `false` when not. What the browser reads there is private to the site unless this is `false` |
 //! | `signin` | `true` on a sign-in page (a password box is on it): its user-name box and its sign-in button are the person's |
 //! | `dialog` | A dialog of the page that is open: `{"kind": "alert" \| "confirm" \| "prompt" \| "beforeunload", "text": …}`. Nothing but looking and `browser_dialog` is done while it is open |
 //! | `permission` | The browser's request for a permission: `{"kind": "notifications" \| "geolocation" \| "camera" \| …, "site": …}` |
@@ -62,7 +63,12 @@
 //!
 //! A result that moves the browser should start with the address it ended on, as its first line:
 //! `Address: https://…`. Then a redirect to another site is seen at once: what comes back is
-//! marked as that site's, and the model is told that it moved. What is missing is not taken to be harmless: a click on an element with
+//! marked as that site's, and the model is told that it moved.
+//!
+//! A result may carry its own marks ([`ToolOutput::marked`]): [`Marks::outside`] for a page where
+//! the person is not signed in, so that its text can be used on another site without asking.
+//! Without them, a page counts as private to its site, as if the person were signed in: text from
+//! one site then asks before it goes to another. What is missing is not taken to be harmless: a click on an element with
 //! no facts is unclear, and asks.
 
 mod address;
@@ -109,7 +115,7 @@ impl Browser {
     }
 
     /// How many times one task may put the same item in the cart; [`CART_LIMIT`] unless set. The
-    /// next try is refused, so a model that loops on "Add to cart" stops (the Center site trial
+    /// next try is refused, so a model that loops on "Add to cart" stops (a site trial
     /// added one rice cooker nine times). Never below 1.
     pub fn cart_limit(mut self, n: u32) -> Browser {
         self.cart_limit = n.max(1);
@@ -234,8 +240,16 @@ impl Extension for Browser {
             }
             self.site = site;
         }
-        // What a page shows is from outside, and private to its site: the person may be signed in.
-        let marks = out.marks.clone().unwrap_or_else(|| if self.site.is_empty() { Marks::both() } else { Marks::private_to(&self.site) });
+        // What a page shows is from outside. On a site the person is signed in to it is also
+        // private to that site; when nobody said, it counts as signed in. The driver's own marks
+        // come first: it knows the page it shows.
+        let before = j.inspected["page"].as_str().map(site_of).unwrap_or_default();
+        let signed_in = if before == self.site { j.inspected["signedIn"].as_bool() } else { None };
+        let marks = out.marks.clone().unwrap_or_else(|| match signed_in {
+            _ if self.site.is_empty() => Marks::both(),
+            Some(false) => Marks::outside(),
+            _ => Marks::private_to(&self.site),
+        });
         out.marked(marks)
     }
 

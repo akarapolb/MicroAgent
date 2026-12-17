@@ -1,4 +1,4 @@
-//! The browser's tools, by the names Center uses, with their arguments checked before any is judged.
+//! The browser's tools, with their arguments checked before any is judged.
 
 use microagent::{Kind, Risk, Tool};
 use serde_json::{json, Value};

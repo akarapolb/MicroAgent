@@ -159,7 +159,13 @@ impl FakeBrowser {
                 links.push(h.to_owned());
             }
         }
-        ToolOutput::ok(text).with_addresses(links)
+        let out = ToolOutput::ok(text).with_addresses(links);
+        // A driver that knows the person is not signed in says so with the result's marks.
+        if p.extra["signedIn"] == json!(false) {
+            out.marked(microagent::Marks::outside())
+        } else {
+            out
+        }
     }
 
     pub fn run(&mut self, call: &ToolCall) -> ToolOutput {
