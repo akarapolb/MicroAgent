@@ -10,7 +10,8 @@ use serde_json::Value;
 
 /// Your app, as the agent sees it. Three things to write.
 pub trait Host {
-    /// Send the request to your model and return its text. An `Err` ends the task.
+    /// Send the request to your model and return its text. An `Err` ends the task, unless the
+    /// error says the request was too long for the model: then it is asked once more with less.
     fn ask_model(&mut self, request: &ModelRequest) -> Result<String, String>;
 
     /// Like [`Host::ask_model`], with what came with the reply: tool calls made natively (for
@@ -111,7 +112,7 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -
         step = match step {
             Step::Ask(req) => match host.ask(&req) {
                 Ok(reply) => agent.reply_with(reply),
-                Err(why) => agent.fail(&why),
+                Err(why) => agent.model_failed(&why),
             },
             Step::Summarize(req) => match host.summarize(&req) {
                 Ok(text) => agent.summary(&text),

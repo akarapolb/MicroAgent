@@ -206,6 +206,7 @@ impl Agent {
             "reply" => Ok(self.reply(&text("text")?)),
             "summary" => Ok(self.summary(&text("text")?)),
             "fail" => Ok(self.fail(&opt("why"))),
+            "model_failed" => Ok(self.model_failed(&opt("why"))),
             "summary_failed" => Ok(self.summary_failed()),
             "approve_plan" => Ok(self.approve_plan(v["yes"].as_bool().ok_or_else(|| AgentError::BadAnswer("yes is missing".into()))?)),
             "answer" => Ok(self.answer(&text("text")?)),

@@ -186,7 +186,7 @@ fn arguments_that_are_not_json_are_sent_back_to_the_model() {
     let mut a = agent(1);
     let _ = a.start("Look at page 3", "");
     let r = ask_of(a.reply_with(Reply::from_openai(&v).unwrap()));
-    assert!(r.messages.last().unwrap().text().contains("could not be used"));
+    assert!(r.messages.last().unwrap().text().contains("could not be used"), "{:#?}", r.messages);
 }
 
 #[test]

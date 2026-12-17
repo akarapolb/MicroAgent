@@ -45,6 +45,7 @@
 mod agent;
 mod extension;
 mod gate;
+mod history;
 mod host;
 mod marks;
 mod model;
@@ -59,6 +60,7 @@ mod types;
 mod wire;
 
 pub use agent::{Agent, Attachment, Config, Event, ModelRequest, Outcome, Part, Placed, Step, Stop, ASK_USER, DELEGATE, REMEMBER, USE_SKILL};
+pub use history::{estimate_tokens, newest_that_fit, too_long, Chunks, History, Window};
 pub use host::{run, say, Host};
 pub use recipe::{Param, Recipe, Specialist};
 pub use schedule::Trigger;

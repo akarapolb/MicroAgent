@@ -9,7 +9,46 @@ use crate::marks::{addresses_in, Seen};
 use std::sync::Arc;
 
 use crate::model::{Block, Call, Message, Reply, Role};
+use crate::history::{estimate_tokens, too_long, Chunks, History};
 use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
+use std::borrow::Cow;
+
+/// What one picture counts for in tokens, when deciding cuts.
+const PICTURE_TOKENS: usize = 1000;
+/// The least room a history keeps after the model said a request was too long.
+const MIN_ROOM_TOKENS: usize = 500;
+const MIN_ROOM_CHARS: usize = 2000;
+
+/// Where to cut a result so its size (by `size`) is at most `limit`, on a character boundary; `None`
+/// when it fits.
+fn clip_at(text: &str, limit: usize, size: impl Fn(&str) -> usize) -> Option<usize> {
+    if size(text) <= limit {
+        return None;
+    }
+    // The longest start that fits, found by halving.
+    let (mut lo, mut hi) = (0usize, text.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut at = mid;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        if at > lo && size(&text[..at]) <= limit {
+            lo = at;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some(lo)
+}
+
+/// A result cut at `at`, saying how much was left out.
+fn clipped(text: &str, at: Option<usize>) -> Cow<'_, str> {
+    match at {
+        None => Cow::Borrowed(text),
+        Some(at) => Cow::Owned(format!("{}\n(cut here: the other {} characters were left out so the request fits the model)", &text[..at], text[at..].chars().count())),
+    }
+}
 use crate::types::Reopen;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
@@ -95,6 +134,10 @@ pub struct Config {
     /// what changes least comes first, and the conversation only grows at the end. `system` and
     /// `prompt` stay exactly as they were. Off by default.
     pub messages: bool,
+    /// The model's context window in tokens, when known: the messages' history may use what the
+    /// instructions, the task and the reply leave of it. `0` (the default): a third of
+    /// `history_chars`, counted as tokens.
+    pub context_tokens: u32,
 }
 
 impl Default for Config {
@@ -118,6 +161,7 @@ impl Default for Config {
             chat: false,
             max_pictures: 4,
             messages: false,
+            context_tokens: 0,
         }
     }
 }
@@ -150,6 +194,9 @@ pub struct ModelRequest {
     /// and `parameters` (a JSON Schema). Empty unless the agent's protocol uses native calls
     /// ([`Agent::with_protocol`]); then the instructions do not list the tools.
     pub tools: Vec<Value>,
+    /// How many planned cuts the messages have had in this task. Between two requests with the
+    /// same number, the second's messages begin with all of the first's.
+    pub cuts: u32,
 }
 
 /// A picture in a [`ModelRequest`], and where it goes in the prompt.
@@ -336,6 +383,14 @@ struct Talk {
     native: Option<Native>,
     /// How many call ids the agent has made, for calls a provider gave none.
     ids: u32,
+    /// How many planned cuts there have been: each one may change the beginning.
+    cuts: u32,
+    /// The model said the latest request was too long, and it was asked again with less.
+    shrunk: bool,
+    /// After that: how much of the history the old prompt (in characters) and the messages (in
+    /// tokens) may use from now on.
+    room_chars: Option<usize>,
+    room_tokens: Option<usize>,
     /// The first turn the messages show.
     from: usize,
     /// What stands for the turns before `from`: the summary, the plan and the person's latest
@@ -497,6 +552,8 @@ pub struct Agent {
     talk: Talk,
     /// How tools are shown and replies read.
     protocol: Arc<dyn Protocol>,
+    /// What is kept and cut of the messages' history.
+    history: Arc<dyn History>,
 }
 
 /// An extension's call in progress.
@@ -578,6 +635,7 @@ impl Agent {
             next_agent: 1,
             talk: Talk::default(),
             protocol: Arc::new(TextProtocol),
+            history: Arc::new(Chunks::default()),
         }
     }
 
@@ -756,6 +814,7 @@ impl Agent {
         cfg.instructions = [self.cfg.instructions.trim(), sp.instructions.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
         let mut child = Agent::new(cfg, tools);
         child.protocol = self.protocol.clone();
+        child.history = self.history.clone();
         Ok(child)
     }
 
@@ -1031,6 +1090,7 @@ impl Agent {
         let read = read.and_then(|m| self.take(m));
         // The reply as the old prompt shows it: its words, or its native calls as JSON.
         let text = if reply.calls.is_empty() { reply.text.clone() } else { calls_json(&reply.calls) };
+        self.talk.shrunk = false;
         self.talk.native = self.native_of(reply);
         match read {
             Err(why) => {
@@ -1330,7 +1390,9 @@ impl Agent {
         self.turns.drain(..n.min(self.turns.len()));
         self.summary = text;
         self.since_summary = self.real_turns();
-        self.cut_after_drop(0, true);
+        if self.cfg.messages {
+            self.cut_after_drop(0, true);
+        }
         self.ask()
     }
 
@@ -1347,7 +1409,9 @@ impl Agent {
         self.trace.push(Event { kind: "summary", text: "could not be made; the older steps were dropped".into() });
         self.turns.drain(..n.min(self.turns.len()));
         self.since_summary = self.real_turns();
-        self.cut_after_drop(0, true);
+        if self.cfg.messages {
+            self.cut_after_drop(0, true);
+        }
         self.ask()
     }
 
@@ -1482,6 +1546,9 @@ impl Agent {
     // ------------------------------------------------------------ the loop
 
     fn ask(&mut self) -> Step {
+        if self.cfg.messages {
+            self.recut();
+        }
         if self.cfg.summarize {
             if let Some(n) = self.fold_count() {
                 self.phase = Phase::Summarize(n);
@@ -2285,14 +2352,14 @@ impl Agent {
         let (prompt, pictures) = self.prompt();
         let (messages, stable) = self.messages();
         let tools = if self.protocol.native() { self.protocol.tools(&self.form()) } else { Vec::new() };
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools }
+        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts }
     }
 
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
     fn save_talk(&self, v: &mut Value) {
         let t = &self.talk;
-        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 {
-            v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids});
+        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() {
+            v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids, "cuts": t.cuts, "shrunk": t.shrunk, "room_chars": t.room_chars, "room_tokens": t.room_tokens});
         }
     }
 
@@ -2301,6 +2368,10 @@ impl Agent {
         self.talk.cut_note = t["note"].as_str().unwrap_or("").to_owned();
         self.talk.native = Native::from_json(&t["native"]);
         self.talk.ids = t["ids"].as_u64().unwrap_or(0) as u32;
+        self.talk.cuts = t["cuts"].as_u64().unwrap_or(0) as u32;
+        self.talk.shrunk = t["shrunk"].as_bool().unwrap_or(false);
+        self.talk.room_chars = t["room_chars"].as_u64().map(|n| n as usize);
+        self.talk.room_tokens = t["room_tokens"].as_u64().map(|n| n as usize);
     }
 
     /// The approved plan in words, after a first line.
@@ -2312,9 +2383,124 @@ impl Agent {
         s
     }
 
+    /// Lets History decide whether the messages' history is cut now.
+    fn recut(&mut self) {
+        let room = self.room_tokens();
+        let sizes: Vec<usize> = self.turns.iter().map(|t| self.turn_tokens(t, room / 2)).collect();
+        let start = self.history.start(&sizes, self.talk.from, room);
+        self.move_start(start);
+    }
+
+    /// Moves the start of the messages' history forward to `start`, past a result, so it is never
+    /// shown without its call. A move is a planned cut.
+    fn move_start(&mut self, start: usize) {
+        let mut start = start.clamp(self.talk.from, self.turns.len());
+        if start == self.talk.from {
+            return;
+        }
+        // A result right after a call, or after another result of the same reply, goes with it.
+        while start < self.turns.len() && matches!(self.turns[start], Turn::Result(..)) && matches!(self.turns[start - 1], Turn::Model(..) | Turn::Result(..)) {
+            start += 1;
+        }
+        self.cut_at(start);
+    }
+
+    /// A turn's size in tokens, as the messages show it, with results cut at `clip`.
+    fn turn_tokens(&self, t: &Turn, clip: usize) -> usize {
+        match t {
+            Turn::Model(_, Some(n)) => estimate_tokens(&n.text) + estimate_tokens(&calls_json(&n.calls)) + 8,
+            Turn::Model(m, None) | Turn::Person(m) | Turn::Aside(m) => estimate_tokens(m) + 4,
+            Turn::Result(r, pics) => estimate_tokens(r).min(clip) + 8 + pics.iter().filter(|p| !p.file.data.is_empty()).count() * PICTURE_TOKENS,
+        }
+    }
+
+    /// The tokens of what comes before the history in the messages: instructions, tools, task.
+    fn fixed_tokens(&self) -> usize {
+        let tools = if self.protocol.native() { self.protocol.tools(&self.form()).iter().map(|t| estimate_tokens(&t.to_string())).sum() } else { 0 };
+        estimate_tokens(&self.system()) + estimate_tokens(&self.head()) + self.attachments.len() * PICTURE_TOKENS + tools
+    }
+
+    /// How many tokens the messages' history may use: what the model's context leaves when it is
+    /// known ([`Config::context_tokens`]), else a third of [`Config::history_chars`]; less after
+    /// the model said a request was too long.
+    fn room_tokens(&self) -> usize {
+        let base = if self.cfg.context_tokens > 0 {
+            (self.cfg.context_tokens as usize * 9 / 10).saturating_sub(self.cfg.max_tokens as usize + self.fixed_tokens()).max(MIN_ROOM_TOKENS)
+        } else {
+            (self.cfg.history_chars / 3).max(MIN_ROOM_TOKENS)
+        };
+        self.talk.room_tokens.map_or(base, |r| base.min(r))
+    }
+
+    /// The model said the request was too long: what is kept is cut, by what the error says or by
+    /// half, for the old prompt and the messages both. Long results are cut too.
+    fn shrink(&mut self, limit: u64, used: u64) {
+        let ratio = if limit > 0 && used > limit { (limit.saturating_sub(self.cfg.max_tokens as u64) as f64 / used as f64 * 0.85).clamp(0.1, 0.9) } else { 0.5 };
+        let req = self.request();
+        // The old prompt, in characters.
+        let total = req.system.len() + req.prompt.len();
+        let from = self.window_start();
+        let view: usize = self.turns[from..].iter().map(Agent::len_of).sum();
+        let cut = total - (total as f64 * ratio) as usize;
+        let room = view.saturating_sub(cut).max(MIN_ROOM_CHARS);
+        self.talk.room_chars = Some(self.talk.room_chars.map_or(room, |r| r.min(room)));
+        // The messages, in tokens.
+        if self.cfg.messages {
+            let size = |m: &Message| -> usize { m.content.iter().map(|b| match b { Block::Text(t) => estimate_tokens(t), Block::File(_) => PICTURE_TOKENS, Block::Call(c) => estimate_tokens(&c.args.to_string()) + 8 }).sum::<usize>() + 4 };
+            let tools: usize = req.tools.iter().map(|t| estimate_tokens(&t.to_string())).sum();
+            let all: usize = req.messages.iter().map(size).sum::<usize>() + tools;
+            let fixed: usize = req.messages.iter().take(req.stable).map(size).sum::<usize>() + tools;
+            let cut = all - (all as f64 * ratio) as usize;
+            let room = (all - fixed).saturating_sub(cut).max(MIN_ROOM_TOKENS);
+            self.talk.room_tokens = Some(self.talk.room_tokens.map_or(room, |r| r.min(room)));
+            let clip = self.room_tokens() / 2;
+            let sizes: Vec<usize> = self.turns.iter().map(|t| self.turn_tokens(t, clip)).collect();
+            let start = self.history.shrink(&sizes, self.talk.from, room);
+            // A cut even if the start stays: long results are cut shorter now.
+            let start = start.clamp(self.talk.from, self.turns.len());
+            self.move_start(start);
+            if self.talk.from == start {
+                let from = self.talk.from;
+                self.cut_at(from);
+            }
+        }
+    }
+
+    /// The model call failed: the provider's error, or the network. When the provider said the
+    /// request was too long for the model, the history is shrunk and the same step is asked again,
+    /// once. Otherwise the task ends, as with [`Agent::fail`]. [`crate::run`] calls this for you.
+    pub fn model_failed(&mut self, why: &str) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.model_failed(why);
+            return self.after_child(st);
+        }
+        self.revision += 1;
+        match self.phase {
+            Phase::Model => {}
+            Phase::Summarize(_) => return self.summary_failed(),
+            _ => return self.resume(),
+        }
+        if let Some((limit, used)) = too_long(why) {
+            if !self.talk.shrunk {
+                self.talk.shrunk = true;
+                self.shrink(limit, used);
+                self.trace.push(Event { kind: "retry", text: "the request was too long for the model; asking again with less".into() });
+                return self.ask();
+            }
+        }
+        self.finish(Stop::Failed(why.to_owned()), String::new())
+    }
+
+    /// Sets what is kept, cut or summarised of the conversation the messages show: [`Chunks`]
+    /// (the default) or [`crate::Window`], or your own. Not kept in a snapshot: set it again on a
+    /// restored agent.
+    pub fn with_history(mut self, history: impl History + 'static) -> Agent {
+        self.history = Arc::new(history);
+        self
+    }
+
     /// The messages start at turn `from` now: what stands for the turns before it is fixed here,
     /// and stays the same until the next cut.
-    #[allow(dead_code)] // used by History (step 6.4)
     fn cut_at(&mut self, from: usize) {
         let dropped = from > 0 || self.talk.from > 0 || !self.talk.cut_note.is_empty();
         self.cut_after_drop(from, dropped);
@@ -2339,6 +2525,7 @@ impl Agent {
         }
         self.talk.from = from;
         self.talk.cut_note = note.trim().to_owned();
+        self.talk.cuts += 1;
     }
 
     /// The fixed part of the messages after the instructions: the task, the context and the notes
@@ -2379,6 +2566,7 @@ impl Agent {
         }
         // The ids of a native reply's calls whose results have not come yet.
         let mut owed: Vec<String> = Vec::new();
+        let clip = self.room_tokens() / 2;
         for t in self.turns.iter().skip(self.talk.from) {
             if !matches!(t, Turn::Result(..)) {
                 for id in owed.drain(..) {
@@ -2399,6 +2587,7 @@ impl Agent {
                 Turn::Person(m) | Turn::Aside(m) => Message::new(Role::User, m.clone()),
                 Turn::Result(r, pics) => {
                     let native = !owed.is_empty();
+                    let r = &*clipped(r, clip_at(r, clip, estimate_tokens));
                     let mut content = Vec::new();
                     let mut s = String::from(if native { "" } else { "Result: " });
                     let mut at = 0;
@@ -2518,6 +2707,11 @@ impl Agent {
                     Turn::Person(m) => s.push_str(&format!("Person: {m}")),
                     Turn::Result(r, pics) => {
                         s.push_str("Result: ");
+                        // Only after the model said the request was too long: long results are cut.
+                        let r = &*match self.talk.room_chars {
+                            Some(room) => clipped(r, clip_at(r, room / 2, str::len)),
+                            None => Cow::Borrowed(r.as_str()),
+                        };
                         let mut at = 0;
                         for (pi, p) in pics.iter().enumerate() {
                             let to = place(r, p.at, at);
