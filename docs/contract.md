@@ -614,3 +614,17 @@ Chosen by the owner on 2026-12-17:
 3. **The built-in runner without `approve_call`** declines money, and any ask raised by a guard or the data rule. Other asks stay approved, as today.
 
 Suggested, not yet confirmed: version 0.6.0, because of the changes marked in section 11, with three crates in one repository.
+
+## 16. What building it changed
+
+Parts 1 to 3 of the build plan are built (2026-12-17). Where the code differs from the sections above, this list is right.
+
+1. **Snapshot layout.** Version 2 keeps the version 1 fields where they were and adds `revision`, `needs`, `data` (`marks`, `addresses`), `handed`, `permissions` (`task`, `kept`), `open`, `rest`, `batch_stop`, `unsettled`, `agent`, `next_agent` and `extensions`. A specialist at work is saved whole under `child`, with `child_name`. This replaces the grouping in section 7 (`agents`, `plan`, `batch`): one reader serves both versions, and `calls` stays at the top.
+2. **The host's own tools** carry `judged` when a guard or the data rule made them ask, so the built-in runner can decline them (decision 3).
+3. **`Host`** gains `inspect`, `approve`, `hand_over`, `still_same` and `check`, each with a careful default: cannot look, no, not done, still the same, unknown.
+4. **Errors.** `AgentError::BadAnswer` is added for JSON that cannot be read. `error_json` writes an error as a message.
+5. **Reasons on a tie.** When the floor and the data rule give the same level, the floor's reason is shown. The text that would leave is always in `sends`.
+6. **Without the seal,** the plan's approval is dropped only where plans are required.
+7. **`Agent::specialist()`** names the specialist at work, with its agent number.
+8. **Not built yet:** `ModelRequest::agent` and the messages of section 8 (build part 6); the trace note for two host tools with one name (with extensions this is `DuplicateTool`); restoring a waiting batch that holds a delegation with the old `restore`; the rule that a plugin's arguments always count as sent is written but has no caller until plugins come (part 12).
+

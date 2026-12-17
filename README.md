@@ -241,9 +241,25 @@ for exactly the same thing. Results can say what they contain with `ToolOutput::
 outside, private, private to one site); anything not marked counts as both, which only means more
 asks. If the person stops the task while a call may have happened, it is in `Outcome::unsettled`.
 
+**Saving.** Save with `snapshot()` after you get a `Step::Run` for an extension's call and before
+you carry it out, and keep the newest `revision()`. Bring the task back with
+`Agent::open(cfg, tools, snapshot, Reopen::new(extensions).sealed(true).latest(rev))`. A call
+that had been handed to you comes back as `Step::Check`, never as a second `Run`: find out what
+became of it and give its result, or `settle` it. Sign or otherwise seal the snapshot yourself;
+open one whose seal you have not checked with `sealed(false)`, and its permissions, kept yeses,
+known addresses and plan approval are dropped. `Agent::restore` still works for tasks without
+extensions. Snapshots are now written as version 2; version 1 is still read.
+
+**Specialists.** With extensions, the agent runs `delegate` itself: you see the specialist's steps
+from the same `Agent`, each with its `agent` number, and they pass the same gate with the same
+permissions. `agent.specialist()` names the one at work.
+
+**Other languages.** `agent.step_json(&step)` writes any step as one JSON message, and
+`agent.apply_json(answer)` takes any answer, such as `{"do":"decide","id":12,"answer":"once"}`.
+
 The extension contract (`Extension`) is unstable until the browser, files and plugins are all
-built on it. A task with extensions cannot be restored from a snapshot yet. `cargo run --example
-shop` buys ink in a fake shop and prints every step; the design is in `docs/contract.md`.
+built on it. `cargo run --example shop` buys ink in a fake shop and prints every step; the design
+is in `docs/contract.md`.
 
 ## What it handles for you
 
