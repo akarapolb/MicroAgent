@@ -1,0 +1,190 @@
+//! The JSON form of every step and every answer, for hosts in other languages. One message per
+//! step, one per answer; a host writes no format of its own.
+
+use serde_json::{json, Value};
+
+use crate::agent::{Agent, Attachment, Step, Stop};
+use crate::gate::{self, Answer, Ended};
+use crate::tool::{ToolCall, ToolOutput};
+use crate::types::{AgentError, Input};
+
+/// The number of this JSON form. New fields may be added to it; changing or removing one makes a
+/// new number.
+pub const WIRE: u32 = 1;
+
+fn file_json(f: &Attachment) -> Value {
+    json!({"name": f.name, "mime": f.mime, "data": f.data})
+}
+
+fn file_from(v: &Value) -> Attachment {
+    Attachment { name: v["name"].as_str().unwrap_or("").into(), mime: v["mime"].as_str().unwrap_or("").into(), data: v["data"].as_str().unwrap_or("").into() }
+}
+
+fn call_fields(m: &mut Value, c: &ToolCall) {
+    m["id"] = json!(c.id);
+    m["call"] = json!(c.call);
+    m["agent"] = json!(c.agent.0);
+    m["tool"] = json!(c.name);
+    m["args"] = c.args.clone();
+    m["summary"] = json!(c.summary);
+    m["risk"] = json!(c.risk.name());
+    m["ask"] = json!(c.ask);
+    m["judged"] = c.judged.as_ref().map(gate::judged_json).unwrap_or(Value::Null);
+}
+
+/// An error as a message: `code` and `text`. The step before it is still open.
+pub fn error_json(e: &AgentError) -> String {
+    let code = match e {
+        AgentError::WrongStep => "wrong_step",
+        AgentError::WrongCall => "wrong_call",
+        AgentError::NotOffered(_) => "not_offered",
+        AgentError::DuplicateTool(_) => "duplicate_tool",
+        AgentError::DuplicateExtension(_) => "duplicate_extension",
+        AgentError::MissingExtension(_) => "missing_extension",
+        AgentError::OldSnapshot => "old_snapshot",
+        AgentError::BadSnapshot(_) => "bad_snapshot",
+        AgentError::Extension { .. } => "extension",
+        AgentError::BadAnswer(_) => "bad_answer",
+    };
+    json!({"wire": WIRE, "step": "error", "code": code, "text": e.to_string()}).to_string()
+}
+
+impl Agent {
+    /// A step as one JSON message, with `wire`, `revision` and `step`.
+    pub fn step_json(&self, step: &Step) -> String {
+        let mut m = json!({"wire": WIRE, "revision": self.revision()});
+        let kind = match step {
+            Step::Ask(r) | Step::Summarize(r) => {
+                m["system"] = json!(r.system);
+                m["prompt"] = json!(r.prompt);
+                m["max_tokens"] = json!(r.max_tokens);
+                m["attachments"] = json!(r.attachments.iter().map(file_json).collect::<Vec<_>>());
+                m["pictures"] = json!(r.pictures.iter().map(|p| json!({"at": p.at, "picture": file_json(&p.picture)})).collect::<Vec<_>>());
+                if matches!(step, Step::Ask(_)) {
+                    "ask"
+                } else {
+                    "summarize"
+                }
+            }
+            Step::Plan(steps) => {
+                m["steps"] = json!(steps);
+                "plan"
+            }
+            Step::Question(q) => {
+                m["text"] = json!(q);
+                "question"
+            }
+            Step::Run(c) => {
+                call_fields(&mut m, c);
+                "run"
+            }
+            Step::Check(c) => {
+                call_fields(&mut m, c);
+                "check"
+            }
+            Step::Inspect(s) => {
+                m["id"] = json!(s.id);
+                m["call"] = json!(s.call);
+                m["agent"] = json!(s.agent.0);
+                m["tool"] = json!(s.tool);
+                m["args"] = s.args.clone();
+                "inspect"
+            }
+            Step::Approve(a) => {
+                let j = &a.judged.judgement;
+                m["id"] = json!(a.id);
+                m["call"] = json!(a.call);
+                m["agent"] = json!(a.agent.0);
+                m["extension"] = json!(a.judged.extension);
+                m["tool"] = json!(a.judged.tool);
+                m["title"] = json!(j.title);
+                m["place"] = json!(j.place);
+                m["effects"] = gate::effects_json(&j.effects);
+                m["facts"] = json!(j.facts.iter().map(|f| json!({"name": f.name, "value": f.value})).collect::<Vec<_>>());
+                m["sends"] = gate::sends_json(&j.sends);
+                m["why"] = json!(a.why);
+                m["offers"] = json!(a.offers.iter().map(|o| o.name()).collect::<Vec<_>>());
+                "approve"
+            }
+            Step::HandOver(h) => {
+                m["id"] = json!(h.id);
+                m["call"] = json!(h.call);
+                m["agent"] = json!(h.agent.0);
+                m["title"] = json!(h.judged.judgement.title);
+                m["place"] = json!(h.judged.judgement.place);
+                m["fields"] = json!(h.judged.judgement.secret);
+                "hand_over"
+            }
+            Step::Done(o) => {
+                m["stop"] = json!(o.stop.label());
+                m["failed"] = json!(matches!(o.stop, Stop::Failed(_)));
+                m["summary"] = json!(o.summary);
+                m["calls"] = json!(o.calls);
+                m["data"] = o.data.clone();
+                m["unsettled"] = match &o.unsettled {
+                    Some(c) => {
+                        let mut u = json!({});
+                        call_fields(&mut u, c);
+                        u
+                    }
+                    None => Value::Null,
+                };
+                "done"
+            }
+        };
+        m["step"] = json!(kind);
+        m.to_string()
+    }
+
+    /// An answer as one JSON message, with `do`, and `id` where the step had one. An answer it
+    /// does not know, or one with a field missing, is refused, and nothing changes.
+    pub fn apply_json(&mut self, answer: &str) -> Result<Step, AgentError> {
+        let v: Value = serde_json::from_str(answer).map_err(|_| AgentError::BadAnswer("not JSON".into()))?;
+        let text = |k: &str| -> Result<String, AgentError> { v[k].as_str().map(str::to_owned).ok_or_else(|| AgentError::BadAnswer(format!("{k} is missing"))) };
+        let opt = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+        let id = || -> Result<u32, AgentError> { v["id"].as_u64().map(|n| n as u32).ok_or_else(|| AgentError::BadAnswer("id is missing".into())) };
+        let ended = || -> Result<Ended, AgentError> { v["ended"].as_str().and_then(Ended::from_name).ok_or_else(|| AgentError::BadAnswer("ended must be done, not_done or unknown".into())) };
+        let marks = |k: &str| v[k].is_object().then(|| gate::marks_from(&v[k]));
+        match v["do"].as_str().unwrap_or("") {
+            "begin" => {
+                let mut input = Input::new(&text("task")?);
+                input.context = opt("context");
+                input.context_marks = marks("marks");
+                input.attachments = v["attachments"].as_array().into_iter().flatten().map(|f| (file_from(f), f["marks"].is_object().then(|| gate::marks_from(&f["marks"])))).collect();
+                Ok(self.begin(input))
+            }
+            "say" => Ok(self.say(&text("text")?, &opt("context"))),
+            "reply" => Ok(self.reply(&text("text")?)),
+            "summary" => Ok(self.summary(&text("text")?)),
+            "fail" => Ok(self.fail(&opt("why"))),
+            "summary_failed" => Ok(self.summary_failed()),
+            "approve_plan" => Ok(self.approve_plan(v["yes"].as_bool().ok_or_else(|| AgentError::BadAnswer("yes is missing".into()))?)),
+            "answer" => Ok(self.answer(&text("text")?)),
+            "facts" => {
+                let facts = match v.get("error").and_then(Value::as_str) {
+                    Some(e) => Err(e.to_owned()),
+                    None => Ok(v["facts"].clone()),
+                };
+                self.facts(id()?, facts)
+            }
+            "decide" => {
+                let a = v["answer"].as_str().and_then(Answer::from_name).ok_or_else(|| AgentError::BadAnswer("answer must be once, task, always or no".into()))?;
+                self.decide(id()?, a)
+            }
+            "handed" => self.handed(id()?, ended()?),
+            "settle" => self.settle(id()?, ended()?),
+            "changed" => self.changed(id()?),
+            "result" => {
+                let words = opt("text");
+                let mut out = if v["ok"].as_bool().unwrap_or(true) { ToolOutput::ok(words) } else { ToolOutput::error(words) };
+                out = out.with_pictures(v["pictures"].as_array().into_iter().flatten().map(file_from).collect());
+                out.marks = marks("marks");
+                out.addresses = v["addresses"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
+                Ok(self.result(id()?, out))
+            }
+            "stop" => Ok(self.stop()),
+            "unsupported" => Ok(self.unsupported()),
+            other => Err(AgentError::BadAnswer(format!("unknown answer {other:?}"))),
+        }
+    }
+}

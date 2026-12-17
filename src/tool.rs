@@ -25,6 +25,17 @@ pub enum Risk {
 }
 
 impl Risk {
+    /// Its name in JSON: `read`, `create`, `write`, `outside` or `money`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Risk::Read => "read",
+            Risk::Create => "create",
+            Risk::Write => "write",
+            Risk::Outside => "outside",
+            Risk::Money => "money",
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Risk::Read => "read-only",

@@ -53,6 +53,7 @@ mod skill;
 mod stream;
 mod tool;
 mod types;
+mod wire;
 
 pub use agent::{Agent, Attachment, Config, Event, ModelRequest, Outcome, Part, Placed, Step, Stop, ASK_USER, DELEGATE, REMEMBER, USE_SKILL};
 pub use host::{run, say, Host};
@@ -65,3 +66,4 @@ pub use gate::{Answer, Effect, Ended, Fact, Grant, Judged, Judgement, Level, Mar
 pub use marks::{normalize_address, site_of};
 pub use tool::{Arg, Kind, Policy, Risk, Tool, ToolCall, ToolOutput};
 pub use types::{AgentError, AgentId, Approval, HandOver, Input, Inspect, Reopen};
+pub use wire::{error_json, WIRE};

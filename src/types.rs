@@ -74,6 +74,8 @@ pub enum AgentError {
     OldSnapshot,
     BadSnapshot(String),
     Extension { name: String, why: String },
+    /// An answer in JSON that this version cannot read.
+    BadAnswer(String),
 }
 
 impl fmt::Display for AgentError {
@@ -88,6 +90,7 @@ impl fmt::Display for AgentError {
             AgentError::OldSnapshot => write!(f, "the saved task is older than one already seen"),
             AgentError::BadSnapshot(why) => write!(f, "the saved task cannot be opened: {why}"),
             AgentError::Extension { name, why } => write!(f, "the extension {name}: {why}"),
+            AgentError::BadAnswer(why) => write!(f, "the answer cannot be read: {why}"),
         }
     }
 }
