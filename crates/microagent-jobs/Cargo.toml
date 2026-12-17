@@ -1,0 +1,16 @@
+[package]
+name = "microagent-jobs"
+description = "Jobs for MicroAgent: tasks that wait for a time or an event, repeat, or start when a file arrives, each with an end date, a daily limit and only the permissions it was given"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/akarapolb/MicroAgent"
+keywords = ["agent", "jobs", "schedule", "sans-io"]
+categories = ["algorithms"]
+
+[dependencies]
+microagent = { path = "../.." }
+serde_json = "1"
+
+[dev-dependencies]
+microagent-files = { path = "../microagent-files" }
