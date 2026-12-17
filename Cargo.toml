@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/microagent-browser", "crates/microagent-files", "crates/microagent-computer", "crates/microagent-jobs"]
+members = ["crates/microagent-browser", "crates/microagent-files", "crates/microagent-computer", "crates/microagent-jobs", "crates/microagent-evals"]
 
 [package]
 name = "microagent"
