@@ -630,6 +630,8 @@ Chosen by the owner on 2026-12-17:
 
    Scores per run: finished or not, asks, calls, tokens and cost. **Cost limit:** 300 baht for one run of all ten, 3,000 baht a month; a run that would pass it stops and says so.
 
+6. **Where Part 11's jobs run when the app is closed:** in a Windows background task, chosen by the owner on 2026-12-17. The library stays host-neutral: it decides whether a job is due and allowed, and the host runs it. Center adds a small background runner started by Windows Task Scheduler. With nobody there, an ask is held and the task waits (11.4); nothing that sends, buys, deletes or signs runs without the person's yes. Each job has an end date and a daily limit.
+
 Suggested, not yet confirmed: version 0.6.0, because of the changes marked in section 11, with three crates in one repository.
 
 ## 16. What building it changed
