@@ -55,7 +55,7 @@ mod judge;
 mod tools;
 mod words;
 
-use microagent::{site_of, Context, Extension, Info, Judgement, Marks, Proposed, Tool, ToolCall, ToolOutput};
+use microagent::{site_of, Context, Extension, Info, Judged, Judgement, Level, Marks, Proposed, Tool, ToolCall, ToolOutput, Verdict};
 use serde_json::{json, Value};
 
 pub use address::{has_placeholder, is_private_address};
@@ -66,17 +66,49 @@ pub use words::{has_word, says, Says};
 /// The extension's name: also what a permission for a site is given to.
 pub const NAME: &str = "browser";
 
+/// How many times one task may put the same item in the cart.
+pub const CART_LIMIT: u32 = 2;
+
 /// The browser as an extension of the gate.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Browser {
     /// The site of the page the browser moved to last, from its own results.
     site: String,
+    /// Each item put in the cart in this task: its site, the item, and how often.
+    carts: Vec<(String, String, u32)>,
+    cart_limit: u32,
+}
+
+impl Default for Browser {
+    fn default() -> Browser {
+        Browser { site: String::new(), carts: Vec::new(), cart_limit: CART_LIMIT }
+    }
 }
 
 impl Browser {
     pub fn new() -> Browser {
         Browser::default()
     }
+
+    /// How many times one task may put the same item in the cart; [`CART_LIMIT`] unless set. The
+    /// next try is refused, so a model that loops on "Add to cart" stops (the Center site trial
+    /// added one rice cooker nine times). Never below 1.
+    pub fn cart_limit(mut self, n: u32) -> Browser {
+        self.cart_limit = n.max(1);
+        self
+    }
+
+    fn in_cart(&self, place: &str, item: &str) -> u32 {
+        self.carts.iter().find(|(p, i, _)| p == place && i == item).map_or(0, |c| c.2)
+    }
+}
+
+/// The item a judgement puts in the cart, if it does.
+fn cart_item(j: &Judged) -> Option<&str> {
+    if j.tool != "browser_click" {
+        return None;
+    }
+    j.judgement.facts.iter().find(|f| f.name == "Item").map(|f| f.value.as_str())
 }
 
 impl Extension for Browser {
@@ -101,8 +133,31 @@ impl Extension for Browser {
         judge::judge(call, facts, ctx, &self.site)
     }
 
+    fn guard(&self, call: &Judged, _args: &Value, _ctx: &Context) -> Verdict {
+        if call.extension != NAME {
+            return Verdict::free();
+        }
+        if let Some(item) = cart_item(call) {
+            let n = self.in_cart(&call.judgement.place, item);
+            if n >= self.cart_limit {
+                let times = if n == 1 { "once".to_owned() } else { format!("{n} times") };
+                return Verdict::new(Level::Refuse, &format!("this task already put \"{item}\" in the cart {times}. Do not add it again: open the cart to check what is in it"));
+            }
+        }
+        Verdict::free()
+    }
+
     fn absorb(&mut self, call: &ToolCall, out: ToolOutput) -> ToolOutput {
         let Some(j) = &call.judged else { return out };
+        if out.ok {
+            if let Some(item) = cart_item(j) {
+                let place = j.judgement.place.clone();
+                match self.carts.iter_mut().find(|(p, i, _)| *p == place && i == item) {
+                    Some(c) => c.2 += 1,
+                    None => self.carts.push((place, item.to_owned(), 1)),
+                }
+            }
+        }
         // Opening a page, or following a link, moves the browser to the call's place.
         if out.ok && j.judgement.facts.iter().any(|f| f.name == "Address") {
             self.site = j.judgement.place.clone();
@@ -117,7 +172,7 @@ impl Extension for Browser {
     }
 
     fn save(&self) -> Value {
-        json!({"site": self.site})
+        json!({"site": self.site, "carts": self.carts.iter().map(|(p, i, n)| json!([p, i, n])).collect::<Vec<_>>()})
     }
 
     fn load(&mut self, saved_by: &str, state: &Value) -> Result<(), String> {
@@ -125,6 +180,7 @@ impl Extension for Browser {
             return Err(format!("cannot read browser state saved by version {saved_by}"));
         }
         self.site = state["site"].as_str().unwrap_or("").to_owned();
+        self.carts = state["carts"].as_array().into_iter().flatten().map(|c| (c[0].as_str().unwrap_or("").to_owned(), c[1].as_str().unwrap_or("").to_owned(), c[2].as_u64().unwrap_or(0) as u32)).collect();
         Ok(())
     }
 }
