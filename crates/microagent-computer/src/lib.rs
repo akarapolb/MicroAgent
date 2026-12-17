@@ -51,17 +51,32 @@
 //! or at a bare point, is unclear and asks. What the model says is at a point (`label`) is shown
 //! to the person, and can make a call stricter, never milder.
 //!
+//! A control is also a box only the person fills in when the app says it is a password box
+//! (`password: true`, UI Automation's IsPassword), when the driver says so (`sensitive`:
+//! `password`, `payment`, `bank`, `code` or `identity`), or when its name says so ("Password",
+//! "รหัส OTP", "Card number", …), as for the browser; and on a sign-in window (`signin: true`) its
+//! user-name box and its sign-in button. Typing there is handed over to the person, never done.
+//!
+//! Password managers and the system's password prompts are never used, not even looked at. A host
+//! blocks more apps with [`Computer::block`]. Browsers, and apps the host names with
+//! [`Computer::view_only`], are looked at only. A driver gives `appName`, the name the app shows,
+//! when it knows it.
+//!
 //! A result may carry its own marks. Without them, what an app shows counts as from outside and
 //! private to that app: text read in one app asks before it is typed into another.
 
+mod apps;
+mod fields;
 mod judge;
 mod tools;
 mod words;
 
-use microagent::{Context, Extension, Info, Judgement, Marks, Proposed, Tool, ToolCall, ToolOutput};
+use microagent::{Context, Extension, Info, Judged, Judgement, Level, Marks, Proposed, Tool, ToolCall, ToolOutput, Verdict};
 use serde_json::{json, Value};
 
 pub use tools::{computer_tools, key_of, LOOKS, MAX_STEPS, MAX_TEXT, MAX_WAIT, POINTERS, TOOLS};
+pub use apps::{is_browser, is_password_manager, plain as plain_app, BROWSERS, PASSWORD_MANAGERS};
+pub use fields::secret as secret_control;
 pub use words::{says, Says};
 
 /// The extension's name: also what a permission for an app is given to.
@@ -72,11 +87,48 @@ pub const NAME: &str = "computer";
 pub struct Computer {
     /// The app the last call was in.
     app: String,
+    /// Apps the host blocks, beside the password managers no host can allow.
+    blocked: Vec<String>,
+    /// Apps the computer only looks at, beside the browsers.
+    view_only: Vec<String>,
 }
 
 impl Computer {
     pub fn new() -> Computer {
         Computer::default()
+    }
+
+    /// Apps the agent may not use at all, not even look at: a bank's app, a broker's, a
+    /// messenger. Password managers are blocked whatever the host says.
+    pub fn block(mut self, apps: &[&str]) -> Computer {
+        self.blocked.extend(apps.iter().map(|a| apps::plain(a)).filter(|a| !a.is_empty()));
+        self
+    }
+
+    /// Apps the agent may look at but not click, type or press keys in. Browsers are view only
+    /// whatever the host says: a web page goes through the browser's rules.
+    pub fn view_only(mut self, apps: &[&str]) -> Computer {
+        self.view_only.extend(apps.iter().map(|a| apps::plain(a)).filter(|a| !a.is_empty()));
+        self
+    }
+
+    /// Why the agent may not use this app at all, or `None` when it may. `shown` is the name the
+    /// app shows, when the driver knows it. A driver should also leave these apps out of what
+    /// `computer_apps` lists.
+    pub fn refuses(&self, app: &str, shown: &str) -> Option<String> {
+        if apps::is_password_manager(app, shown) {
+            return Some(format!("{app} holds passwords: the agent never uses a password manager, nor the system's password prompts. Ask the person to do that part"));
+        }
+        let p = apps::plain(app);
+        if self.blocked.contains(&p) || (!shown.is_empty() && self.blocked.contains(&apps::plain(shown))) {
+            return Some(format!("{app} is an app the person has not allowed the agent to use"));
+        }
+        None
+    }
+
+    /// Whether the agent may only look at this app.
+    pub fn looks_only(&self, app: &str) -> bool {
+        apps::is_browser(app) || self.view_only.contains(&apps::plain(app))
     }
 }
 
@@ -106,6 +158,24 @@ impl Extension for Computer {
 
     fn judge(&self, call: &Proposed, facts: &Value, _ctx: &Context) -> Judgement {
         judge::judge(call, facts, &self.app)
+    }
+
+    fn guard(&self, call: &Judged, _args: &Value, _ctx: &Context) -> Verdict {
+        if call.extension != NAME {
+            return Verdict::free();
+        }
+        let app = call.judgement.place.as_str();
+        if app.is_empty() {
+            return Verdict::free();
+        }
+        if let Some(why) = self.refuses(app, call.inspected["appName"].as_str().unwrap_or("")) {
+            return Verdict::new(Level::Refuse, &why);
+        }
+        if self.looks_only(app) && !call.judgement.only_looks() {
+            let why = if apps::is_browser(app) { "it is a browser: the agent only looks at it. Use the browser's own tools for a web page" } else { "the person allowed the agent only to look at it" };
+            return Verdict::new(Level::Refuse, &format!("{app} is view only: {why}"));
+        }
+        Verdict::free()
     }
 
     fn absorb(&mut self, call: &ToolCall, out: ToolOutput) -> ToolOutput {

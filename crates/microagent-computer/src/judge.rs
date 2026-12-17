@@ -4,6 +4,7 @@ use microagent::{Effect, Judgement, Proposed, Sends};
 use serde_json::Value;
 
 use crate::app_place;
+use crate::fields;
 use crate::words::{says, Says};
 
 /// A text fact, trimmed; empty when missing.
@@ -153,6 +154,10 @@ pub(crate) fn click(c: &Value, verb: &str, w: &Win) -> Judgement {
     if c.get("enabled") == Some(&Value::Bool(false)) {
         return with(w.judgement(&title, &[Effect::Act])).fact("Enabled", "no");
     }
+    if fields::sign_in(c, w.facts) {
+        // Signing in sends what the person typed: they do it themselves.
+        return w.judgement(&title, &[Effect::Secret]).fact("Button", shown).fact("Kind", "sign-in").secret(&[shown]);
+    }
     if (verb == "Double-click" || matches!(role, "listitem" | "dataitem" | "treeitem")) && runs(c) {
         return with(w.judgement(&title, &[Effect::Unclear])).fact("Runs", "a program");
     }
@@ -173,6 +178,10 @@ fn type_in(control: Option<&Value>, typed: &str, w: &Win) -> Judgement {
         Some(c) => {
             let name = text(c, "name");
             let shown = if name.is_empty() { text(c, "role") } else { name };
+            if let Some(kind) = fields::secret(c, w.facts) {
+                // What would be typed is not shown either: it may be the secret itself.
+                return w.judgement(&format!("Fill in \"{shown}\""), &[Effect::Secret]).fact("Field", shown).fact("Kind", kind).secret(&[shown]);
+            }
             w.judgement(&format!("Type into \"{shown}\""), &[Effect::Act]).fact("Box", shown).fact("Text", typed).sends(Sends::Text(typed.to_owned()))
         }
         // Nobody can say where the keys go.
@@ -186,6 +195,17 @@ pub(crate) const MOVES: &[&str] = &["tab", "shift+tab", "up", "down", "left", "r
 /// Pressing a key where the app has the keyboard.
 fn key(control: Option<&Value>, k: &str, w: &Win) -> Judgement {
     let title = format!("Press {k}");
+    // A letter, or pasting, in a box only the person fills in types the secret.
+    if let Some(c) = control {
+        let types = k.chars().count() == 1 || k.strip_prefix("shift+").is_some_and(|l| l.chars().count() == 1) || matches!(k, "ctrl+v" | "shift+insert" | "space");
+        if let Some(kind) = fields::secret(c, w.facts).filter(|_| types) {
+            let shown = match text(c, "name") {
+                "" => text(c, "role"),
+                n => n,
+            };
+            return w.judgement(&format!("Fill in \"{shown}\""), &[Effect::Secret]).fact("Field", shown).fact("Kind", kind).secret(&[shown]);
+        }
+    }
     let at = |j: Judgement| match control {
         Some(c) => j.fact("Control", text(c, "name")),
         None => j,
