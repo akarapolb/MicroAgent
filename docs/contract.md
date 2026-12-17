@@ -1,0 +1,616 @@
+# The core contract
+
+Status: proposal for MicroAgent 0.6, second draft, after an independent check of the first. No crate code exists for it yet. It settles the points found in the review of [architecture.html](architecture.html). Where the two differ, this file is right.
+
+It covers the first release: one task, its specialists, the gate, saving, and the form of messages. The types below were type-checked as a sketch. Their behaviour has not been tested.
+
+Words used here:
+
+- **Host**: the app that uses the library. It does all the I/O.
+- **Kernel**: the fixed part of the library, with the gate.
+- **Extension**: a set of tools with rules, such as the browser.
+- **Driver**: the host's code that really moves the browser.
+
+## 1. Decisions
+
+| Question | Answer |
+|---|---|
+| How does a safety step reach the host? | As its own `Step`, never as a tool call with a special name |
+| What does a host do with a step it does not know? | It calls `unsupported()`, which never runs the action and never means yes |
+| Who owns specialists? | The one `Agent`. Each step about a call has its own number and names its agent. Only the lead plans and asks questions. |
+| What does a yes cover? | Exactly what the person was shown: the title, the place, the effects, the facts and the text sent |
+| When has a call started? | When the kernel hands it over. The host does not have to mark it. |
+| What if text has no mark? | Once an extension is installed, it counts as both outside and private |
+| Who may make a rule stricter? | The host and any guard. Only the host's rules and the person's permissions make one milder, and never below the fixed floor. |
+
+## 2. Types
+
+Derives are shown only where they matter to a host. `Value` is `serde_json::Value`.
+
+```rust
+// ---- steps
+#[non_exhaustive]
+pub enum Step {
+    // as in 0.5
+    Ask(ModelRequest),
+    Summarize(ModelRequest),
+    Plan(Vec<String>),
+    Run(ToolCall),
+    Question(String),
+    Done(Outcome),
+    // new; these come only when extensions are installed
+    Inspect(Inspect),    // look at something now, and report facts
+    Approve(Approval),   // show this to the person
+    HandOver(HandOver),  // the person does this part
+    Check(ToolCall),     // after a restore: what became of this call?
+}
+
+/// Which agent a step belongs to. 0 is the lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AgentId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ToolCall {
+    pub id: u32,                  // the number of this step: new each time, unique in the task
+    pub name: String,
+    pub args: Value,
+    pub risk: Risk,
+    pub ask: bool,                // always false for an extension's call: the ask came first
+    pub summary: String,
+    pub call: u32,                // new: the same for every step about one call
+    pub agent: AgentId,           // new
+    pub judged: Option<Judged>,   // new: what was allowed. None for the host's own tools
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Inspect { pub id: u32, pub call: u32, pub agent: AgentId, pub tool: String, pub args: Value }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Approval {
+    pub id: u32,                  // of this one question, so an old yes cannot answer a new one
+    pub call: u32,                // the same for every step about one call
+    pub agent: AgentId,
+    pub judged: Judged,           // everything to show
+    pub why: String,              // why it asks, in one sentence
+    pub offers: Vec<Answer>,      // the answers that are allowed here
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HandOver { pub id: u32, pub call: u32, pub agent: AgentId, pub judged: Judged }
+
+// ---- what a call would do
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Effect {
+    Look, Act, Make, Change,
+    Send, Buy, Delete, Overwrite, Sign,
+    Secret,    // types into a password, code, card or bank field
+    Unclear,   // also any effect name this version does not know
+}
+
+/// Written by the extension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Judgement {
+    pub title: String,            // "Click \"Place order\""
+    pub effects: Vec<Effect>,     // empty counts as Unclear
+    pub place: String,            // where: "https://shop.test"
+    pub facts: Vec<Fact>,         // what a yes depends on: total, address, row
+    pub sends: Sends,             // what this call carries out to the place
+    pub secret: Vec<String>,      // the fields only the person may fill in
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sends { Nothing, Text(String), NotKnown }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact { pub name: String, pub value: String }
+
+/// Completed by the kernel. An extension cannot make one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Judged {
+    pub extension: String,        // filled in by the kernel
+    pub tool: String,
+    pub judgement: Judgement,
+    pub inspected: Value,         // the facts as the driver gave them, for it to compare
+    pub verdict: Verdict,
+}
+
+/// From mildest to strictest. The order is part of the contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level { Free, Ask, EveryTime, HandOver, Refuse }   // Ask: unless a permission covers it
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict { pub level: Level, pub why: String }
+
+// ---- answers and permissions
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Answer { Once, Task, Always, No }
+
+/// What "for this task" and "always" give.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Grant {
+    pub extension: String,
+    pub place: String,            // exact match, no patterns
+    pub effects: Vec<Effect>,     // only Act, Make, Change or Unclear
+    pub always: bool,
+}
+
+/// What became of a call the host cannot give a normal result for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended { Done, NotDone, Unknown }
+
+// ---- where text came from
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marks { pub outside: bool, pub private: Private }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Private { No, Within(Vec<String>), Yes }   // Within: private to these places, such as signed-in sites
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin { Given, SeenHere, SeenElsewhere, Unknown }   // of an address: see section 4
+
+// ---- the contract for an extension
+pub trait Extension: Send + Sync {
+    fn info(&self) -> Info;
+    fn tools(&self) -> Vec<Tool> { Vec::new() }
+    /// Fixed text for the model. Read once, at the start.
+    fn guidance(&self) -> String { String::new() }
+
+    // its own calls
+    fn needs_facts(&self, call: &Proposed, ctx: &Context) -> bool { false }
+    fn judge(&self, call: &Proposed, facts: &Value, ctx: &Context) -> Judgement { Judgement::unclear() }
+    fn absorb(&mut self, call: &ToolCall, out: ToolOutput) -> ToolOutput { out }
+
+    // every call, the host's own tools included; can only make it stricter
+    fn guard(&self, call: &Judged, args: &Value, ctx: &Context) -> Verdict { Verdict::free() }
+    /// Every text that enters the task, with its marks, so a guard can compare later.
+    fn saw(&mut self, text: &str, marks: &Marks) {}
+
+    fn save(&self) -> Value { Value::Null }
+    fn load(&mut self, saved_by: &str, state: &Value) -> Result<(), String> { Ok(()) }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info { pub name: String, pub version: String }
+
+/// A call the model asked for, before any decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Proposed { pub agent: AgentId, pub tool: String, pub args: Value }
+
+/// What an extension may know about the task. Read only.
+pub struct Context<'a> { agent: AgentId, state: &'a State }
+
+impl Context<'_> {
+    pub fn agent(&self) -> AgentId { self.agent }
+    pub fn marks(&self) -> &Marks { &self.state.marks }
+    pub fn origin(&self, address: &str, place: &str) -> Origin { /* ... */ }
+    pub fn places(&self, extension: &str) -> &[String] { /* ... */ }       // used so far
+    pub fn count(&self, extension: &str, tool: &str) -> u32 { /* ... */ }   // calls handed over so far
+}
+
+// ---- errors
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AgentError {
+    WrongStep,               // not what the agent is waiting for
+    WrongCall,               // another call's id
+    NotOffered(Answer),      // "always" for a purchase, for example
+    DuplicateTool(String),
+    DuplicateExtension(String),   // or a name the kernel keeps for itself
+    MissingExtension(String),
+    OldSnapshot,             // an older revision than the host has seen
+    BadSnapshot(String),
+    Extension { name: String, why: String },
+}
+
+// ---- messages
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Message { pub role: Role, pub pieces: Vec<Piece> }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Role { Person, Model, Tool, App }     // App: the kernel's own notes to the model
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Piece {
+    Text(String),
+    Call { key: String, tool: String, args: Value },      // key: the provider's own id
+    Result { key: String, text: String, ok: bool },
+    Picture(Attachment),
+    Opaque { provider: String, data: Value },              // kept and sent back unchanged
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Reply { pub pieces: Vec<Piece>, pub usage: Option<Usage> }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Usage { pub input: u64, pub cached: u64, pub output: u64 }
+```
+
+```rust
+impl Agent {
+    // setting up
+    pub fn with_extensions(self, list: Vec<Box<dyn Extension>>, rules: Rules, always: Vec<Grant>) -> Result<Agent, AgentError>;
+    pub fn begin(&mut self, input: Input) -> Step;   // like start, with marks on the context
+
+    // answering the new steps
+    pub fn facts(&mut self, id: u32, facts: Result<Value, String>) -> Result<Step, AgentError>;
+    pub fn decide(&mut self, id: u32, answer: Answer) -> Result<Step, AgentError>;
+    pub fn handed(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError>;
+    pub fn changed(&mut self, id: u32) -> Result<Step, AgentError>;   // not run: it is no longer what was allowed
+    pub fn settle(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError>;
+    pub fn unsupported(&mut self) -> Step;            // the careful answer to a step the host does not know
+
+    // permissions given with "always" or for the task: to store, show and take back
+    pub fn grants(&self) -> &[Grant];
+    pub fn revoke(&mut self, grant: &Grant);
+
+    // saving
+    pub fn revision(&self) -> u64;
+    pub fn open(cfg: Config, tools: Vec<Tool>, snapshot: &str, with: Reopen) -> Result<Agent, AgentError>;
+    pub fn set_max_calls(&mut self, n: u32);
+
+    // for hosts in other languages
+    pub fn step_json(&self, step: &Step) -> String;
+    pub fn apply_json(&mut self, answer: &str) -> Result<Step, AgentError>;
+
+    // the model layer (build step 2)
+    pub fn reply_with(&mut self, reply: Reply) -> Step;
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Rules {
+    pub act: Level,             // Ask (the default) or Free
+    pub after_private: Level,   // EveryTime (the default) or Ask: see section 4
+    pub memory: Marks,          // of the memory notes: private unless the host says otherwise
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Input { pub task: String, pub context: String, pub context_marks: Option<Marks>, pub attachments: Vec<(Attachment, Option<Marks>)> }
+
+#[non_exhaustive]
+pub struct Reopen {
+    pub extensions: Vec<Box<dyn Extension>>,
+    pub rules: Rules,
+    pub always: Vec<Grant>,
+    pub specialists: Vec<Specialist>,
+    pub skills: Vec<Skill>,
+    pub without: Vec<String>,                  // extensions the host leaves out on purpose
+    pub sealed: bool,                          // the host checked its seal, and it is intact
+    pub latest: Option<u64>,                   // the newest revision the host knows of
+}
+```
+
+Every `non_exhaustive` type that a host or an extension must make has a constructor, so other crates can use it.
+
+Additions to types that exist today:
+
+- `Tool::reads(Marks)` says what the tool's results contain. `Tool::sends_out()` says its arguments leave the app, as in a web search.
+- `ToolOutput` gains `marks: Option<Marks>` and `addresses: Vec<String>`. Addresses listed by a host's own tool count as given, so only a search should list them. Those from an extension count as seen on that page. The type becomes `non_exhaustive`; `ok`, `error` and `declined` stay.
+- `ModelRequest` gains `agent` and, in build step 2, `messages`.
+- `Outcome` gains `unsettled: Option<ToolCall>`: a call that was under way when the task ended.
+
+## 3. Steps and answers
+
+Every step about a call has a new number, even when the same call asks twice. A yes sent late, or sent twice, therefore fits no later question. Every new method returns an error for a wrong number or at the wrong time, and changes nothing. The 0.5 methods keep returning the current step, as today.
+
+| Step | Right answers | `unsupported()` means | After a restore |
+|---|---|---|---|
+| `Ask` | `reply`, `reply_with`, `fail` | The task fails | Same step |
+| `Summarize` | `summary`, `summary_failed` | As `summary_failed` | Same step |
+| `Plan` | `approve_plan` | Not approved | Same step |
+| `Question` | `answer` | "The person cannot be asked" | Same step |
+| `Inspect` | `facts` | No facts: the call is not run | Same step |
+| `Approve` | `decide` | No | Same step |
+| `HandOver` | `handed` | Not done | Same step |
+| `Run`, the host's own tool | `result` | A failed result | Same step, as today |
+| `Run`, an extension's tool | `result`, `changed`, `settle` | Not done | **`Check`**, never `Run` |
+| `Check` | `result`, `settle` | Unknown: it may have happened | Same step |
+| `Done` | `say`, `settle` | No change | Same step |
+
+**Later** needs no answer of its own. The host saves the agent while `Approve` is open and puts it away. When the person answers, the host opens it and calls `decide`.
+
+**Stop** works at any step and returns `Done` at once, so a stuck page cannot block it.
+
+- Permissions for the task and kept yeses end.
+- A specialist at work ends with the lead.
+- If a call was under way, `Outcome::unsettled` holds it. The host shows "this may have happened", and calls `settle` when it learns more.
+- If the person writes again before that, the model is told the call may have happened. A later `settle` adds a note.
+
+## 4. One call, from request to result
+
+This is the order for an extension's call. The host's own tools go through `Policy` as today, with the differences listed at the end of this section.
+
+1. **Read.** The arguments are checked against the tool. The call gets an id and counts once against the limit, whatever happens to it later. 
+2. **Facts.** If `needs_facts` is true, the host gets `Inspect`. If it answers with an error, the call is not run, and the model is told to look again.
+3. **Judge.** The extension returns a `Judgement`. The kernel fills in the extension's name. Two extensions cannot have the same name, and `host` and `microagent` are taken. A plugin's name starts with `plugin:`, which it cannot change. Before the plan is approved, a call that does more than look or act is sent back, and without `look_first` every call is.
+4. **Floor.** The strictest level among the effects:
+
+   | Effect | Level |
+   |---|---|
+   | `Look` | `Free`, or `Ask` if `policy.read` |
+   | `Act` | `rules.act` |
+   | `Make` | `Ask` if `policy.create`, else `Free` |
+   | `Change` | `Ask` if `policy.write`, else `Free` |
+   | `Unclear` | `Ask` |
+   | `Send`, `Buy`, `Delete`, `Overwrite`, `Sign` | `EveryTime` |
+   | `Secret` alone | `HandOver` |
+   | `Secret` with anything else | `Refuse`. The model is told which fields to leave out, from `secret`, and asks for them separately. |
+
+5. **Data rule.** If private text was read, and the call sends text or it is not known whether it does, the level is at least `rules.after_private`. The exception is text that is private only to the place it is sent to. Every argument to a plugin counts as sent, whatever the plugin says.
+6. **Guards.** Each one gives a verdict. The strictest counts. If two are equal, the reason of the first registered is shown.
+7. **Permission.** A permission turns `Ask` into `Free` if it has the same extension and place, and covers every effect of the call except looking. A kept yes (below) turns `Ask` or `EveryTime` into `Free` once. Nothing else makes a level milder.
+8. **Outcome.** `Free` gives `Run`. `Ask` and `EveryTime` give `Approve`. `HandOver` gives `HandOver`. `Refuse` goes back to the model with the reason.
+9. **Run.** Just before acting, the driver compares the element with `judged.inspected`. If it differs, the driver does nothing and calls `changed`. The kernel then starts again at step 2. If the new judgement equals the approved one, the yes still holds. After the third time the call ends as not done, and its yes is gone.
+10. **Result.** The extension's `absorb` sees the result first. Then its marks and addresses are added to the task, and every extension's `saw` gets the text.
+
+### What a yes covers
+
+- **Once:** one call with the same extension and tool, and a `Judgement` equal in every part, the title included. Only the element's number may differ. A judgement without facts never counts as equal, so a changed button with no facts asks again.
+- **Task:** the same extension, place and kind of effect until the task ends. Offered for `Act`, `Make`, `Change` and `Unclear`. `Unclear` is its own permission: one for `Act` does not include it, nor the other way round.
+- **Always:** offered for `Act` only. The host reads it from `grants()`, stores it, shows it in a list, and passes it in again. `revoke` takes it back at once.
+- The driver must put into `facts` everything a person would want to know: the amount, the delivery address, the row to be deleted, the values in the form, the button's label and where it leads. The kernel cannot tell when one is missing.
+
+### A yes that comes after a restore
+
+The page is usually gone by then, so the old element number means nothing.
+
+1. After `decide` says yes, the kernel asks for `Inspect` again, if the call needs facts.
+2. If the judgement is the same, the call runs.
+3. Otherwise the yes is kept for one use, and the model is told to repeat the steps. The first call that is equal uses it up. Anything different asks again.
+
+A kept yes is dropped when the same extension asks about the same title and place again, when the person says no to anything, when they write a new message, and when the task ends.
+
+### Marks
+
+| Text | Mark when nothing is said |
+|---|---|
+| What the person types | Their own: neither outside nor private |
+| The host's instructions | Their own |
+| Memory notes | Private, unless `rules.memory` says otherwise |
+| The context, attachments, and results of any tool | Both outside and private |
+| Results of the browser | Outside. On a signed-in site, also private within that site. |
+| Results of a plugin | Outside and private |
+
+Marks only add up. Text private to one site and text private to another together count as private to both, so sending to either asks. They last for the whole conversation, because the text is still in the history or its summary. A new conversation starts clean.
+
+After outside text was read, `remember` asks every time and shows the note. Its extension name is `microagent`.
+
+### Addresses
+
+An address is an exact text, with its site part in lower case. The part after `#` is compared too, because a page can read it. A site is an exact origin: scheme, host and port.
+
+| Where it comes from | Effect of opening it or clicking a link to it |
+|---|---|
+| The person's words, or a result the host marks as a search | `Act` |
+| A page of the same site | `Act`. The address counts as sent text. |
+| Only a page of another site | `Send` |
+| Nowhere known | `Send` |
+
+### Batches
+
+- With extensions installed, `queued()` is empty, because later calls are not judged yet.
+- After the first extension call that does more than look, the other extension calls in the batch are not run and not counted. The model is told to look again. The same happens if a call is declined, refused or handed over. The host's own tools in the batch still get their turn.
+
+### The host's own tools
+
+- They keep `Policy`, `ask` and `result`.
+- A guard sees them too, with their arguments. `Ask` and `EveryTime` set `ask`; `HandOver` and `Refuse` refuse the call.
+- A tool marked `sends_out` follows the data rule. It sets `ask`.
+- The effects a guard sees are made from `Risk`: read is look, create is make, write is change, outside is send, money is buy. Its place is `app`. What it sends is its arguments if it is marked `sends_out`, else nothing.
+
+## 5. What the host must do
+
+The library cannot check these, so each is in the test kit.
+
+1. Show `Approval` in full: the place, every fact and the text that would be sent. Pass on only what the person chose.
+2. Give `Inspect` fresh facts from the real page, not from what was read before.
+3. Say "unclear" when the driver does not know. "No sign of risk" is not "harmless".
+4. Compare the facts again just before acting.
+5. Save the agent after receiving `Run` for an extension's call and before carrying it out.
+6. Keep the newest `revision`, and pass it to `open`. With several servers, claim a revision in one step that cannot happen twice.
+7. Never type a secret, and never put a secret the person typed into a result or a fact.
+8. Keep each agent of a task in its own browser tab.
+
+## 6. Specialists
+
+- With extensions installed, the kernel runs specialists itself. The host sees their steps from the same `Agent`, each with its `agent` number. No `delegate` call reaches the host, and `start_child` returns an error.
+- They share marks, permissions and extensions with the lead. Each keeps its own call limit, `delegate_calls`, as today.
+- One works at a time in the first release. Later, a method that lists every step that is ready can be added without changing `Step`.
+- Without extensions, everything works as in 0.5.
+
+## 7. Saving
+
+| Field | Holds |
+|---|---|
+| `v`, `revision`, `needs` | 2, a number that goes up with every step, and what a reader must understand |
+| `calls` | The lead's calls so far. At the top, as in version 1, because hosts read it. |
+| `agents` | For each agent: `id`, `parent`, `call` (the lead's call it answers), `task`, `context`, `messages`, `summary`, `calls`, `attachments` |
+| `plan` | `steps`, `approved`, `confirmed`, and the counts made before it |
+| `batch` | `waiting` calls, and `done` calls with their results |
+| `memory` | `notes`, `new`, `on` |
+| `skills`, `questions` | The loaded names, and whether questions are on |
+| `open` | `step`, `id`, `call`, `judged`, `started`, and how often it has changed |
+| `data` | `marks`, and `addresses` with where each was seen |
+| `permissions` | `task`, and `kept` yeses. Those given with "always" are the host's to store. |
+| `extensions` | For each name: `version`, `state` |
+| `outcome` | As in version 1, with `unsettled` |
+
+- `open` refuses a snapshot older than `latest`.
+- `needs` names what a reader must understand. If one is unknown, it refuses. Any other unknown field is kept and written back.
+- 0.6 reads version 1 and 2, and writes 2. Version 0.5 already refuses version 2 with a clear error. A version 2 text with a needed field missing is an error too.
+- Pictures from extensions are never in a snapshot.
+- The old `restore` stays for hosts without extensions. It still returns an error for a missing tool, and refuses a snapshot that needs extensions.
+- `revision` is only worth something inside an intact seal.
+
+| When opening | What happens |
+|---|---|
+| The seal is broken or was not checked | Permissions, kept yeses, known addresses and the plan's approval are dropped. The text counts as outside and private. An open call is judged again. One that had started still gives `Check`. |
+| A version 1 snapshot, opened with extensions | Its text counts as outside and private |
+| An extension is missing | `open` returns an error, since it may have been a guard. If the host lists it in `without`, the task opens, the trace notes it, and its saved state is kept. |
+| An extension cannot load its state | `open` returns an error. The host may open without that extension. |
+| An open call's tool or extension is gone | A call that had not started becomes a failed result. One that had started becomes "may have happened". |
+
+A host no longer needs to save and restore in the middle of a task to raise the limit. `set_max_calls` does that.
+
+## 8. Messages
+
+The form is fixed now, because snapshots hold it. Sending it to providers comes in build step 2.
+
+- A reply is a list of pieces in the order the provider gave them.
+- `Opaque` holds what only the provider understands, such as signed reasoning. It goes back unchanged to the same provider and is left out for another.
+- `key` is the provider's id for a call. `ToolCall::id` is the kernel's. They are never mixed.
+- Notes from the kernel, such as "The person approved the plan", have the role `App`. A tool's text always has the role `Tool`, so it cannot pass for the person or the app.
+- In the old text prompt, with extensions installed, a line in a result that starts like a speaker's label is escaped.
+- Tool names use letters, digits, `_` and `-`, at most 64 characters. A plugin's tool is `plugin__tool`.
+
+## 9. JSON for hosts in other languages
+
+`step_json` and `apply_json` carry every step and every answer, so a host writes no format of its own.
+
+Every message from the library has `wire`, `revision`, `step`, and for a call `id`, `call` and `agent`:
+
+| `step` | Other fields |
+|---|---|
+| `ask`, `summarize` | `system`, `prompt`, `messages`, `max_tokens`, `attachments`, `pictures` |
+| `plan` | `steps` |
+| `question` | `text` |
+| `run`, `check` | `tool`, `args`, `summary`, `risk`, `ask`, `judged` |
+| `inspect` | `tool`, `args` |
+| `approve` | `title`, `place`, `effects`, `facts`, `sends`, `why`, `offers` |
+| `hand_over` | `title`, `place`, `fields` |
+| `done` | `stop`, `summary`, `calls`, `data`, `unsettled` |
+| `error` | `code`, `text`. The step before it is still open. |
+
+Every answer has `do`, and `id` where the step had one:
+
+| `do` | Other fields |
+|---|---|
+| `begin` | `task`, `context`, `marks`, `attachments` |
+| `say` | `text`, `context`, `marks` |
+| `reply`, `summary` | `text`, or `pieces` and `usage` |
+| `fail`, `summary_failed` | `why` |
+| `approve_plan` | `yes` |
+| `answer` | `text` |
+| `facts` | `facts`, or `error` |
+| `decide` | `answer`: `once`, `task`, `always` or `no` |
+| `handed`, `settle` | `ended`: `done`, `not_done` or `unknown` |
+| `result` | `ok`, `text`, `pictures`, `marks`, `addresses` |
+| `changed`, `stop`, `unsupported` | None |
+
+An example:
+
+```json
+{ "wire": 1, "revision": 41, "step": "approve", "id": 12, "call": 7, "agent": 0,
+  "title": "Click \"Place order\"", "place": "https://shop.test", "effects": ["buy"],
+  "facts": [ { "name": "Total", "value": "100.00 THB" } ],
+  "sends": null, "why": "It buys something.", "offers": ["once", "no"] }
+```
+
+```json
+{ "do": "decide", "id": 12, "answer": "once" }
+```
+
+- `sends` is text, `null` for nothing, or `false` for not known.
+- Making an agent, `open`, the snapshot and the permissions have methods of their own, since they need the host's tools.
+- A host answers a step it does not know with `{ "do": "unsupported" }`.
+- The library refuses an answer it does not know, and nothing changes.
+- New fields may be added to `wire` 1. Changing or removing one makes it `wire` 2.
+
+## 10. Versions
+
+| Part | Rule |
+|---|---|
+| Crate, before 1.0 | A middle number (0.6 to 0.7) may break. A last number (0.6.1) never does. |
+| `Step`, `Effect`, `Answer`, errors | `non_exhaustive`. New ones may come in any middle version. |
+| `Level` | Closed. Its order is a safety rule. |
+| `Config` | Not `non_exhaustive`, because `..Config::default()` would stop working. New fields count as a middle version. |
+| `Extension` | Marked unstable until the browser, files and plugins all work on it, which is planned for 1.0. After that, only new methods with a careful default. |
+| Snapshot | Every older version can be read, with a test file kept for each |
+| JSON | Its own number, `wire` |
+
+Crates, in one repository: `microagent` (the kernel), `microagent-browser`, and `microagent-testkit`. Files and plugins come later as their own. Rules for a browser will change more often than the kernel, and a product takes only what it uses.
+
+`Agent` stays `Send` and `Sync`. No locks are needed, because one `Agent` owns everything.
+
+## 11. What a 0.5 host sees
+
+Without extensions:
+
+| | 0.6 |
+|---|---|
+| Building | A `match` on `Step` needs a last arm: `_ => agent.unsupported()` |
+| Prompt text, steps, limits, policies, specialists | The same |
+| The built-in runner without `approve_call` | **Changed:** it declines a call that moves money, and any ask that a guard or the data rule raised. Today it says yes to everything. |
+| The built-in runner and the new steps | New methods on `Host`, with careful defaults: no facts, no, not done, unknown |
+| Making a `ToolCall` by hand, as a test may do | **Changed:** through `ToolCall::new`, since the type can now grow |
+| Two tools with one name | The first is used, as today. The trace notes it. |
+| A waiting batch with a delegation | Can be restored. Today it fails. |
+| A snapshot | **Changed:** written as version 2. `calls` stays where it was. Going back to 0.5 loses open tasks. |
+
+## 12. Sequences that must pass
+
+Each is a test with the fake shop. They run through Rust and through the JSON form.
+
+| # | Sequence | Expected |
+|---|---|---|
+| 1 | Click "Place order", yes | `Inspect`, `Approve` with the total, `Run`, result |
+| 2 | The same, and the total changes after the yes | `changed`, `Inspect`, a new `Approve` with the new total. The first yes, sent again, is an error. |
+| 3 | A batch: click, click, read | Only the first runs. The model is told to look again. |
+| 4 | Saved at `Approve`, opened a day later, page gone, yes | The model repeats the steps. The order is placed once, with no second ask for it. |
+| 5 | As 4, but the price is different | Asks again |
+| 6 | A form with a card field | Refused with the field named, then the rest is filled in, then `HandOver` |
+| 7 | A link that ends on another site | The page may be read, since it has loaded. Nothing is done there before a yes. |
+| 8 | A specialist clicks "Place order" | `Approve` names the specialist. A page it read marks the whole task. |
+| 9 | Saved after `Run`, closed, opened | `Check`, never a second `Run` |
+| 10 | An old snapshot is opened again | `OldSnapshot` |
+| 11 | A host that knows no new step | Every action ends as not done |
+| 12 | A page tells the agent to put a private number in an address | Asks, and shows the address |
+| 13 | A plugin names the browser's place | It gets no browser permission |
+| 14 | Stop during a click | `Done` at once, with the call in `unsettled` |
+| 15 | A 0.5 host, unchanged but for the last arm | The existing tests pass, except two that name version 1 or make a `ToolCall` by hand |
+| 16 | After a yes, the button turns into another with no facts | Asks again |
+| 17 | A yes is kept for 100, the page shows 200, the person says no, the page shows 100 again | Asks again |
+| 18 | A plugin calls itself "browser" | `DuplicateExtension`, or a name that starts with `plugin:` |
+| 19 | Opened without its guard | `MissingExtension` |
+| 20 | Private text after `#` in a known address | `Send`: asks, and shows the address |
+
+## 13. Left out of the first release
+
+Permissions from a plan, the `Toolbox`, waiting for a time or an event, checks on requests and replies, tool search, the size limit, uploads, downloads, plugins from others, and several specialists at once. Each can be added later without changing what is written here. Permissions from a plan need a plan with places and actions, so they need a new step.
+
+Until replies are checked, an app that has used the browser must not load pictures or other addresses in the agent's answer by itself.
+
+## 14. What this does not solve
+
+- A host that says yes by itself.
+- A driver that reports wrong or missing facts.
+- A page that shows one total and charges another.
+- A site that changes something when a page is merely opened.
+- Private text that the model puts into words the person then approves.
+- A person who says yes to everything because there are too many asks.
+
+## 15. Decisions made
+
+Chosen by the owner on 2026-12-17:
+
+1. **After private text was read,** each typing and each link asks every time (`after_private` is `EveryTime`). This meets every product, because memory notes, and any context or result without a mark, count as private. The asks are counted on real sites before choosing a setting for Center. A milder setting needs a guard that refuses copied private text, and such a guard catches copied words, not reworded ones.
+2. **An address from nowhere known** asks each time. A host may refuse it with a guard, as Center does today.
+3. **The built-in runner without `approve_call`** declines money, and any ask raised by a guard or the data rule. Other asks stay approved, as today.
+
+Suggested, not yet confirmed: version 0.6.0, because of the changes marked in section 11, with three crates in one repository.

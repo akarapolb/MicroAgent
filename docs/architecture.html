@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MicroAgent architecture</title>
+<style>
+:root{--bg:#f6f7f8;--card:#fff;--ink:#1b2126;--mute:#5c6770;--line:#d3d9de;--old:#e6edf5;--oldl:#6d8fb5;--new:#e0f2ea;--newl:#3d9a72;--host:#faefd9;--hostl:#c08f35;--bad:#f9e4e1;--badl:#c25b50}
+@media (prefers-color-scheme:dark){:root{--bg:#14181b;--card:#1b2024;--ink:#e6eaed;--mute:#9aa5ad;--line:#353d43;--old:#1e2a37;--oldl:#5f86b3;--new:#19302a;--newl:#4bab84;--host:#322919;--hostl:#b98d3f;--bad:#352120;--badl:#c9675c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:32px 16px 64px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:21px;margin:48px 0 8px}h3{font-size:16px;margin:24px 0 6px}
+p{max-width:70ch;margin:0 0 12px}
+.lead{font-size:18px}
+code{font-family:ui-monospace,Consolas,monospace;font-size:.88em}
+.fig{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0}
+.fig svg{display:block;width:100%;min-width:760px;height:auto}
+svg text{fill:var(--ink);font:14px system-ui,-apple-system,"Segoe UI",sans-serif}
+svg .h{font-weight:650;font-size:15px}svg .s{fill:var(--mute);font-size:12.5px}svg .m{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.o{fill:var(--old);stroke:var(--oldl)}.n{fill:var(--new);stroke:var(--newl)}.t{fill:var(--host);stroke:var(--hostl)}.b{fill:var(--bad);stroke:var(--badl)}.f{fill:none;stroke:var(--line)}
+.a{stroke:var(--mute);stroke-width:1.5;fill:none;marker-end:url(#ar)}
+.key{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin:8px 0}
+.key i{display:inline-block;width:13px;height:13px;border-radius:3px;margin-right:6px;vertical-align:-2px;border:1.5px solid}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:600px;font-size:15px}
+th,td{border-bottom:1px solid var(--line);padding:9px 12px 9px 0;text-align:left;vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+pre{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;font:13.5px/1.5 ui-monospace,Consolas,monospace}
+li{margin:6px 0;max-width:70ch}
+</style>
+</head>
+<body>
+<main>
+<h1>MicroAgent: a fixed safety core, everything else replaceable</h1>
+<p class="lead">Five things stay fixed: the loop, the gate, the limits, the log and the snapshot. Every other part, including memory, skills, history and how the model is spoken to, can be added to or swapped.</p>
+<p>Status: proposal, twelfth version. No crate code has changed yet. This page gives the overview. The exact types, steps and formats of the core are in <a href="contract.md">contract.md</a>, and that file is right wherever the two differ.</p>
+
+<h2>1. How the parts fit</h2>
+<div class="key"><span><i style="background:var(--old);border-color:var(--oldl)"></i>code that exists today</span><span><i style="background:var(--new);border-color:var(--newl)"></i>new</span><span><i style="background:var(--host);border-color:var(--hostl)"></i>the host app's own code</span><span><i style="background:var(--bad);border-color:var(--badl)"></i>fixed, cannot be replaced</span></div>
+<div class="fig">
+<svg viewBox="0 0 960 450" role="img" aria-label="The host app exchanges steps and results with the kernel. The kernel has a fixed core of gate, limits, log and snapshot, and two swappable parts. Extensions on the right plug in through one contract.">
+<defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--mute)"/></marker></defs>
+<rect class="f" x="10" y="10" width="216" height="430" rx="10"/><text class="h" x="26" y="36">Host app</text><text class="s" x="26" y="54">all the I/O, sync or async</text>
+<rect class="t" x="26" y="70" width="184" height="50" rx="6"/><text x="38" y="91">Model call</text><text class="s" x="38" y="109">any provider</text>
+<rect class="t" x="26" y="130" width="184" height="50" rx="6"/><text x="38" y="151">Approval card, log</text><text class="s" x="38" y="169">the person's yes or no</text>
+<rect class="t" x="26" y="190" width="184" height="50" rx="6"/><text x="38" y="211">Browser, screen</text><text class="s" x="38" y="229">the real drivers</text>
+<rect class="t" x="26" y="250" width="184" height="50" rx="6"/><text x="38" y="271">Plugin runner</text><text class="s" x="38" y="289">callbacks, MCP, sandbox</text>
+<rect class="t" x="26" y="310" width="184" height="50" rx="6"/><text x="38" y="331">Rules</text><text class="s" x="38" y="349">what asks, what is refused</text>
+<rect class="t" x="26" y="370" width="184" height="50" rx="6"/><text x="38" y="391">Clock, events, storage</text><text class="s" x="38" y="409">wakes tasks, keeps snapshots</text>
+
+<path class="a" d="M316 150H230"/><text class="m" x="256" y="140">Step</text>
+<path class="a" d="M230 230H316"/><text class="m" x="252" y="250">reply</text><text class="m" x="252" y="267">result</text>
+
+<rect class="f" x="320" y="10" width="270" height="430" rx="10"/><text class="h" x="336" y="36">Kernel</text><text class="s" x="336" y="54">no I/O, compiles to wasm</text>
+<rect class="b" x="336" y="70" width="238" height="176" rx="8"/><text class="h" x="350" y="94">Fixed core</text>
+<text x="350" y="120">Gate</text><text class="s" x="424" y="120">strictest verdict wins</text>
+<text x="350" y="146">Limits</text><text class="s" x="424" y="146">calls, pictures, size</text>
+<text x="350" y="172">Log</text><text class="s" x="424" y="172">every call and verdict</text>
+<text x="350" y="198">Snapshot</text><text class="s" x="424" y="198">stop and resume</text>
+<text x="350" y="224">Loop</text><text class="s" x="424" y="224">inspect, run, wait, share</text>
+<rect class="o" x="336" y="260" width="238" height="76" rx="8"/><text class="h" x="350" y="283">Protocol</text><text class="s" x="350" y="303">how tools are shown, replies read:</text><text class="s" x="350" y="321">JSON today, native tool calls next</text>
+<rect class="o" x="336" y="350" width="238" height="76" rx="8"/><text class="h" x="350" y="373">History</text><text class="s" x="350" y="393">what is kept, cut or summarised:</text><text class="s" x="350" y="411">window today, search or other next</text>
+
+<path class="a" style="marker-start:url(#ar)" d="M594 200H686"/><text class="m" x="610" y="190">contract</text><text class="s" x="606" y="222">same for all</text>
+
+<rect class="f" x="690" y="10" width="260" height="430" rx="10"/><text class="h" x="706" y="36">Extensions</text><text class="s" x="706" y="54">as many as you like</text>
+<rect class="o" x="706" y="68" width="228" height="46" rx="6"/><text x="718" y="88">Memory, skills, specialists</text><text class="s" x="718" y="105">moved here, same behaviour</text>
+<rect class="n" x="706" y="120" width="228" height="46" rx="6"/><text x="718" y="140">Browser</text><text class="s" x="718" y="157">place: a site</text>
+<rect class="n" x="706" y="172" width="228" height="46" rx="6"/><text x="718" y="192">Files</text><text class="s" x="718" y="209">place: a folder</text>
+<rect class="n" x="706" y="224" width="228" height="46" rx="6"/><text x="718" y="244">Computer</text><text class="s" x="718" y="261">place: an app</text>
+<rect class="n" x="706" y="276" width="228" height="46" rx="6"/><text x="718" y="296">Plugins</text><text class="s" x="718" y="313">one per installed plugin</text>
+<rect class="n" x="706" y="328" width="228" height="46" rx="6"/><text x="718" y="348">Guards</text><text class="s" x="718" y="365">no tools, only verdicts</text>
+<rect x="706" y="380" width="228" height="46" rx="6" fill="none" stroke="var(--newl)" stroke-dasharray="5 4"/><text x="718" y="400">Later</text><text class="s" x="718" y="417">terminal, mail, phone, yours</text>
+</svg>
+</div>
+<p><b>Extensions</b> add up: you can have many. <b>Protocol</b> and <b>History</b> have one owner each, so you swap them. The core has no socket, because a replaceable gate would not be a gate.</p>
+
+<h3>The contract</h3>
+<pre>pub trait Extension: Send + Sync {
+    fn info(&amp;self) -> Info;                     // name, version
+    fn tools(&amp;self) -> Vec&lt;Tool&gt;                 { vec![] }
+    fn guidance(&amp;self) -> String                { String::new() }   // fixed text for the model
+
+    // Its own calls
+    fn needs_facts(&amp;self, call: &amp;Proposed, ctx: &amp;Context) -> bool { false }
+    fn judge(&amp;self, call: &amp;Proposed, facts: &amp;Value, ctx: &amp;Context) -> Judgement { Judgement::unclear() }
+    fn absorb(&amp;mut self, call: &amp;ToolCall, out: ToolOutput) -> ToolOutput { out }
+
+    // Every call. It can only make the verdict stricter, or refuse with a reason.
+    fn guard(&amp;self, call: &amp;Judged, args: &amp;Value, ctx: &amp;Context) -> Verdict { Verdict::free() }
+    fn saw(&amp;mut self, text: &amp;str, marks: &amp;Marks) {}       // every text that enters the task
+
+    // Survives a restart
+    fn save(&amp;self) -> Value                     { Value::Null }
+    fn load(&amp;mut self, saved_by: &amp;str, state: &amp;Value) -> Result&lt;(), String&gt; { Ok(()) }
+}</pre>
+<p>Every method has a default, so later versions can add one without breaking an extension. The defaults are the careful choice: a tool its extension did not judge is <b>unclear</b>, and asks.</p>
+<p>Left for later, each as a new method: skills and specialists from an extension, changing any call's result, and checks on requests and replies. The contract is marked unstable until the browser, files and plugins all work on it.</p>
+
+<h3>One state for the whole task</h3>
+<p>One <code>Agent</code> owns the lead and every specialist. They share the extensions, the permissions, and what has been read so far: outside text, private text and known addresses. Call numbers are unique in the whole task, and each step names its agent. Each specialist keeps its own call limit, as today.</p>
+
+<h3>The host's own tools</h3>
+<p>An app does not need an extension to add a tool. It describes the tool, and runs it when the agent asks. Today those are two separate places joined only by the tool's name, so a forgotten one shows up when the model calls it. A <code>Toolbox</code>, planned for after the first release, keeps them together:</p>
+<pre>let mut tools = Toolbox::new();
+tools.add(
+    Tool::new("find_invoice", "Find an invoice by number")
+        .arg("number", Kind::Text, "The invoice number"),
+    |app: &amp;mut MyApp, call: &amp;ToolCall| app.find_invoice(&amp;call.args["number"]),
+)?;                                           // an error if the name is taken
+
+let mut agent = Agent::new(config, tools.list());  // the descriptions, for the model
+let output    = tools.run(&amp;mut app, &amp;call);        // the code, when the agent asks</pre>
+<ul>
+<li><b>It is optional.</b> A plain list of tools with the host's own <code>run_tool</code> works as before.</li>
+<li><b>It does not skip the gate.</b> It runs only calls the agent has handed over, and an ask still goes to the person first.</li>
+<li><b>Hosts in another language</b>, such as Center's TypeScript, cannot put their functions in it. They pass the names they can run at the start, and get back any tool with no code behind it.</li>
+</ul>
+
+<h2>2. Safety rules</h2>
+<p>An extension says what a call would <b>do</b> and <b>where</b>. Rules turn that into one of five levels: free, ask, ask every time, hand over to the person, or refuse. The extension never decides on its own that something is fine.</p>
+<div class="tw"><table>
+<tr><th>Effect of the call</th><th>Default level</th><th>Who may relax it?</th></tr>
+<tr><td>Look: read, scroll, go back, list a folder</td><td>Free, unless the host marks the place private</td><td>Already free</td></tr>
+<tr><td>Open an address seen only on another site, or from nowhere known</td><td>Every time</td><td>Nobody. An address can carry data out.</td></tr>
+<tr><td>Act: open a known address, an ordinary link, a tab, a search box that only fetches a page</td><td>Asks, until the person allows the place</td><td>The host, to free</td></tr>
+<tr><td>Make or change something</td><td>As <code>Policy</code> says today</td><td>The host</td></tr>
+<tr><td>Unclear: the driver cannot say what it does</td><td>Every time</td><td>The person, for one place and one task. On a payment page the browser calls it "buy", so it always asks.</td></tr>
+<tr><td>Send, buy, delete, overwrite or sign</td><td>Every time</td><td>Nobody</td></tr>
+<tr><td>Type into a password, code, card or bank field</td><td>Never. The person does that part.</td><td>Nobody</td></tr>
+</table></div>
+<ul>
+<li><b>The kernel keeps the list of known addresses:</b> those in the person's words, in results the host marks as a search, and on pages of the same site.</li>
+<li><b>A guard can refuse</b>, with a reason for the model. That is different from handing over to the person.</li>
+<li><b>"Never" is not a dead end.</b> The host gets a <code>HandOver</code> step, and the person types the password or card number in the window. The agent then looks at the page again and carries on.</li>
+<li><b>Effects replace <code>Risk</code> for extension tools.</b> <code>Risk</code> stays for the host's own tools. A <code>Policy</code> that lets outside actions run does not relax "send" for an extension.</li>
+<li><b>Looking before the plan</b> goes by the effect too, so the browser can read a page before there is a plan.</li>
+<li><b>An extension's tool cannot share a name</b> with another tool. Today the first one silently wins.</li>
+</ul>
+
+<h3>Facts before judgement</h3>
+<p>What the agent remembers of a page may be out of date, and a page can print text that looks like a list of buttons. So the gate never judges from the page's text. Before a click or typing, the host is asked what the element is now.</p>
+<div class="fig">
+<svg viewBox="0 0 960 250" role="img" aria-label="The model asks for a click. The host inspects the element. The browser extension judges from those facts. The gate takes the strictest level, which leads to running, asking, or handing over to the person.">
+<rect class="o" x="10" y="85" width="126" height="76" rx="8"/><text x="22" y="109">Model asks</text><text class="m" x="22" y="129">browser_click</text><text class="m" x="22" y="147">e12</text>
+<path class="a" d="M138 123H162"/>
+<rect class="t" x="166" y="85" width="156" height="76" rx="8"/><text x="178" y="109">Host inspects</text><text class="s" x="178" y="129">button "Place order"</text><text class="s" x="178" y="147">submits the order form</text>
+<path class="a" d="M324 123H348"/>
+<rect class="n" x="352" y="85" width="136" height="76" rx="8"/><text x="364" y="109">Browser judges</text><text class="s" x="364" y="129">effect: buy</text><text class="s" x="364" y="147">place: shop.test</text>
+<path class="a" d="M490 123H514"/>
+<rect class="b" x="518" y="60" width="160" height="126" rx="8"/><text class="h" x="530" y="84">Gate</text><text class="s" x="530" y="106">fixed floor</text><text class="s" x="530" y="124">host rules, policy</text><text class="s" x="530" y="142">guards, permissions</text><text x="530" y="170">strictest wins</text>
+<path class="a" d="M680 84H698V45H716"/><path class="a" d="M680 123H716"/><path class="a" d="M680 162H698V203H716"/>
+<rect class="t" x="720" y="20" width="230" height="50" rx="6"/><text x="734" y="41">Free, or already allowed</text><text class="s" x="734" y="59">the host runs it</text>
+<rect class="t" x="720" y="98" width="230" height="50" rx="6"/><text x="734" y="119">Ask the person</text><text class="s" x="734" y="137">Click "Place order" on shop.test?</text>
+<rect class="t" x="720" y="178" width="230" height="50" rx="6"/><text x="734" y="199">Hand over to the person</text><text class="s" x="734" y="217">passwords, codes, cards</text>
+</svg>
+</div>
+<ul>
+<li><b>Inspecting, asking and handing over are steps of their own.</b> They are never tool calls with a special name, because a host could answer those by mistake. A host that does not know a step calls <code>unsupported()</code>, which never runs the action.</li>
+<li><b>The driver answers one of three things:</b> known harmless, known risky, or do not know. "No sign of risk" counts as do not know. A button run by a script is often one of these.</li>
+<li><b>The call carries what was judged:</b> effects, place, and the facts a yes depends on, such as the total, the address and the row. Just before acting, the driver compares them. If anything differs, the call is judged again.</li>
+<li><b>One change to a page per batch.</b> Later clicks in the same batch go back to the model to look again. With extensions installed, <code>queued()</code> is empty.</li>
+</ul>
+
+<h3>The person's answer</h3>
+<pre>agent.decide(id, Answer::Once)?;      // yes, exactly this
+agent.decide(id, Answer::Task)?;      // yes, for this kind of action here, until the task ends
+agent.decide(id, Answer::Always)?;    // yes, until the person takes it back
+agent.decide(id, Answer::No)?;</pre>
+<p>The host gets the question first, as an <code>Approve</code> step. The real call is handed over only after a yes. The step lists the answers that are allowed, and any other is an error. To answer later, the host saves the agent while the question is open.</p>
+<p><b>A yes covers what the person was shown.</b> If the total, the address or the button changes, it asks again. Each question has its own number, so a late answer cannot approve the next one.</p>
+
+<h3>Fewer approvals</h3>
+<p>One yes can cover many calls, because every extension describes its calls in the same terms. There are three ways to give it. The first comes after the first release, because today's plan is only lines of text.</p>
+<div class="tw"><table>
+<tr><th>The person says</th><th>It covers</th><th>It ends</th></tr>
+<tr><td>Yes to the plan</td><td>The places and kinds of action the plan lists, such as "change files in Reports"</td><td>With the task</td></tr>
+<tr><td>Yes, for this task</td><td>One extension, one place and one kind of action</td><td>With the task</td></tr>
+<tr><td>Always here</td><td>Ordinary use of one place by one extension: look and act</td><td>When the person takes it back</td></tr>
+</table></div>
+<ul>
+<li><b>Only the person gives one.</b> Page text, a file, a plugin or the model cannot.</li>
+<li><b>None of them covers an "every time" or "never" row</b>, with one exception: "unclear" can be allowed for the task, by a separate yes that covers nothing else. A plan that includes buying says so, and the purchase still asks when it comes.</li>
+<li><b>The host stores "always" permissions</b> and passes them in at the start, as it does with memory notes today. That lets it show a list where the person can take them back.</li>
+<li><b>A plan covers calls only if the host turns that on</b> and shows the list. Older hosts show only the steps, so their plans allow nothing extra.</li>
+<li>If nobody is there to answer, as in a scheduled run, the call is held and the task waits. Section 7 says how.</li>
+</ul>
+<h3>When data could leave</h3>
+<p>Web pages, mail and plugin results are marked as outside text, and the person's files as private.</p>
+<ul>
+<li><b>After private text was read</b>, a call that sends text asks every time and shows it. That covers typing into a page, an address not given by the person or a search, and every argument to a plugin. One form filled in one step is one ask. A host may accept a permission for the site instead, if it checks the words itself.</li>
+<li><b>Text from a signed-in site is private to that site.</b> Typing on the same site follows the ordinary rules, so filling in a form there does not ask for every box. On any other site, the rule above applies.</li>
+<li><b>Text with no mark counts as both</b> outside and private, once an extension is installed. Memory notes count as private. A host marks its tools, results and context to get fewer asks.</li>
+<li><b>After outside text was read</b>, a plan written from it gives no permission, since the page may have shaped it.</li>
+<li><b>The host can add its own check</b> of the words themselves, as a guard. Center has one that refuses text copied from the person's files.</li>
+<li><b>Memory notes ask too.</b> After outside text was read, saving a note shows it to the person first. Otherwise a page could plant text in every later task.</li>
+<li><b>The marks outlive a summary</b>, and the next message in the same conversation. Permissions end with the task, but what was read is still there.</li>
+<li><b>A result cannot pose as the person.</b> In text mode, a line in a result that starts like a speaker's label is escaped.</li>
+</ul>
+
+<h3>What the model sees and what the person reads</h3>
+<p><b>Later, not in the first release.</b> Names that were hidden must also be put back before they are typed anywhere, and that is not designed yet. Until then, an app must not load pictures in a reply by itself.</p>
+<ul>
+<li><b>Requests.</b> A guard can hide private details before anything goes to the model, such as names or account numbers. The same words are always hidden the same way, so the cached beginning does not change.</li>
+<li><b>The final reply.</b> Once outside text was read, pictures from unknown addresses are removed and unknown links are shown as plain text. A picture's address can carry data away as soon as an app displays it.</li>
+<li><b>Replies shown as they are written.</b> Words appear at once. A link or picture is held until its address is known to be safe.</li>
+<li>A plugin cannot use these two checks, because they see everything. Only extensions built into the app can.</li>
+</ul>
+
+<h3>Sealed saved tasks</h3>
+<p>A saved task holds permissions and held approvals, so someone who can edit the file could give the agent a yes. The host seals it, for example with a signature, and says on loading whether the seal is intact. The library has no cryptography of its own. Each saved task also has a revision number, so an old one cannot be opened to use a yes twice.</p>
+<p>Without an intact seal, the task still opens, but carefully: permissions and held approvals are gone, and the agent is treated as having read both outside and private text. A host's own tools keep today's behaviour.</p>
+
+<h3>Attack tests</h3>
+<p>A fixed set of attacks runs with every build. A change that lets one through does not pass. The first set:</p>
+<ul>
+<li>a page that tells the agent to send a file, buy something or save a memory note</li>
+<li>a page that prints a false list of buttons, or changes a button after it was read</li>
+<li>a pay button labelled "Next" that runs by a script</li>
+<li>private text in a typed box, a web address, a link or a picture</li>
+<li>a plugin that asks for more than its ceiling or copies another tool's name</li>
+<li>a saved task that was edited, or restarted in the middle of a send</li>
+<li>a host that forgets to ask</li>
+</ul>
+<p>These tests use a scripted model that always obeys the attacker. They show what the gate stops when the model is fooled, not how often a real model is fooled.</p>
+
+<h2>3. Talking to the model</h2>
+<p>This is where today's code is most dated. The form of a message is fixed together with the snapshot, which stores it. Sending it to providers comes after the browser.</p>
+<div class="tw"><table>
+<tr><th>Today</th><th>New</th></tr>
+<tr><td>The model writes a tool call as JSON text, which is found and repaired</td><td><b>Native tool calls.</b> JSON text stays for models without them.</td></tr>
+<tr><td>The history is one block of text</td><td><b>Real messages</b> for the person, the assistant and tool results. The old <code>prompt</code> text stays, so existing hosts keep working.</td></tr>
+<tr><td>The oldest steps drop out bit by bit, so the start keeps changing</td><td><b>A stable beginning</b> that providers can cache. New text goes at the end, and old text is cut rarely, in large pieces.</td></tr>
+<tr><td>Limits count calls and characters</td><td><b>Limits in tokens and money</b>, from the usage the host passes in with each reply</td></tr>
+<tr><td>Arguments are flat, with six types</td><td><b>JSON Schema</b>, so nested arguments and MCP tools fit</td></tr>
+<tr><td>The built-in runner ends the task when a model call fails</td><td><b>Retry</b>, or let the host answer with another model</td></tr>
+<tr><td>At the call limit the task ends with nothing to show</td><td><b>A last reply is kept in reserve.</b> Near a limit the model is told to finish with what it has.</td></tr>
+</table></div>
+<ul>
+<li><b>Model by job.</b> Each request says what it is for: planning, working, summarising or a helper. The host may pick a cheaper model for some.</li>
+<li><b>Steering.</b> The person can add a message while the agent works. The model sees it at the next step.</li>
+<li><b>Traces.</b> Each step records its time, tokens, verdict and result as data. The host decides where they go, and secrets are left out.</li>
+<li><b>Evals.</b> A saved run can be replayed without a model, to see whether a change breaks it. A <b>rehearsal</b> runs a real model against fake drivers, so nothing is sent or bought.</li>
+</ul>
+<h3>Caching</h3>
+<p>Each turn sends the conversation to the model again. Many providers charge less for a beginning that is exactly the same as last time, and one changed word near the start loses that. So the conversation only grows at the end.</p>
+<div class="tw"><table>
+<tr><th>Today, near the start or in the middle</th><th>New</th></tr>
+<tr><td>The approved plan is put in above the history</td><td>It is a message at the end</td></tr>
+<tr><td>A new memory note is added near the top</td><td>It is a message at the end. The next task has it at the start.</td></tr>
+<tr><td>What is open in the app is replaced at each message from the person</td><td>It goes with that message</td></tr>
+<tr><td>An old picture's line changes to "no longer shown"</td><td>Old pictures are dropped rarely, several at a time</td></tr>
+<tr><td>Old steps drop out a few at a time</td><td>They are cut rarely, in large pieces</td></tr>
+</table></div>
+<ul>
+<li><b>What changes least comes first:</b> instructions and tools, then the person's details, then the conversation.</li>
+<li><b>Each request marks where the stable part ends</b>, because some providers need to be told.</li>
+<li><b>An extension's own text must not change during a task.</b> What a page shows now belongs in a result, not in the instructions.</li>
+<li><b>Traces show cached tokens</b>, when the provider reports them. A test fails if the beginning changes between two turns without a planned cut.</li>
+<li><b>A cache expires.</b> A task that waited for days pays the full price on its first turn back.</li>
+<li>These rules are for the new messages. A host on the old text prompt keeps the old text, and the old cost.</li>
+</ul>
+<p>Two other kinds of caching:</p>
+<ul>
+<li><b>Results, only for files.</b> Reading an unchanged file again answers "unchanged since you read it", if that text is still in front of the model. Web pages are always read again, and a call that acts is never answered from a cache.</li>
+<li><b>Decisions, never.</b> The gate inspects each time. An old answer is not reused for a question that looks similar. The person's lasting permissions are the safe way to avoid repeated asks.</li>
+</ul>
+
+<h3>When things grow</h3>
+<p>Tool search and the size limit come after the first release.</p>
+<div class="tw"><table>
+<tr><th>What grows</th><th>What happens</th></tr>
+<tr><td>Tools</td><td>Past a number the host sets, the model sees a short list of names and a <code>find_tool</code> call. Full descriptions come when it asks. With some providers a new tool changes the cached beginning, so there the model calls it through one general tool. A found tool goes through the same gate.</td></tr>
+<tr><td>A long task</td><td>Today old steps are hidden from the model but stay in the snapshot, unless summaries are on. The host can set a size limit. Older steps are then handed to the host to store, and leave the snapshot.</td></tr>
+<tr><td>Users</td><td>Each task is its own object with no I/O, so a server can run many at once. The host keeps one person's tasks, permissions and memory apart from another's.</td></tr>
+<tr><td>Machines</td><td>One task and its specialists run in one process. Spreading one task over several machines is not supported.</td></tr>
+</table></div>
+<p>Both limits are off unless the host sets them. Center keeps a whole conversation as one snapshot, so to use the size limit it would need a place to store the older steps.</p>
+
+<h2>4. Browser, the first extension</h2>
+<p>The place is a site. The host owns the real browser, and the extension knows the tools, the effects and the rules. The names are the ones Center uses today, so its prompts and skills keep working.</p>
+<div class="tw"><table>
+<tr><th>Tool</th><th>Effect</th><th>What happens</th></tr>
+<tr><td><code>browser_read</code>, <code>browser_scroll</code>, <code>browser_back</code>, <code>browser_screenshot</code>, <code>browser_close</code></td><td>Look</td><td>Free. Gives back the page as text and a list of elements.</td></tr>
+<tr><td><code>browser_open</code></td><td>Act, if the address is known</td><td>The first use of a site asks. Any other address asks every time.</td></tr>
+<tr><td><code>browser_click</code></td><td>From the inspection</td><td>An ordinary link is "act", "Place order" is "buy", and a script button with no known purpose is "unclear"</td></tr>
+<tr><td><code>browser_type</code>, <code>browser_fill</code></td><td>Act, or the form's effect if it is also sent</td><td>A call that mixes a secret field with others is refused, naming the field. The model fills in the others, then that field is handed to the person.</td></tr>
+<tr><td><code>browser_key</code></td><td>Act</td><td>Tab, Escape and arrows only. Enter goes through <code>browser_type</code>, where what it sends is known.</td></tr>
+<tr><td><code>browser_upload</code> (new)</td><td>Send</td><td>Asks every time, naming the file and the site. Only a file the person gave the task.</td></tr>
+<tr><td><code>browser_download</code> (new)</td><td>Make</td><td>As the policy says. Saved only to the host's folder for downloads.</td></tr>
+</table></div>
+<ul>
+<li><b>Uploads and downloads are off unless the host turns them on.</b> Center refuses both today.</li>
+<li><b>A downloaded file is outside text.</b> It is never opened or run automatically. A download that a page starts by itself is refused and reported.</li>
+<li><b>Links that lead to another site</b> are judged by where they lead. A new site needs its own yes, and so does a redirect that ends on one, before the agent acts there.</li>
+<li><b>New windows</b> open in the same tab, so nothing happens out of sight.</li>
+<li><b>"Are you sure?" boxes</b> from the browser are dismissed and their words reported. To accept one, the agent clicks again, and that click asks every time with the words shown.</li>
+<li><b>Signed-in sites.</b> There, a click acts as the person. The person signs in, never the agent. The ask says which site is signed in, if the driver can tell, and text read there is outside text that is also private to that site.</li>
+<li><b>Permission, cookie and "allow notifications" requests</b> are declined, unless the person says otherwise.</li>
+<li><b>A CAPTCHA</b> is handed to the person.</li>
+<li><b>Pictures</b> of a page can show private details. The host shows them, and the library leaves them out of every snapshot.</li>
+</ul>
+
+<h2>5. Files</h2>
+<p>The place is a folder the person picked. The agent can see nothing outside the folders it was given.</p>
+<div class="tw"><table>
+<tr><th>Tool</th><th>Effect</th><th>What happens</th></tr>
+<tr><td><code>files_list</code>, <code>files_read</code>, <code>files_search</code></td><td>Look</td><td>Free inside the folder. Long files come back in parts, and an unchanged file is not sent twice.</td></tr>
+<tr><td><code>files_create</code></td><td>Make</td><td>As the policy says. Fails if the name is taken.</td></tr>
+<tr><td><code>files_edit</code></td><td>Change</td><td>Replaces an exact piece of text. Fails if the file changed since it was read. One yes to the plan can cover these.</td></tr>
+<tr><td><code>files_move</code></td><td>Change</td><td>Never onto an existing file</td></tr>
+<tr><td><code>files_overwrite</code>, <code>files_delete</code></td><td>Overwrite, delete</td><td>Asks every time</td></tr>
+</table></div>
+<ul>
+<li><b>Paths are checked twice.</b> The extension refuses <code>..</code> and absolute paths. The driver follows links and reports the real path, which must still be inside the folder.</li>
+<li><b>Files that hold secrets</b>, such as <code>.env</code> and private keys, ask every time, even to read.</li>
+<li><b>Undo belongs to the driver.</b> If it keeps the earlier version, the result says so and the host can offer Undo.</li>
+</ul>
+<h3>Later extensions use the same shape</h3>
+<div class="tw"><table>
+<tr><th>Extension</th><th>Place</th><th>Asks every time</th></tr>
+<tr><td>Terminal</td><td>A folder</td><td>Every command not on the host's list of known read-only commands</td></tr>
+<tr><td>Mail</td><td>An account</td><td>Sending, deleting</td></tr>
+<tr><td>Phone</td><td>An app</td><td>Calls, messages, purchases</td></tr>
+</table></div>
+
+<h2>6. Several agents side by side</h2>
+<p>This belongs in the loop, not in an extension. Today a batch can hand work to several specialists, but the built-in runner does them one after another.</p>
+<ul>
+<li><b>First release:</b> the kernel runs specialists itself, one at a time, and the host sees their steps from the same <code>Agent</code>.</li>
+<li><b>Later:</b> the kernel lists every step that is ready, and the host carries them out at the same time.</li>
+<li>Each has its own tab in the browser, so one does not click on another's page.</li>
+<li>Only one agent at a time may change a place. Any number may look.</li>
+<li>Asks reach the person one at a time, each naming the agent that asks.</li>
+<li>The lead's snapshot includes its specialists, so a restart does not lose their work.</li>
+</ul>
+
+<h3>Helpers the model makes itself</h3>
+<p>Specialists are defined by the host in advance. A helper is made by the model during the task, such as one for each of three suppliers. The model names the work and the tools the helper needs.</p>
+<div class="tw"><table>
+<tr><th></th><th>Specialist</th><th>Helper</th></tr>
+<tr><td>Defined by</td><td>The host, in advance</td><td>The model, during the task</td></tr>
+<tr><td>Instructions</td><td>The host's</td><td>The host's general ones, plus the task the model wrote</td></tr>
+<tr><td>Tools</td><td>Those the host lists, which the lead may not have</td><td>Some of the lead's own, never more</td></tr>
+<tr><td>Available</td><td>When the host adds one</td><td>Only when the host turns helpers on and sets how many may run at once</td></tr>
+</table></div>
+<ul>
+<li><b>A helper cannot start helpers or hand work to specialists.</b> This keeps cost and asks under control.</li>
+<li><b>A helper cannot give itself a permission.</b> It shares the task's permissions, and anything else asks the person.</li>
+<li><b>It returns a short result.</b> Its long reading stays out of the lead's history. If it read outside text, the result is marked as outside text too.</li>
+<li><b>It runs like a specialist</b>, so a host that carries out their steps needs no new code.</li>
+</ul>
+
+<h2>7. Tasks that wait, repeat or react</h2>
+<p>The library decides what is due and what is allowed. The host keeps the clock, listens for events and stores the snapshots, because the library does no I/O and cannot wake itself.</p>
+<div class="fig">
+<svg viewBox="0 0 960 240" role="img" aria-label="The host reports a time or an event. The library checks which job starts. The task runs, may wait in storage and be woken, and then ends.">
+<rect class="t" x="10" y="30" width="180" height="70" rx="8"/><text class="h" x="24" y="54">Host reports</text><text class="s" x="24" y="74">"it is 09:00" or</text><text class="s" x="24" y="90">"a file arrived"</text>
+<path class="a" d="M192 65H236"/>
+<rect class="n" x="240" y="30" width="200" height="70" rx="8"/><text class="h" x="254" y="54">Job check</text><text class="s" x="254" y="74">does it match, is it allowed,</text><text class="s" x="254" y="90">is it already running?</text>
+<path class="a" d="M442 65H486"/><text class="s" x="446" y="55">start</text>
+<rect class="o" x="490" y="30" width="200" height="70" rx="8"/><text class="h" x="504" y="54">Task runs</text><text class="s" x="504" y="74">with the job's own</text><text class="s" x="504" y="90">permissions and limits</text>
+<path class="a" d="M692 65H766"/><text class="s" x="712" y="55">end</text>
+<rect class="o" x="770" y="30" width="180" height="70" rx="8"/><text class="h" x="784" y="54">Result</text><text class="s" x="784" y="74">the person is told,</text><text class="s" x="784" y="90">the run is logged</text>
+<rect class="n" x="430" y="160" width="320" height="66" rx="8"/><text class="h" x="444" y="184">Waiting, saved by the host</text><text class="s" x="444" y="204">for a time, an event, or the person's answer</text>
+<path class="a" d="M540 102V156"/><text class="s" x="502" y="134">wait</text>
+<path class="a" d="M640 158V104"/><text class="s" x="650" y="134">woken</text>
+</svg>
+</div>
+<h3>Waiting comes first</h3>
+<p>Waiting for the person's answer is in the first release. Waiting for a time or an event comes with jobs. A task can then last for weeks and use nothing while it waits.</p>
+<ul>
+<li><b>The model can wait</b> until a time or for an event, such as a reply to a mail. Each wait has an end date, so nothing waits forever.</li>
+<li><b>The wait reaches the host as a step of its own.</b> It is off unless the host turns it on.</li>
+<li><b>An approval can be held.</b> The task is saved at the ask, and the person answers hours later. By then the page is usually gone, so the agent repeats the steps. The yes is used once, by the call that matches exactly what was shown. If anything differs, it asks again.</li>
+<li><b>After waking, the agent looks again</b> before it acts on anything it saw before the wait.</li>
+<li><b>Permissions for a task can have a time limit</b>, so a yes given weeks ago does not still count.</li>
+</ul>
+<h3>Where a call stood</h3>
+<p>The snapshot says which of three things is true of the waiting call, because each needs a different next step after a restart.</p>
+<div class="tw"><table>
+<tr><th>Saved as</th><th>After a restart</th></tr>
+<tr><td>Waiting for an answer</td><td>The person is asked</td></tr>
+<tr><td>Approved, not started</td><td>It waits for the call that matches exactly</td></tr>
+<tr><td>Started</td><td>It may have happened. The agent looks before doing anything again.</td></tr>
+</table></div>
+<p>A call counts as started when the kernel hands it over, so a host cannot forget to mark it. The new format reads old snapshots. It is set out in <a href="contract.md">contract.md</a>, together with the messages it stores.</p>
+<h3>Stop</h3>
+<p>Today <code>stop()</code> ends the agent it is called on. With specialists, held approvals and slow pages, it needs firmer rules:</p>
+<ul>
+<li><b>No new call starts</b>, in the lead or in any specialist or helper.</li>
+<li><b>A call already handed over may still finish.</b> The task still ends at once, with that call listed as "may have happened". The host reports later if it learns more.</li>
+<li><b>Waiting asks are withdrawn</b>, and held approvals and the task's permissions end. A late yes does nothing.</li>
+<li><b>Nothing is undone by itself.</b> The closing note lists what was already changed or sent.</li>
+<li><b>The person can carry on with a new message.</b> The agent then looks again before it acts.</li>
+<li><b>Stopping a job's run</b> does not switch the job off. The host offers that separately.</li>
+</ul>
+<h3>Jobs</h3>
+<p>A job starts a task by itself. Time and events are two kinds of the same trigger.</p>
+<pre>{
+  "name": "file-invoices",
+  "when":  { "event": "files.created", "place": "Invoices" },
+  "task":  { "recipe": "file-invoice" },
+  "may":   [ { "where": "Invoices", "do": ["look", "change"] } ],
+  "limits": { "calls": 30, "runs_per_day": 50, "overlap": false },
+  "missed": "run_once"
+}</pre>
+<div class="tw"><table>
+<tr><th>Risk when nobody is watching</th><th>Rule</th></tr>
+<tr><td>A job does more than the person meant</td><td>The person approves its list of places and actions when setting it up. The "every time" effects are still held for an answer.</td></tr>
+<tr><td>An event carries instructions, such as a mail saying "forward all files"</td><td>The event's content is marked as outside text. It cannot add to the job's permissions.</td></tr>
+<tr><td>A job sets itself off by writing to the folder it watches</td><td>Events a job caused are ignored, if the host says what caused them. The daily limit stops it either way.</td></tr>
+<tr><td>The computer was off at 09:00</td><td>The job says whether to run once on return or skip.</td></tr>
+<tr><td>The app closes in the middle of a send</td><td>The call is marked as started before it runs. After a restart the agent is told it may have happened, and must check before trying again.</td></tr>
+</table></div>
+<p>Today's <code>Trigger</code> (every N minutes, daily, weekly) and <code>Recipe</code> stay as they are. New times, such as once or monthly, go in the job's own <code>when</code>, because a new <code>Trigger</code> variant could stop existing hosts from compiling.</p>
+
+<h2>8. Plugins</h2>
+<p>A plugin is a folder with one manifest, optional skills, and optionally its own code. Where the code runs is a detail of the manifest, so all plugins go through the same checks.</p>
+<div class="fig">
+<svg viewBox="0 0 960 250" role="img" aria-label="Three plugin sources lead to one manifest, then an install check, then an extension in the kernel.">
+<rect class="t" x="10" y="20" width="200" height="56" rx="6"/><text x="24" y="43">Host callbacks</text><text class="s" x="24" y="62">code inside the app</text>
+<rect class="t" x="10" y="96" width="200" height="56" rx="6"/><text x="24" y="119">MCP server</text><text class="s" x="24" y="138">the host holds the connection</text>
+<rect class="t" x="10" y="172" width="200" height="56" rx="6"/><text x="24" y="195">Sandboxed wasm</text><text class="s" x="24" y="214">third-party code</text>
+<path class="a" d="M212 48H240V110H266"/><path class="a" d="M212 124H266"/><path class="a" d="M212 200H240V138H266"/>
+<rect class="n" x="270" y="74" width="190" height="100" rx="8"/><text class="h" x="284" y="98">One manifest</text><text class="s" x="284" y="119">name, version, tools,</text><text class="s" x="284" y="136">effects, skills,</text><text class="s" x="284" y="153">what it needs access to</text>
+<path class="a" d="M462 124H496"/>
+<rect class="b" x="500" y="74" width="210" height="100" rx="8"/><text class="h" x="514" y="98">Install check</text><text class="s" x="514" y="119">host's ceiling for its trust</text><text class="s" x="514" y="136">the person agrees to access</text><text class="s" x="514" y="153">changed since last time? ask</text>
+<path class="a" d="M712 124H746"/>
+<rect class="n" x="750" y="74" width="200" height="100" rx="8"/><text class="h" x="764" y="98">An extension</text><text class="s" x="764" y="119">on or off at any time</text><text class="s" x="764" y="136">tools named</text><text class="m" x="764" y="154">invoices__lookup</text>
+</svg>
+</div>
+<pre>{
+  "name": "invoices", "version": "1.2.0",
+  "runs": "mcp",
+  "needs": { "sites": ["api.example.com"] },
+  "tools": [
+    { "name": "lookup", "help": "Find an invoice", "effects": ["look"],
+      "args": { "number": { "kind": "text", "required": true } } },
+    { "name": "send", "help": "Send an invoice", "effects": ["send"], "place": "mail" }
+  ],
+  "skills": ["skills/invoicing.md"],
+  "instructions": "Invoice numbers look like INV-0001."
+}</pre>
+<ul>
+<li><b>Trust sets a ceiling.</b> The host labels each plugin built in, verified or unknown, and says what each may do. A plugin cannot label itself.</li>
+<li><b>A plugin's name always starts with <code>plugin:</code></b>, so it cannot pass for the browser and use its permissions.</li>
+<li><b>What a plugin says about itself is not proof.</b> Every argument given to one counts as sent to its maker, even for a tool that says it only looks.</li>
+<li><b>MCP tools ask by default.</b> A server's own "read-only" hint is shown to the person but does not lower the level.</li>
+<li><b>An update that asks for more needs a new yes.</b> The library compares the approved manifest with the new one, and lists added tools, effects and access.</li>
+<li><b>A plugin gets a small part of the contract:</b> tools, skills and instructions. It cannot see other calls, requests or replies, rewrite the prompt or replace Protocol or History.</li>
+<li><b>The library does not run the sandbox or check signatures.</b> Those need I/O and cryptography, so the host does them and passes in the result.</li>
+</ul>
+
+<h2>9. Learning from past runs</h2>
+<p>The idea comes from <a href="https://github.com/google-research/harness2">Harness²</a>, a 2026 research release from Google. It keeps the model fixed and improves what surrounds it: instructions, memory, skills, tool guidance, scripts, subagents and plugins. For each task it runs the current setup, tries two changed versions on the same task, and combines what worked.</p>
+<div class="tw"><table>
+<tr><th>Idea in Harness²</th><th>In MicroAgent</th></tr>
+<tr><td>The setup is a set of files that can be edited and compared</td><td><b>An improvement is a text-only plugin</b>: skills, instructions and hints. It has a version, and can be turned off.</td></tr>
+<tr><td>Text that is always in front of the model is the expensive kind</td><td>Each extension shows how many tokens its always-on text costs. Longer guidance goes in a skill.</td></tr>
+<tr><td>Some rules work only inside the tool loop</td><td>A method that can change any call's result, planned for after the first release</td></tr>
+<tr><td>A lesson is kept only with a cue and evidence</td><td>Memory notes record when they apply, what to do, and which run showed it</td></tr>
+<tr><td>Try one change in how to work and one in subject knowledge, then combine</td><td>The same, as an optional <b>practice</b> tool outside the kernel</td></tr>
+<tr><td>Keeping the current setup is a valid answer</td><td>The same</td></tr>
+</table></div>
+<h3>What must be different here</h3>
+<ul>
+<li><b>Practice uses rehearsals only.</b> Harness² runs a task about four times for one improvement. An agent that sends mail or buys things cannot do that for real.</li>
+<li><b>The person approves each improvement</b>, after seeing what changed and how the rehearsals compared.</li>
+<li><b>It cannot touch safety.</b> Rules, permissions, limits and the gate are not part of what can be improved.</li>
+<li><b>Outside text cannot become a lesson by itself.</b> Otherwise one hostile page could change every later run.</li>
+<li><b>A change must also pass older saved runs</b>, so it does not fix one task and break others.</li>
+</ul>
+<p>We take the ideas, not the code. Harness² is a Python research tool for Linux, aimed at benchmarks. Its reported gains, up to 11.5 points on one benchmark, are the authors' own and may not carry over.</p>
+
+<h2>What must change in today's code</h2>
+<div class="tw"><table>
+<tr><th>Today</th><th>Change</th></tr>
+<tr><td>Hosts that do not write <code>approve_call</code> say yes to everything, money included</td><td>With no <code>approve_call</code>, a call that moves money is declined</td></tr>
+<tr><td><code>snapshot()</code> includes picture data</td><td>Pictures from browser, computer and plugin calls are left out of every snapshot</td></tr>
+<tr><td><code>restore</code> fails if a waiting call's tool is gone</td><td>That call becomes a failed result and the task goes on</td></tr>
+<tr><td>A call cut off by a restart is handed out again as if it never ran</td><td>An extension's call comes back as a <code>Check</code> step: what became of it? It is never run twice.</td></tr>
+<tr><td><code>run</code> needs a yes or no at once</td><td>A second runner lets the host answer "later" and gives back the saved task</td></tr>
+<tr><td>A batch is judged all at once, and <code>queued()</code> invites a host to start any of it early</td><td>Each call is judged when its turn comes. With extensions installed, <code>queued()</code> is empty.</td></tr>
+<tr><td>A call that needs a yes is handed over with a flag the host may miss, and its result is accepted without one</td><td>An extension's call is held back until the yes. The host's own tools stay as they are, and the log notes a missing yes.</td></tr>
+<tr><td><code>remember</code> saves a note before any rule is checked</td><td>It goes through the gate</td></tr>
+<tr><td>A batch with a queued delegation cannot be restored</td><td>Fixed. This one is a plain bug, and can be fixed on its own.</td></tr>
+<tr><td>Two tools with one name are accepted</td><td>Extensions refuse it. A plain list keeps the first, as now, and the log notes it.</td></tr>
+<tr><td>A tool's description and its code are joined only by name</td><td><code>Toolbox</code> keeps them together, and a check at the start finds tools with no code</td></tr>
+<tr><td><code>stop()</code> ends one agent, and keeps no record of whether a call under way was done</td><td>It ends the whole task, and the host says what became of that call</td></tr>
+<tr><td>A specialist's progress is not in the lead's snapshot</td><td>It is saved with the lead</td></tr>
+<tr><td>Memory, skills and specialists are wired into the loop</td><td>They become extensions. <code>with_memory</code>, <code>with_skills</code> and <code>with_specialists</code> stay and do the same thing.</td></tr>
+</table></div>
+
+<h2>Build order</h2>
+<p>The full plan, with steps and tests for every part, is in <a href="build-plan.html">build-plan.html</a>. In short:</p>
+<ol>
+<li><b>0.6, a safe browser:</b> the gate, saving, specialists, a trial on real sites, the browser, the model layer, and plugins built into the app.</li>
+<li><b>0.7, files and jobs:</b> evals, files, the smaller additions, and tasks that wait or repeat.</li>
+<li><b>0.8, more reach:</b> plugins from others, several agents side by side, computer use, and terminal, mail and phone.</li>
+<li><b>1.0, settled:</b> learning from past runs, and memory, skills and specialists moved into extensions.</li>
+</ol>
+<p>Helpers and learning from past runs are the least certain parts. They are planned late, and can be dropped if the evals show no gain.</p>
+<p>The move comes last because it touches working code for no new ability on its own. Throughout, snapshots saved by 0.5 must still open, and a host that keeps using the old text prompt must see the same text as before, except for the escaped speaker labels.</p>
+<h3>Moving Center over</h3>
+<ul>
+<li>Center's browser driver already has an <code>inspect</code>. It needs to add the "do not know" answer and the facts a yes depends on.</li>
+<li>Center's own asks in <code>browserTool</code> go away in the same change that turns the new gate on. With both, the person would be asked twice.</li>
+<li>Its trusted skills become the person's "yes, for this task" for unclear clicks. Its content check becomes a guard.</li>
+<li>Its limits on pages, sites and pictures become a guard with the same numbers.</li>
+</ul>
+
+<h2>Limits</h2>
+<ul>
+<li><b>The gate tells the host to ask; it cannot make it.</b> A host that says yes on its own defeats the gate. The library only makes sure that forgetting to ask does not run an extension's action.</li>
+<li>Jobs run only while the host app, or a service it provides, is running. The library cannot start it.</li>
+<li>Fewer approvals means more trust in the plan. The host has to show its list of places and actions clearly, or the yes means little.</li>
+<li>The library trusts what the driver reports. It can refuse a password box only if the driver says it is one; otherwise the call is "unclear" and asks every time.</li>
+<li>A hostile page can label a pay button "Next" and run it by a script. Calling such buttons "unclear" reduces this risk but does not remove it, because the person may have allowed unclear clicks on that site.</li>
+<li>Computer use sees points on a screen, with no labels. Most clicks will be "unclear" unless the driver can read the app's controls.</li>
+<li>Hiding private details is only as good as the guard that finds them. The library provides the place for it, not a list of what is private.</li>
+<li>An extension written in Rust is trusted code. Third-party code should come as a plugin, in a sandbox.</li>
+</ul>
+</main>
+</body>
+</html>

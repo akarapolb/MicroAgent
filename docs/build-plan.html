@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MicroAgent build plan</title>
+<style>
+:root{--bg:#f6f7f8;--card:#fff;--ink:#1b2126;--mute:#5c6770;--line:#d3d9de;--old:#e6edf5;--oldl:#6d8fb5;--new:#e0f2ea;--newl:#3d9a72;--host:#faefd9;--hostl:#c08f35;--bad:#f9e4e1;--badl:#c25b50}
+@media (prefers-color-scheme:dark){:root{--bg:#14181b;--card:#1b2024;--ink:#e6eaed;--mute:#9aa5ad;--line:#353d43;--old:#1e2a37;--oldl:#5f86b3;--new:#19302a;--newl:#4bab84;--host:#322919;--hostl:#b98d3f;--bad:#352120;--badl:#c9675c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:32px 16px 64px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:21px;margin:48px 0 8px}h3{font-size:16px;margin:24px 0 6px}
+p{max-width:70ch;margin:0 0 12px}
+.lead{font-size:18px}
+code{font-family:ui-monospace,Consolas,monospace;font-size:.88em}
+.fig{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0}
+.fig svg{display:block;width:100%;min-width:760px;height:auto}
+svg text{fill:var(--ink);font:14px system-ui,-apple-system,"Segoe UI",sans-serif}
+svg .h{font-weight:650;font-size:15px}svg .s{fill:var(--mute);font-size:12.5px}svg .m{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.o{fill:var(--old);stroke:var(--oldl)}.n{fill:var(--new);stroke:var(--newl)}.t{fill:var(--host);stroke:var(--hostl)}.b{fill:var(--bad);stroke:var(--badl)}.f{fill:none;stroke:var(--line)}
+.a{stroke:var(--mute);stroke-width:1.5;fill:none;marker-end:url(#ar)}
+.key{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin:8px 0}
+.key i{display:inline-block;width:13px;height:13px;border-radius:3px;margin-right:6px;vertical-align:-2px;border:1.5px solid}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:600px;font-size:15px}
+th,td{border-bottom:1px solid var(--line);padding:9px 12px 9px 0;text-align:left;vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+pre{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;font:13.5px/1.5 ui-monospace,Consolas,monospace}
+li{margin:6px 0;max-width:70ch}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:16px 0}.box p:last-child,.box ul:last-child{margin-bottom:0}.num{white-space:nowrap;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>MicroAgent build plan</h1>
+<p class="lead">The whole design in 17 parts and four releases, with a stop after each part.</p>
+<p>Status: waiting for your review. No crate code has been written. The rules are in <a href="contract.md">contract.md</a>, and the overview is in <a href="architecture.html">architecture.html</a>.</p>
+<p><b>How sure is it?</b> Part 1 is planned down to each commit. Parts 2 to 7 are planned from the contract. Parts 8 to 17 have their steps and tests, but the contract does not cover them yet, so each one starts with a short addition to it for you to review.</p>
+<div class="key"><span><i style="background:var(--new);border-color:var(--newl)"></i>first</span><span><i style="background:var(--old);border-color:var(--oldl)"></i>inside MicroAgent</span><span><i style="background:var(--host);border-color:var(--hostl)"></i>reaches outside MicroAgent</span></div>
+<div class="fig">
+<svg viewBox="0 0 960 376" role="img" aria-label="Seventeen parts in four releases: 0.6 safe browser, 0.7 files and jobs, 0.8 more reach, 1.0 settled."><text class="h" x="10" y="40">0.6  Safe browser</text><rect class="n" x="164" y="10" width="148" height="52" rx="7"/><text x="174" y="32">1. Gate</text><text class="s" x="174" y="50">fake shop</text><rect class="o" x="321" y="10" width="148" height="52" rx="7"/><text x="331" y="32">2. Saving</text><text class="s" x="331" y="50">held yes</text><rect class="o" x="478" y="10" width="148" height="52" rx="7"/><text x="488" y="32">3. Specialists</text><text class="s" x="488" y="50">and JSON</text><rect class="t" x="635" y="10" width="148" height="52" rx="7"/><text x="645" y="32">4. Trial</text><text class="s" x="645" y="50">real sites</text><rect class="o" x="792" y="10" width="148" height="52" rx="7"/><text x="802" y="32">5. Browser</text><text class="s" x="802" y="50">own crate</text><rect class="o" x="164" y="72" width="148" height="52" rx="7"/><text x="174" y="94">6. Model layer</text><text class="s" x="174" y="112">caching</text><rect class="o" x="321" y="72" width="148" height="52" rx="7"/><text x="331" y="94">7. Plugins</text><text class="s" x="331" y="112">and test kit</text><path d="M10 136H950" stroke="var(--line)"/><text class="h" x="10" y="178">0.7  Files and jobs</text><rect class="o" x="164" y="148" width="148" height="52" rx="7"/><text x="174" y="170">8. Evals</text><text class="s" x="174" y="188">replay</text><rect class="o" x="321" y="148" width="148" height="52" rx="7"/><text x="331" y="170">9. Files</text><text class="s" x="331" y="188">own crate</text><rect class="o" x="478" y="148" width="148" height="52" rx="7"/><text x="488" y="170">10. Additions</text><text class="s" x="488" y="188">seven small</text><rect class="o" x="635" y="148" width="148" height="52" rx="7"/><text x="645" y="170">11. Jobs</text><text class="s" x="645" y="188">wait, repeat</text><path d="M10 212H950" stroke="var(--line)"/><text class="h" x="10" y="254">0.8  More reach</text><rect class="t" x="164" y="224" width="148" height="52" rx="7"/><text x="174" y="246">12. Others' plugins</text><text class="s" x="174" y="264">MCP, sandbox</text><rect class="o" x="321" y="224" width="148" height="52" rx="7"/><text x="331" y="246">13. Side by side</text><text class="s" x="331" y="264">and helpers</text><rect class="t" x="478" y="224" width="148" height="52" rx="7"/><text x="488" y="246">14. Computer</text><text class="s" x="488" y="264">screen use</text><rect class="t" x="635" y="224" width="148" height="52" rx="7"/><text x="645" y="246">15. Mail, phone</text><text class="s" x="645" y="264">and terminal</text><path d="M10 288H950" stroke="var(--line)"/><text class="h" x="10" y="330">1.0  Settled</text><rect class="o" x="164" y="300" width="148" height="52" rx="7"/><text x="174" y="322">16. Learning</text><text class="s" x="174" y="340">from past runs</text><rect class="o" x="321" y="300" width="148" height="52" rx="7"/><text x="331" y="322">17. Tidy up</text><text class="s" x="331" y="340">fixed contract</text><path d="M10 364H950" stroke="var(--line)"/></svg>
+</div>
+<p>The order follows what each part needs. Evals come before learning, files before jobs, and the trial before the browser's rules are final. The release numbers are suggestions.</p>
+
+<h2>Part 1: the gate and a fake shop</h2>
+<p><b>The question it answers:</b> can the contract be built as written, and does it stop the right things without getting in the way?</p>
+<div class="box">
+<p><b>What you can see at the end:</b> one command, <code>cargo run --example shop</code>, plays a whole purchase with a scripted model. It prints each step:</p>
+<pre>open the shop            asks, yes for this task
+search "ink"             runs
+fill in the address      runs, no private text was read
+fill in the card         handed to the person
+Place order, 100 baht    asks, shows total and address: yes
+  the shop changes the total to 200 before the click
+Place order, 200 baht    asks again: no
+the end                  nothing was ordered</pre>
+<p>Nothing is bought and no network is used. The shop is a small program in the tests.</p>
+</div>
+
+<h3>Commits</h3>
+<p>Small and in this order. All tests pass after each one.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>What</th><th>Where</th><th>Shown by</th></tr>
+<tr><td class="num">1</td><td>The three documents</td><td><code>docs/</code></td><td>Your review</td></tr>
+<tr><td class="num">2</td><td>The new types, the new steps, and <code>unsupported()</code></td><td>new <code>src/types.rs</code>, <code>src/agent.rs</code></td><td>Sequence 15: the 93 tests of today still pass, with the changes listed under "What changes for existing apps"</td></tr>
+<tr><td class="num">3</td><td>The gate, as one function without state: effects, private text, guards and permissions go in, a level comes out</td><td>new <code>src/gate.rs</code></td><td>A test for each row of the rules, and for strictest wins</td></tr>
+<tr><td class="num">4</td><td>The extension contract, and refusing duplicate names</td><td>new <code>src/extension.rs</code></td><td>A tool with no judgement is unclear. A second "browser" is refused.</td></tr>
+<tr><td class="num">5</td><td>One call from request to result: inspect, ask, run, changed, hand over, stop</td><td><code>src/agent.rs</code></td><td>Sequences 1, 2, 6, 14 and 16</td></tr>
+<tr><td class="num">6</td><td>Several calls in one reply</td><td><code>src/agent.rs</code></td><td>Sequence 3</td></tr>
+<tr><td class="num">7</td><td>Marks for outside and private text, known addresses, and memory notes that ask</td><td>new <code>src/marks.rs</code></td><td>Sequences 7, 12 and 20</td></tr>
+<tr><td class="num">8</td><td>The built-in runner answers the new steps carefully</td><td><code>src/host.rs</code></td><td>Sequence 11. Money is declined when an app has no approvals.</td></tr>
+<tr><td class="num">9</td><td>The fake shop as an example, and the first attack tests</td><td><code>examples/shop.rs</code>, <code>tests/attacks.rs</code></td><td>A scripted model that always obeys the hostile page</td></tr>
+<tr><td class="num">10</td><td>A short README section</td><td><code>README.md</code></td><td>Its example is compiled by the tests</td></tr>
+</table></div>
+<p>The numbered sequences are in section 12 of the contract. The fake shop grows with commits 5 to 8, and is driven in two ways: directly, and one step at a time from outside, as Center would do it.</p>
+
+<h3>Not in Part 1</h3>
+<p>Saving and reopening with extensions, specialists with extensions, and JSON. Until Part 2, <code>snapshot()</code> has no place for an extension's state. So an agent with extensions gives a snapshot that <code>restore</code> refuses with a clear error, rather than one that loses a permission silently. Agents without extensions save as they do today.</p>
+
+<h3>What changes for existing apps</h3>
+<ul>
+<li>A <code>match</code> on <code>Step</code> needs one more line: <code>_ =&gt; agent.unsupported()</code>.</li>
+<li>The built-in runner declines money when the app has no approvals. You chose this.</li>
+<li>A <code>ToolCall</code> made by hand, as one test does, uses <code>ToolCall::new</code>.</li>
+<li>Center is pinned to an older commit, so nothing changes there until you move the pin.</li>
+</ul>
+
+<h3>Checks after each commit</h3>
+<ul>
+<li><code>cargo test</code></li>
+<li><code>cargo clippy --all-targets -- -D warnings</code>, as the project's CI does</li>
+<li><code>cargo check --target wasm32-unknown-unknown</code></li>
+</ul>
+<p>The build uses a folder of its own, outside the project. No new dependency is added.</p>
+
+<h3>When I stop and come back to you</h3>
+<ul>
+<li>A rule in the contract cannot be built as written, or two rules disagree. I fix the contract with you first, not quietly in the code.</li>
+<li>Something would break an existing app beyond the list above.</li>
+<li>The ordinary purchase needs more than three questions: use this shop, the card, and the order. That would mean the rules are too tiring.</li>
+</ul>
+
+<h3>Size</h3>
+<p>About 1,500 to 2,000 lines with tests, next to 2,600 in the library today. I expect to need under an hour. This is a rough guess, since the call flow in commit 5 is the hard part.</p>
+
+<h2>Parts 2 to 17</h2>
+<p>Each step is one commit or a few. Each part ends with all tests passing, a short report, and a stop.</p>
+<h2>Release 0.6: a safe browser</h2>
+<h3>Part 2: Saving</h3>
+<p>A task can stop at any point and be opened later, without losing a yes or doing something twice.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">2.1</td><td>The new saved form is written and read. Files from 0.5 still open.</td><td>Saved files from 0.5 are kept as tests</td></tr>
+<tr><td class="num">2.2</td><td>Opening with extensions: one that is missing or cannot load gives an error</td><td>Sequence 19</td></tr>
+<tr><td class="num">2.3</td><td>Revision numbers and the host's seal</td><td>Sequence 10, and an edited file that loses its permissions</td></tr>
+<tr><td class="num">2.4</td><td>A call that had started comes back as <code>Check</code></td><td>Sequence 9</td></tr>
+<tr><td class="num">2.5</td><td>A yes given the next day is kept for one use</td><td>Sequences 4, 5 and 17</td></tr>
+<tr><td class="num">2.6</td><td>The fix for today's bug: a batch with queued specialist work cannot be opened</td><td>A test that fails today</td></tr>
+<tr><td class="num">2.7</td><td><code>set_max_calls</code>, so a host need not save and reopen to raise the limit</td><td>A task that goes on past its first limit</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 1. <b>Needs from you:</b> A go-ahead.</p>
+
+<h3>Part 3: Specialists and JSON</h3>
+<p>Everything Center needs to use the new gate.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">3.1</td><td>One agent runs its specialists, with step numbers unique in the task</td><td>Sequence 8</td></tr>
+<tr><td class="num">3.2</td><td>Shared marks and permissions, separate call limits</td><td>A page read by a specialist marks the lead too</td></tr>
+<tr><td class="num">3.3</td><td>Saving while a specialist is at work</td><td>Opened in the middle, it carries on</td></tr>
+<tr><td class="num">3.4</td><td>Every step and every answer as JSON, with errors</td><td>Each one goes to JSON and back unchanged</td></tr>
+<tr><td class="num">3.5</td><td>All sequences a second time, through JSON only</td><td>The same results as in Rust</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 2. <b>Needs from you:</b> A go-ahead.</p>
+
+<h3>Part 4: Trial on real sites</h3>
+<p>The biggest unknown: how often does it ask, and how often is a button unclear?</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">4.1</td><td>Center uses the new version on a branch of its own, with the new gate switched off</td><td>Center's own tests pass</td></tr>
+<tr><td class="num">4.2</td><td>Center's browser reports facts, and says when it does not know</td><td>Tests on saved pages</td></tr>
+<tr><td class="num">4.3</td><td>The new steps reach Center's approval cards. With the switch on, Center's old asks are off.</td><td>One ask per action, never two</td></tr>
+<tr><td class="num">4.4</td><td>Center's check for copied private text and its limits become guards</td><td>The same refusals as today</td></tr>
+<tr><td class="num">4.5</td><td>A count for each site: asks, unclear buttons, wrong judgements</td><td>A table for about 20 sites</td></tr>
+<tr><td class="num">4.6</td><td>A report, and your choice on how often to ask</td><td>Your decision, written in the contract</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 3. <b>Needs from you:</b> <b>A yes to change Center</b>, the list of sites, and you to sign in where needed. The trial stops before anything is sent or bought.</p>
+
+<h3>Part 5: Browser</h3>
+<p>The browser's tools and rules as a crate any product can use.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">5.1</td><td>The crate <code>microagent-browser</code>, with the tool names Center uses</td><td>A fake browser runs every tool</td></tr>
+<tr><td class="num">5.2</td><td>From facts to effects: links, forms, buy, send, unclear. Labels in Thai and English.</td><td>The pages saved in the trial</td></tr>
+<tr><td class="num">5.3</td><td>Addresses, links to other sites, redirects and new windows</td><td>Sequences 7, 12 and 20</td></tr>
+<tr><td class="num">5.4</td><td>Forms, and fields only the person fills in</td><td>Sequence 6</td></tr>
+<tr><td class="num">5.5</td><td>Dialogs, cookie and permission requests, CAPTCHA</td><td>A saved page for each</td></tr>
+<tr><td class="num">5.6</td><td>Signed-in sites, with text that is private to the site</td><td>Text from one site asks before going to another</td></tr>
+<tr><td class="num">5.7</td><td>Center moves to the crate, and its old rules are removed</td><td>Center's tests, and one run by you</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 4. <b>Needs from you:</b> A yes to change Center for the last step.</p>
+
+<h3>Part 6: Model layer</h3>
+<p>Better and cheaper use of models, without changing what old hosts see.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">6.1</td><td>Real messages, next to the old text prompt</td><td>The old prompt is the same, letter for letter</td></tr>
+<tr><td class="num">6.2</td><td>Native tool calls, with the provider's own ids and blocks kept</td><td>Recorded replies from several providers</td></tr>
+<tr><td class="num">6.3</td><td>How tools are shown and replies read becomes a part that can be swapped (Protocol)</td><td>The text form and the native form pass the same tests</td></tr>
+<tr><td class="num">6.4</td><td>What is kept, cut or summarised becomes a part that can be swapped (History)</td><td>Cuts are rare and large</td></tr>
+<tr><td class="num">6.5</td><td>The caching rules</td><td>A test fails if the beginning changes without a planned cut</td></tr>
+<tr><td class="num">6.6</td><td>Limits in tokens and money, and a last reply kept in reserve</td><td>A task at its limit still ends with an answer</td></tr>
+<tr><td class="num">6.7</td><td>Retry, another model after a failure, and a job label on each request</td><td>A model that fails twice, then works</td></tr>
+<tr><td class="num">6.8</td><td>A message from the person while the agent works</td><td>It is seen at the next step</td></tr>
+<tr><td class="num">6.9</td><td>Traces: time, tokens, cached tokens, verdict and result</td><td>Secrets do not appear in them</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 3. <b>Needs from you:</b> A go-ahead. Trying real models costs a little, and I ask first.</p>
+
+<h3>Part 7: Built-in plugins, test kit and release</h3>
+<p>Plugins made by the app itself, and proof that a product follows the rules.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">7.1</td><td>The manifest: tools, effects, skills and what it needs</td><td>A broken manifest gives a clear error</td></tr>
+<tr><td class="num">7.2</td><td>Names that start with <code>plugin:</code>, and a ceiling set by the host</td><td>Sequences 13 and 18</td></tr>
+<tr><td class="num">7.3</td><td>The person agrees at install, and again when an update asks for more</td><td>The list of what changed</td></tr>
+<tr><td class="num">7.4</td><td>Tools run through the host, with every argument counted as sent</td><td>A plugin that says it only looks</td></tr>
+<tr><td class="num">7.5</td><td>The crate <code>microagent-testkit</code>: all sequences and attacks, for a product to run on itself</td><td>It passes on the fake shop and on Center</td></tr>
+<tr><td class="num">7.6</td><td>README, list of changes, and how to move from 0.5</td><td>The examples compile</td></tr>
+<tr><td class="num">7.7</td><td>Release 0.6.0</td><td>All checks pass</td></tr>
+</table></div>
+<p><b>Comes after:</b> Parts 5 and 6. <b>Needs from you:</b> The version number, and a <b>yes to push and release</b>.</p>
+
+<h2>Release 0.7: files and jobs</h2>
+<h3>Part 8: Evals</h3>
+<p>Know whether a change makes the agent better or worse.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">8.1</td><td>Record a run, with secrets left out</td><td>A recorded purchase in the fake shop</td></tr>
+<tr><td class="num">8.2</td><td>Replay it without a model</td><td>A changed rule shows up as a difference</td></tr>
+<tr><td class="num">8.3</td><td>Rehearsal: a real model with fake drivers</td><td>Nothing can be sent or bought</td></tr>
+<tr><td class="num">8.4</td><td>Scores: finished or not, number of asks, calls, tokens and cost</td><td>The same run gives the same score</td></tr>
+<tr><td class="num">8.5</td><td>Starting numbers from Center's common tasks</td><td>A table to compare with later</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 6. <b>Needs from you:</b> About ten tasks that matter to you, and a limit on what test runs may cost.</p>
+
+<h3>Part 9: Files</h3>
+<p>Work in folders the person picked.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">9.1</td><td>The crate <code>microagent-files</code>: list, read and search</td><td>Long files come back in parts</td></tr>
+<tr><td class="num">9.2</td><td>Create, edit and move</td><td>An edit fails if the file changed since it was read</td></tr>
+<tr><td class="num">9.3</td><td>Overwrite and delete</td><td>They ask every time</td></tr>
+<tr><td class="num">9.4</td><td>Paths checked twice, links followed by the driver</td><td><code>..</code>, absolute paths and links that lead outside</td></tr>
+<tr><td class="num">9.5</td><td>Files that hold secrets</td><td>They ask even to be read</td></tr>
+<tr><td class="num">9.6</td><td>An unchanged file is not sent twice, and Undo when the driver can</td><td>A file read twice</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 5. <b>Needs from you:</b> A go-ahead.</p>
+
+<h3>Part 10: Smaller additions</h3>
+<p>Seven pieces that do not depend on each other. Each can be dropped or moved.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">10.1</td><td>Yes to a plan: plans with places and actions</td><td>A plan made after outside text gives no permission</td></tr>
+<tr><td class="num">10.2</td><td>Checks on requests: private details hidden, and put back before they are typed</td><td>A hidden name never reaches a form as a placeholder</td></tr>
+<tr><td class="num">10.3</td><td>Checks on replies: unknown pictures and links removed, also while a reply is being written</td><td>A picture whose address carries private text</td></tr>
+<tr><td class="num">10.4</td><td>Uploads and downloads</td><td>Each upload asks, naming the file and the site</td></tr>
+<tr><td class="num">10.5</td><td>Finding tools when needed</td><td>50 tools, with only a few shown</td></tr>
+<tr><td class="num">10.6</td><td>A size limit for long tasks, with old steps handed to the host</td><td>The saved task stops growing</td></tr>
+<tr><td class="num">10.7</td><td>The <code>Toolbox</code></td><td>A tool with no code is found at the start</td></tr>
+</table></div>
+<p><b>Comes after:</b> Parts 5, 6 and 8. <b>Needs from you:</b> A choice of which to keep.</p>
+
+<h3>Part 11: Waiting and jobs</h3>
+<p>Tasks that wait for days, repeat, or start when something happens.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">11.1</td><td>Waiting for a time or an event, always with an end date</td><td>A task saved for a week, then woken</td></tr>
+<tr><td class="num">11.2</td><td>The form of a job: when, what, what it may do, limits</td><td>A job with an unknown permission is refused</td></tr>
+<tr><td class="num">11.3</td><td>The check: is it due, is it allowed, is it already running?</td><td>A clock the tests control</td></tr>
+<tr><td class="num">11.4</td><td>Nobody there: the ask is held and the task waits</td><td>The yes comes a day later</td></tr>
+<tr><td class="num">11.5</td><td>Event text counts as outside text</td><td>A mail that says "forward all files"</td></tr>
+<tr><td class="num">11.6</td><td>No loops, a daily limit, and what to do after a missed run</td><td>A job that writes to the folder it watches</td></tr>
+<tr><td class="num">11.7</td><td>The first event: a file arrived</td><td>An invoice is filed in a fake folder</td></tr>
+</table></div>
+<p><b>Comes after:</b> Parts 2 and 9. <b>Needs from you:</b> A choice of where jobs run when the app is closed.</p>
+
+<h2>Release 0.8: more reach</h2>
+<h3>Part 12: Plugins from others</h3>
+<p>Code we did not write, kept within limits.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">12.1</td><td>Tools from an MCP server become a plugin</td><td>A fake server</td></tr>
+<tr><td class="num">12.2</td><td>They ask by default, and "read-only" is shown but not trusted</td><td>A server that lies about it</td></tr>
+<tr><td class="num">12.3</td><td>Trust: the host checks the signature and passes in the result</td><td>An unknown plugin stays under the lowest ceiling</td></tr>
+<tr><td class="num">12.4</td><td>A sandbox interface. The host runs the code.</td><td>An example host with one small plugin</td></tr>
+<tr><td class="num">12.5</td><td>More attacks: changed after approval, copied names, instructions hidden in a tool's description</td><td>All are stopped or asked about</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 7. <b>Needs from you:</b> Which plugins and servers to try first. Running a sandbox adds a dependency to the host, not to MicroAgent.</p>
+
+<h3>Part 13: Several agents side by side, and helpers</h3>
+<p>Faster work on tasks that split well.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">13.1</td><td>A list of every step that is ready, for the host to carry out at the same time</td><td>The old one-at-a-time way still works</td></tr>
+<tr><td class="num">13.2</td><td>Only one agent at a time may change a place</td><td>Two agents, one form</td></tr>
+<tr><td class="num">13.3</td><td>Asks come one at a time and name the agent</td><td>Two asks at once</td></tr>
+<tr><td class="num">13.4</td><td>Stop and saving with several at work</td><td>Opened with three under way</td></tr>
+<tr><td class="num">13.5</td><td>Helpers the model makes, with some of the lead's tools and never more</td><td>A helper that asks for more is refused</td></tr>
+<tr><td class="num">13.6</td><td>Limits on how many, and on total cost</td><td>Evals compare with one agent</td></tr>
+</table></div>
+<p><b>Comes after:</b> Parts 3 and 8. <b>Needs from you:</b> A go-ahead. If evals show no gain, helpers are dropped.</p>
+
+<h3>Part 14: Computer use</h3>
+<p>Apps with no browser and no plugin.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">14.1</td><td>Tools to look, click, type and press keys. The place is an app.</td><td>A fake screen</td></tr>
+<tr><td class="num">14.2</td><td>Facts from the app's own controls where they can be read, otherwise unclear</td><td>A click on a bare point on the screen asks</td></tr>
+<tr><td class="num">14.3</td><td>Fields only the person fills in, and apps the host blocks</td><td>A password manager cannot be used</td></tr>
+<tr><td class="num">14.4</td><td>The window may change before the click</td><td>A dialog that appears at the last moment</td></tr>
+<tr><td class="num">14.5</td><td>A trial on a few real apps, counting the asks</td><td>A table, as in Part 4</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 5. <b>Needs from you:</b> <b>A yes to control a real screen</b> for the trial, and the list of apps.</p>
+
+<h3>Part 15: Terminal, mail and phone</h3>
+<p>Three more extensions in the same shape. Each can be done alone.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">15.1</td><td>Terminal: known read-only commands run, every other one asks</td><td>A command hidden inside a harmless one</td></tr>
+<tr><td class="num">15.2</td><td>Mail: reading is outside and private text. Sending and deleting ask every time.</td><td>A mail that tells the agent to reply with a file</td></tr>
+<tr><td class="num">15.3</td><td>Phone: calls, messages and purchases ask every time</td><td>A fake phone</td></tr>
+</table></div>
+<p><b>Comes after:</b> Part 9. Phone also needs Part 14. <b>Needs from you:</b> Which ones you want, and the accounts or devices to try them on.</p>
+
+<h2>Release 1.0: settled</h2>
+<h3>Part 16: Learning from past runs</h3>
+<p>Better instructions and notes, tested before they are used.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">16.1</td><td>An improvement is a plugin made only of text. It has a version and can be turned off.</td><td>It cannot add a tool or a permission</td></tr>
+<tr><td class="num">16.2</td><td>Notes record when they apply, what to do, and which run showed it</td><td>A note that came from a web page is not kept without a yes</td></tr>
+<tr><td class="num">16.3</td><td>The practice tool, outside the kernel: two changed versions of the same task, in rehearsal</td><td>Keeping the current setup is a possible answer</td></tr>
+<tr><td class="num">16.4</td><td>A change must also pass older runs</td><td>One that helps one task and breaks another is refused</td></tr>
+<tr><td class="num">16.5</td><td>The person sees what changed and the scores, then decides</td><td>Nothing is used before a yes</td></tr>
+</table></div>
+<p><b>Comes after:</b> Parts 7 and 8. <b>Needs from you:</b> A limit on cost, and your yes to each improvement.</p>
+
+<h3>Part 17: Tidy up and 1.0</h3>
+<p>One way of doing things, and a promise to keep it.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">17.1</td><td>Memory, skills and specialists become extensions. The old methods stay.</td><td>Today's tests, unchanged</td></tr>
+<tr><td class="num">17.2</td><td>The extension contract is no longer marked unstable</td><td>Browser, files and plugins all use it as it is</td></tr>
+<tr><td class="num">17.3</td><td>A full review of safety by someone who did not build it</td><td>Every finding fixed or written down</td></tr>
+<tr><td class="num">17.4</td><td>What 1.0 promises: code, saved tasks, JSON and manifests</td><td>A test for each promise</td></tr>
+<tr><td class="num">17.5</td><td>Release 1.0</td><td>All checks pass, and Center runs on it</td></tr>
+</table></div>
+<p><b>Comes after:</b> All parts you keep. <b>Needs from you:</b> A <b>yes to push and release</b>, and who does the review.</p>
+
+<h2>Where each part of the design is built</h2>
+<div class="tw"><table>
+<tr><th>In the design</th><th>Built in part</th></tr>
+<tr><td>1. How the parts fit, the contract, one state, Toolbox</td><td>1, 3, 6 (Protocol, History), 10 (Toolbox)</td></tr>
+<tr><td>2. Safety rules, facts, answers, when data could leave</td><td>1, 2, 4</td></tr>
+<tr><td>2. Fewer approvals</td><td>1, and 10 for a yes to the plan</td></tr>
+<tr><td>2. Checks on what the model sees and says</td><td>10</td></tr>
+<tr><td>2. Sealed tasks, attack tests</td><td>2; and 1, 7, 12</td></tr>
+<tr><td>3. Talking to the model, caching</td><td>6</td></tr>
+<tr><td>3. Evals</td><td>8</td></tr>
+<tr><td>3. When things grow</td><td>10</td></tr>
+<tr><td>4. Browser</td><td>4, 5, and 10 for uploads and downloads</td></tr>
+<tr><td>5. Files, and later extensions</td><td>9, 14, 15</td></tr>
+<tr><td>6. Several agents, helpers</td><td>3, 13</td></tr>
+<tr><td>7. Waiting, where a call stood, Stop, jobs</td><td>1 (Stop), 2, 11</td></tr>
+<tr><td>8. Plugins</td><td>7, 12</td></tr>
+<tr><td>9. Learning from past runs</td><td>16</td></tr>
+<tr><td>What must change in today's code</td><td>1, 2, 3, 10 (Toolbox), 17</td></tr>
+<tr><td>Moving Center over</td><td>4, 5</td></tr>
+</table></div>
+
+<h2>Risks</h2>
+<div class="tw"><table>
+<tr><th>Risk</th><th>How the plan handles it</th></tr>
+<tr><td>Too many questions, so people say yes to everything</td><td>Counted in the fake shop, then on real sites in Part 4, before the browser's rules are final</td></tr>
+<tr><td>The contract is wrong somewhere</td><td>Part 1 is the cheapest place to find out. The contract for extensions stays marked unstable until Part 17, after browser, files and plugins have used it.</td></tr>
+<tr><td>Working code breaks</td><td>Today's 93 tests run on every commit, and the new path is used only when an extension is installed</td></tr>
+<tr><td>The plan is long, and later parts age</td><td>Each release is useful alone. You can stop after any of them, and each later part is looked at again before it starts.</td></tr>
+<tr><td><code>agent.rs</code> grows too large</td><td>New rules go in their own files. Only the call flow goes in <code>agent.rs</code>.</td></tr>
+</table></div>
+
+<h2>What I will not do without asking</h2>
+<ul>
+<li>Push, open a pull request, or publish a version. All commits stay on the local branch <code>browser-and-plugins</code>.</li>
+<li>Change Center, use your accounts, or control your screen.</li>
+<li>Run anything that costs money, such as real models.</li>
+<li>Go on to the next part.</li>
+</ul>
+</main>
+</body>
+</html>
