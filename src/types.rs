@@ -5,7 +5,10 @@ use std::fmt;
 use serde_json::Value;
 
 use crate::agent::Attachment;
-use crate::gate::{Answer, Judged, Marks};
+use crate::extension::Extension;
+use crate::gate::{Answer, Grant, Judged, Marks, Rules};
+use crate::recipe::Specialist;
+use crate::skill::Skill;
 
 /// Which agent a step belongs to: 0 is the lead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -117,6 +120,67 @@ impl Input {
 
     pub fn attach(mut self, file: Attachment, marks: Marks) -> Input {
         self.attachments.push((file, Some(marks)));
+        self
+    }
+}
+
+/// What [`crate::Agent::open`] needs besides the snapshot: everything that is the host's, not the
+/// task's.
+#[non_exhaustive]
+pub struct Reopen {
+    pub extensions: Vec<Box<dyn Extension>>,
+    pub rules: Rules,
+    /// The permissions the person gave with "always", as the host stored them.
+    pub always: Vec<Grant>,
+    pub specialists: Vec<Specialist>,
+    pub skills: Vec<Skill>,
+    /// Extensions the host leaves out on purpose. Their saved state is kept and written back.
+    pub without: Vec<String>,
+    /// The host checked its seal on the snapshot, and it is intact. Without it, permissions, kept
+    /// yeses, known addresses and the plan's approval are dropped, and everything counts as
+    /// outside and private.
+    pub sealed: bool,
+    /// The newest revision the host knows of. An older snapshot is refused.
+    pub latest: Option<u64>,
+}
+
+impl Reopen {
+    pub fn new(extensions: Vec<Box<dyn Extension>>) -> Reopen {
+        Reopen { extensions, rules: Rules::default(), always: Vec::new(), specialists: Vec::new(), skills: Vec::new(), without: Vec::new(), sealed: false, latest: None }
+    }
+
+    pub fn rules(mut self, rules: Rules) -> Reopen {
+        self.rules = rules;
+        self
+    }
+
+    pub fn always(mut self, always: Vec<Grant>) -> Reopen {
+        self.always = always;
+        self
+    }
+
+    pub fn specialists(mut self, specialists: Vec<Specialist>) -> Reopen {
+        self.specialists = specialists;
+        self
+    }
+
+    pub fn skills(mut self, skills: Vec<Skill>) -> Reopen {
+        self.skills = skills;
+        self
+    }
+
+    pub fn without(mut self, names: &[&str]) -> Reopen {
+        self.without = names.iter().map(|n| (*n).to_owned()).collect();
+        self
+    }
+
+    pub fn sealed(mut self, sealed: bool) -> Reopen {
+        self.sealed = sealed;
+        self
+    }
+
+    pub fn latest(mut self, revision: u64) -> Reopen {
+        self.latest = Some(revision);
         self
     }
 }

@@ -160,6 +160,18 @@ impl Extension for Browser {
         }
     }
 
+    fn save(&self) -> Value {
+        json!({"site": self.site})
+    }
+
+    fn load(&mut self, saved_by: &str, state: &Value) -> Result<(), String> {
+        if !saved_by.starts_with("0.") {
+            return Err(format!("cannot read state saved by version {saved_by}"));
+        }
+        self.site = state["site"].as_str().unwrap_or("").to_owned();
+        Ok(())
+    }
+
     fn absorb(&mut self, call: &ToolCall, out: ToolOutput) -> ToolOutput {
         // Opening a page, or following a link, moves to the call's place.
         if let Some(j) = &call.judged {

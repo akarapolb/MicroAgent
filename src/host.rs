@@ -58,6 +58,12 @@ pub trait Host {
         true
     }
 
+    /// Only after [`Agent::open`]: a call that may have happened before the task was saved. Find
+    /// out what became of it. By default nobody knows, and the model is told to look first.
+    fn check(&mut self, _call: &ToolCall) -> Ended {
+        Ended::Unknown
+    }
+
     /// The model asked the person a question (only when the agent was given
     /// [`Agent::with_questions`]). Return their answer, or `None` when they cannot be asked right
     /// now; the model is then told to carry on with its best judgement.
@@ -142,6 +148,10 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -
             Step::Approve(a) => {
                 let answer = host.approve(&a);
                 agent.decide(a.id, answer).unwrap_or_else(|_| agent.decide(a.id, Answer::No).unwrap_or_else(|_| agent.unsupported()))
+            }
+            Step::Check(call) => {
+                let ended = host.check(&call);
+                agent.settle(call.id, ended).unwrap_or_else(|_| agent.unsupported())
             }
             Step::HandOver(h) => {
                 let ended = host.hand_over(&h);

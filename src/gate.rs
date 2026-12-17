@@ -503,6 +503,121 @@ pub(crate) fn offers(level: Level, j: &Judgement) -> Vec<Answer> {
     out
 }
 
+// ---- JSON, for snapshots and for hosts in other languages ----
+
+pub(crate) fn sends_json(s: &Sends) -> Value {
+    match s {
+        Sends::Nothing => Value::Null,
+        Sends::Text(t) => Value::String(t.clone()),
+        Sends::NotKnown => Value::Bool(false),
+    }
+}
+
+pub(crate) fn sends_from(v: &Value) -> Sends {
+    match v {
+        Value::Null => Sends::Nothing,
+        Value::String(t) => Sends::Text(t.clone()),
+        _ => Sends::NotKnown,
+    }
+}
+
+pub(crate) fn effects_json(e: &[Effect]) -> Value {
+    Value::Array(e.iter().map(|e| Value::String(e.name().into())).collect())
+}
+
+pub(crate) fn effects_from(v: &Value) -> Vec<Effect> {
+    v.as_array().into_iter().flatten().map(|e| Effect::from_name(e.as_str().unwrap_or(""))).collect()
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect()
+}
+
+pub(crate) fn level_name(l: Level) -> &'static str {
+    match l {
+        Level::Free => "free",
+        Level::Ask => "ask",
+        Level::EveryTime => "every_time",
+        Level::HandOver => "hand_over",
+        Level::Refuse => "refuse",
+    }
+}
+
+/// An unknown level reads as the strictest, so a damaged text cannot loosen anything.
+pub(crate) fn level_from(v: &Value) -> Level {
+    match v.as_str().unwrap_or("") {
+        "free" => Level::Free,
+        "ask" => Level::Ask,
+        "every_time" => Level::EveryTime,
+        "hand_over" => Level::HandOver,
+        _ => Level::Refuse,
+    }
+}
+
+pub(crate) fn judgement_json(j: &Judgement) -> Value {
+    serde_json::json!({
+        "title": j.title, "place": j.place, "effects": effects_json(&j.effects),
+        "facts": j.facts.iter().map(|f| serde_json::json!({"name": f.name, "value": f.value})).collect::<Vec<_>>(),
+        "sends": sends_json(&j.sends), "secret": j.secret,
+    })
+}
+
+pub(crate) fn judgement_from(v: &Value) -> Judgement {
+    let text = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+    Judgement {
+        title: text("title"),
+        effects: effects_from(&v["effects"]),
+        place: text("place"),
+        facts: v["facts"].as_array().into_iter().flatten().map(|f| Fact { name: f["name"].as_str().unwrap_or("").into(), value: f["value"].as_str().unwrap_or("").into() }).collect(),
+        sends: sends_from(&v["sends"]),
+        secret: strings(&v["secret"]),
+    }
+}
+
+pub(crate) fn judged_json(j: &Judged) -> Value {
+    serde_json::json!({
+        "extension": j.extension, "tool": j.tool, "judgement": judgement_json(&j.judgement),
+        "inspected": j.inspected, "level": level_name(j.verdict.level), "why": j.verdict.why,
+    })
+}
+
+pub(crate) fn judged_from(v: &Value) -> Judged {
+    Judged {
+        extension: v["extension"].as_str().unwrap_or("").into(),
+        tool: v["tool"].as_str().unwrap_or("").into(),
+        judgement: judgement_from(&v["judgement"]),
+        inspected: v["inspected"].clone(),
+        verdict: Verdict { level: level_from(&v["level"]), why: v["why"].as_str().unwrap_or("").into() },
+    }
+}
+
+pub(crate) fn marks_json(m: &Marks) -> Value {
+    let private = match &m.private {
+        Private::No => Value::Bool(false),
+        Private::Yes => Value::Bool(true),
+        Private::Within(p) => serde_json::json!(p),
+    };
+    serde_json::json!({"outside": m.outside, "private": private})
+}
+
+/// Missing or damaged marks read as both outside and private.
+pub(crate) fn marks_from(v: &Value) -> Marks {
+    let private = match &v["private"] {
+        Value::Bool(false) => Private::No,
+        Value::Array(_) => Private::Within(strings(&v["private"])),
+        _ => Private::Yes,
+    };
+    Marks { outside: v["outside"].as_bool().unwrap_or(true), private }
+}
+
+pub(crate) fn grant_json(g: &Grant) -> Value {
+    serde_json::json!({"extension": g.extension, "place": g.place, "effects": effects_json(&g.effects), "always": g.always})
+}
+
+pub(crate) fn grant_from(v: &Value) -> Grant {
+    Grant::new(v["extension"].as_str().unwrap_or(""), v["place"].as_str().unwrap_or(""), &effects_from(&v["effects"]), v["always"].as_bool().unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,5 +734,21 @@ mod tests {
         assert!(!same(&a, &renamed), "the title is compared too");
         let bare = j(&[Effect::Unclear]);
         assert!(!same(&bare, &bare.clone()), "without facts two calls cannot be told apart");
+    }
+
+    #[test]
+    fn judgements_and_marks_survive_json() {
+        let j = j(&[Effect::Buy, Effect::Look]).fact("Total", "100").sends(Sends::Text("x".into())).secret(&["Card"]);
+        assert_eq!(judgement_from(&judgement_json(&j)), j);
+        for s in [Sends::Nothing, Sends::NotKnown, Sends::Text(String::new())] {
+            assert_eq!(sends_from(&sends_json(&s)), s);
+        }
+        for m in [Marks::none(), Marks::both(), Marks::private_to("a"), Marks::outside()] {
+            assert_eq!(marks_from(&marks_json(&m)), m);
+        }
+        assert_eq!(marks_from(&Value::Null), Marks::both(), "missing marks are the careful ones");
+        assert_eq!(level_from(&Value::Null), Level::Refuse);
+        let g = Grant::new("browser", "https://shop.test", &[Effect::Act], true);
+        assert_eq!(grant_from(&grant_json(&g)), g);
     }
 }

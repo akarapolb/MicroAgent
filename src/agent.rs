@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::extension::{Context, Extension, Proposed};
 use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, Marks, Rules, Sends, Verdict};
 use crate::marks::{addresses_in, Seen};
+use crate::types::Reopen;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
 use crate::skill::Skill;
@@ -214,6 +215,10 @@ pub enum Step {
     /// Only with extensions: this part is the person's to do, such as typing a card number. Let
     /// them, then call [`Agent::handed`].
     HandOver(HandOver),
+    /// Only after [`Agent::open`]: this call had been handed to the host when the task was saved,
+    /// so it may have happened. Find out, then give its result, or call [`Agent::settle`]. It is
+    /// never run a second time by itself.
+    Check(ToolCall),
 }
 
 /// Why a task ended.
@@ -344,6 +349,7 @@ enum Phase {
     Inspect(Inspect),
     Approve(Approval),
     HandOver(HandOver),
+    Check(ToolCall),
 }
 
 /// One task in progress. Make one per task, or, with [`Config::chat`], one per conversation (see
@@ -413,6 +419,12 @@ pub struct Agent {
     batch_stop: bool,
     /// The call that was under way when the task was stopped, until the host settles it.
     unsettled: Option<ToolCall>,
+    /// Goes up with every step, so a host can tell an old snapshot from a new one.
+    revision: u64,
+    /// Yeses kept for one use after a restore: the extension, the tool and what was approved.
+    kept: Vec<(String, String, Judgement)>,
+    /// The saved state of extensions the host left out on purpose, written back unchanged.
+    ext_saved: Vec<(String, Value)>,
 }
 
 /// An extension's call in progress.
@@ -427,6 +439,8 @@ struct Open {
     /// What the person said yes to, if they did.
     approved: Option<Judgement>,
     changes: u32,
+    /// It came back from a snapshot: the page it was judged on is probably gone.
+    restored: bool,
 }
 
 enum Action {
@@ -483,6 +497,9 @@ impl Agent {
             rest: Vec::new(),
             batch_stop: false,
             unsettled: None,
+            revision: 0,
+            kept: Vec::new(),
+            ext_saved: Vec::new(),
         }
     }
 
@@ -684,6 +701,7 @@ impl Agent {
     }
 
     fn start_marked(&mut self, task: &str, context: &str, attachments: Vec<Attachment>, marks: Option<Marks>) -> Step {
+        self.revision += 1;
         self.task = task.trim().to_owned();
         self.context = context.trim().to_owned();
         self.attachments = attachments;
@@ -706,6 +724,7 @@ impl Agent {
 
     /// The person's answer to a [`Step::Question`].
     pub fn answer(&mut self, text: &str) -> Step {
+        self.revision += 1;
         if !matches!(self.phase, Phase::Question(_)) {
             return self.resume();
         }
@@ -723,6 +742,7 @@ impl Agent {
     /// message's. Returns the first step, always a [`Step::Ask`]; before [`Agent::start`] it is the
     /// start; while the agent is busy, or without `Config::chat`, it is the step it is waiting on.
     pub fn say(&mut self, text: &str, context: &str) -> Step {
+        self.revision += 1;
         if matches!(self.phase, Phase::Idle) && self.cfg.chat {
             return self.start(text, context);
         }
@@ -745,6 +765,7 @@ impl Agent {
         self.batch_done.clear();
         self.batch_reply.clear();
         self.grants.retain(|g| g.always);
+        self.kept.clear();
         self.open = None;
         self.rest.clear();
         self.batch_stop = false;
@@ -778,6 +799,7 @@ impl Agent {
 
     /// Gives the model's text. Returns the next step.
     pub fn reply(&mut self, text: &str) -> Step {
+        self.revision += 1;
         if !matches!(self.phase, Phase::Model) {
             return self.resume();
         }
@@ -801,6 +823,7 @@ impl Agent {
 
     /// The person's answer to a [`Step::Plan`].
     pub fn approve_plan(&mut self, yes: bool) -> Step {
+        self.revision += 1;
         if !matches!(self.phase, Phase::PlanApproval) {
             return self.resume();
         }
@@ -817,7 +840,8 @@ impl Agent {
 
     /// The output of a [`Step::Run`], with the call's `id`.
     pub fn result(&mut self, id: u32, out: ToolOutput) -> Step {
-        let Phase::Tool(call) = self.phase.clone() else {
+        self.revision += 1;
+        let (Phase::Tool(call) | Phase::Check(call)) = self.phase.clone() else {
             return self.resume();
         };
         if call.id != id {
@@ -901,6 +925,7 @@ impl Agent {
     /// that changed what a picture may show (a new rule about what must not leave the device), or
     /// that keeps its snapshots small. Later results bring pictures as before.
     pub fn forget_pictures(&mut self) {
+        self.revision += 1;
         for t in &mut self.turns {
             if let Turn::Result(_, pics) = t {
                 for p in pics {
@@ -935,6 +960,7 @@ impl Agent {
     /// The summary the model wrote for a [`Step::Summarize`]. The summarised steps are dropped
     /// from the history and the summary is shown in their place.
     pub fn summary(&mut self, text: &str) -> Step {
+        self.revision += 1;
         let Phase::Summarize(n) = self.phase else {
             return self.resume();
         };
@@ -951,6 +977,7 @@ impl Agent {
 
     /// The summary could not be made. The old steps are dropped instead, and the task goes on.
     pub fn summary_failed(&mut self) -> Step {
+        self.revision += 1;
         let Phase::Summarize(n) = self.phase else {
             return self.resume();
         };
@@ -964,6 +991,7 @@ impl Agent {
     /// model back to work with `why` as the latest result. Only works right after [`Step::Done`]
     /// with [`Stop::Done`]; anything else returns the current step unchanged.
     pub fn reject_final(&mut self, why: &str) -> Step {
+        self.revision += 1;
         let ended_well = matches!(&self.phase, Phase::Done(o) if o.stop == Stop::Done);
         if !ended_well {
             return self.resume();
@@ -975,14 +1003,16 @@ impl Agent {
 
     /// The model call itself failed (network, key, quota). Ends the task.
     pub fn fail(&mut self, why: &str) -> Step {
+        self.revision += 1;
         self.finish(Stop::Failed(why.to_owned()), String::new())
     }
 
     /// Ends the task now, for example when the person presses Stop. It never waits: a call that was
     /// handed over and not yet answered is in [`Outcome::unsettled`]. Permissions for the task end.
     pub fn stop(&mut self) -> Step {
+        self.revision += 1;
         let under_way = match &self.phase {
-            Phase::Tool(c) => Some(c.clone()),
+            Phase::Tool(c) | Phase::Check(c) => Some(c.clone()),
             Phase::HandOver(h) => {
                 let mut c = self.open_call(h.id);
                 c.judged = Some(h.judged.clone());
@@ -1022,6 +1052,7 @@ impl Agent {
             Phase::Inspect(s) => Step::Inspect(s),
             Phase::Approve(a) => Step::Approve(a),
             Phase::HandOver(h) => Step::HandOver(h),
+            Phase::Check(c) => Step::Check(c),
         }
     }
 
@@ -1191,6 +1222,8 @@ impl Agent {
             self.turns.push(told(format!("That task ended: {}.", stop.label())));
         }
         let o = Outcome { stop, summary, calls: self.calls, data: std::mem::take(&mut self.final_data), unsettled: None };
+        self.grants.retain(|g| g.always);
+        self.kept.clear();
         self.phase = Phase::Done(o.clone());
         Step::Done(o)
     }
@@ -1254,7 +1287,7 @@ impl Agent {
         let call = self.next_id;
         self.next_id += 1;
         self.trace.push(Event { kind: "call", text: format!("{name} {args}") });
-        self.open = Some(Open { call, ext: Some(ext), tool: name, args, judged: None, approved: None, changes: 0 });
+        self.open = Some(Open { call, ext: Some(ext), tool: name, args, judged: None, approved: None, changes: 0, restored: false });
         self.look_or_judge()
     }
 
@@ -1300,7 +1333,22 @@ impl Agent {
             let text = "Not done: make a plan first; before it, only look.".to_owned();
             return self.end_open(text, false);
         }
+        let asks = matches!(verdict.level, Level::Ask | Level::EveryTime);
+        // A yes kept from before a restore: used up by the first call that is exactly the same.
+        if asks {
+            if let Some(i) = self.kept.iter().position(|(e, t, j)| *e == judged.extension && *t == judged.tool && gate::same(j, &judged.judgement)) {
+                self.kept.remove(i);
+                return self.run_open();
+            }
+        }
+        // The same thing asked about again, and different: the kept yes no longer stands.
+        self.kept.retain(|(e, _, j)| !(*e == judged.extension && j.title == judged.judgement.title && j.place == judged.judgement.place));
         let kept = open.approved.as_ref().is_some_and(|a| gate::same(a, &judged.judgement));
+        if asks && !kept && open.restored {
+            if let Some(yes) = open.approved.clone() {
+                return self.keep_for_later(yes);
+            }
+        }
         match verdict.level {
             Level::Free => self.run_open(),
             Level::Ask if gate::permitted(&self.grants, &judged) => self.run_open(),
@@ -1328,6 +1376,15 @@ impl Agent {
                 self.end_open(text, true)
             }
         }
+    }
+
+    /// After a restore the page was not as it was when the person said yes: the yes is kept for one
+    /// use, and the model is told to get back to the same thing.
+    fn keep_for_later(&mut self, yes: Judgement) -> Step {
+        let open = self.open.as_ref().expect("a call is open");
+        let ext = open.ext.map(|i| self.exts[i].info().name).unwrap_or_default();
+        self.kept.push((ext, open.tool.clone(), yes));
+        self.end_open("Not done yet: the page is not as it was when the person said yes. Repeat the steps that lead back to it; the yes holds once, for exactly the same thing.".into(), true)
     }
 
     /// The open call as a [`ToolCall`], with this step's number.
@@ -1370,7 +1427,7 @@ impl Agent {
         let j = Judgement::new(&format!("Remember for later tasks: {note}"), "memory", &[Effect::Change]).fact("Note", &note);
         let why = "Text from outside was read in this task, and this note would be read in every later task.".to_owned();
         let judged = Judged { extension: "microagent".into(), tool: REMEMBER.into(), judgement: j, inspected: Value::Null, verdict: Verdict::new(Level::EveryTime, &why) };
-        self.open = Some(Open { call, ext: None, tool: REMEMBER.into(), args, judged: Some(judged.clone()), approved: None, changes: 0 });
+        self.open = Some(Open { call, ext: None, tool: REMEMBER.into(), args, judged: Some(judged.clone()), approved: None, changes: 0, restored: false });
         let a = Approval { id: self.take_id(), call, agent: AgentId(0), judged, why, offers: vec![Answer::Once, Answer::No] };
         self.phase = Phase::Approve(a.clone());
         Step::Approve(a)
@@ -1412,6 +1469,7 @@ impl Agent {
 
     /// The facts for a [`Step::Inspect`], or why the host could not look.
     pub fn facts(&mut self, id: u32, facts: Result<Value, String>) -> Result<Step, AgentError> {
+        self.revision += 1;
         let Phase::Inspect(s) = &self.phase else {
             return Err(AgentError::WrongStep);
         };
@@ -1420,12 +1478,16 @@ impl Agent {
         }
         Ok(match facts {
             Ok(v) => self.judge_open(v),
-            Err(why) => self.end_open(format!("Not done: the app could not look ({why})."), false),
+            Err(why) => match self.open.as_ref().filter(|o| o.restored).and_then(|o| o.approved.clone()) {
+                Some(yes) => self.keep_for_later(yes),
+                None => self.end_open(format!("Not done: the app could not look ({why})."), false),
+            },
         })
     }
 
     /// The person's answer to a [`Step::Approve`]. Only an answer the step offered is taken.
     pub fn decide(&mut self, id: u32, answer: Answer) -> Result<Step, AgentError> {
+        self.revision += 1;
         let Phase::Approve(a) = self.phase.clone() else {
             return Err(AgentError::WrongStep);
         };
@@ -1441,6 +1503,7 @@ impl Agent {
             if let Some(o) = self.open.as_mut() {
                 o.approved = None;
             }
+            self.kept.clear();
             let text = ToolOutput::declined().text;
             return Ok(self.end_open(text, true));
         }
@@ -1458,14 +1521,23 @@ impl Agent {
             let j = &a.judged;
             self.grants.push(Grant::new(&j.extension, &j.judgement.place, &j.judgement.acting(), answer == Answer::Always));
         }
-        if let Some(o) = self.open.as_mut() {
-            o.approved = Some(a.judged.judgement.clone());
+        let restored = match self.open.as_mut() {
+            Some(o) => {
+                o.approved = Some(a.judged.judgement.clone());
+                o.restored
+            }
+            None => false,
+        };
+        if restored {
+            // The page may be gone since the question was asked: look again before acting.
+            return Ok(self.look_or_judge());
         }
         Ok(self.run_open())
     }
 
     /// What became of a [`Step::HandOver`].
     pub fn handed(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
+        self.revision += 1;
         let Phase::HandOver(h) = self.phase.clone() else {
             return Err(AgentError::WrongStep);
         };
@@ -1485,6 +1557,7 @@ impl Agent {
     /// The thing a [`Step::Run`] was for has changed since it was judged, as the driver found just
     /// before acting: it is judged again. A yes holds only if the judgement is the same.
     pub fn changed(&mut self, id: u32) -> Result<Step, AgentError> {
+        self.revision += 1;
         let Phase::Tool(c) = &self.phase else {
             return Err(AgentError::WrongStep);
         };
@@ -1506,9 +1579,27 @@ impl Agent {
         Ok(self.look_or_judge())
     }
 
-    /// What became of the call in [`Outcome::unsettled`], once the host knows. The next task in the
-    /// conversation is told.
-    pub fn settle(&mut self, id: u32, ended: Ended) -> Result<(), AgentError> {
+    /// What became of a call when the host cannot give its result: the call in a [`Step::Check`]
+    /// or an extension's [`Step::Run`], or the one in [`Outcome::unsettled`] after the task ended.
+    pub fn settle(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
+        self.revision += 1;
+        if let Phase::Tool(c) | Phase::Check(c) = self.phase.clone() {
+            if c.id != id {
+                return Err(AgentError::WrongCall);
+            }
+            if matches!(self.phase, Phase::Tool(_)) && !c.from_extension() {
+                return Err(AgentError::WrongStep);
+            }
+            let text = match ended {
+                Ended::Done => format!("It was done: {}.", c.summary),
+                Ended::NotDone => format!("Not done: {}.", c.summary),
+                Ended::Unknown => format!("It is not known whether this happened: {}. Look before doing it again.", c.summary),
+            };
+            self.open = None;
+            self.batch_stop = true;
+            self.trace.push(Event { kind: "result", text: text.clone() });
+            return Ok(self.conclude(c, text, Vec::new()));
+        }
         let Some(c) = self.unsettled.as_ref() else {
             return Err(AgentError::WrongStep);
         };
@@ -1522,17 +1613,38 @@ impl Agent {
             Ended::Unknown => format!("The last task was stopped while this was under way, so it may or may not have happened: {}. Check before doing it again.", c.summary),
         };
         self.turns.push(told(text));
-        Ok(())
+        if let Phase::Done(o) = &mut self.phase {
+            o.unsettled = None;
+        }
+        Ok(self.resume())
     }
 
     /// The careful answer to a step this host does not know: never runs anything, never means yes.
     pub fn unsupported(&mut self) -> Step {
         match self.phase.clone() {
+            Phase::Model => self.fail("the app cannot reach the model"),
+            Phase::Summarize(_) => self.summary_failed(),
+            Phase::PlanApproval => self.approve_plan(false),
+            Phase::Question(_) => self.answer("The person cannot be asked right now. Carry on with your best judgement, or finish and say what is unclear."),
             Phase::Approve(a) => self.decide(a.id, Answer::No).unwrap_or_else(|_| self.resume()),
             Phase::Inspect(s) => self.facts(s.id, Err("this app cannot look".into())).unwrap_or_else(|_| self.resume()),
             Phase::HandOver(h) => self.handed(h.id, Ended::NotDone).unwrap_or_else(|_| self.resume()),
-            _ => self.resume(),
+            Phase::Tool(c) if c.from_extension() => self.settle(c.id, Ended::NotDone).unwrap_or_else(|_| self.resume()),
+            Phase::Tool(c) => self.result(c.id, ToolOutput::error("this app cannot run it")),
+            Phase::Check(c) => self.settle(c.id, Ended::Unknown).unwrap_or_else(|_| self.resume()),
+            Phase::Idle | Phase::Done(_) => self.resume(),
         }
+    }
+
+    /// A number that goes up with every step. Keep the newest one a host has saved, and pass it to
+    /// [`Agent::open`], which refuses anything older.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Raises or lowers the call limit of a task in progress.
+    pub fn set_max_calls(&mut self, n: u32) {
+        self.cfg.max_calls = n;
     }
 
     /// The permissions held now: those for this task, and those that last (`always`), which the
@@ -1543,6 +1655,7 @@ impl Agent {
 
     /// Takes a permission back.
     pub fn revoke(&mut self, grant: &Grant) {
+        self.revision += 1;
         self.grants.retain(|g| g != grant);
     }
 
@@ -2022,15 +2135,17 @@ impl Agent {
             Phase::Model => ("model", Value::Null, Value::Null),
             Phase::Summarize(n) => ("summarize", json!(n), Value::Null),
             Phase::PlanApproval => ("plan", Value::Null, Value::Null),
-            Phase::Tool(c) => ("tool", json!({"id": c.id, "name": c.name, "args": c.args}), Value::Null),
+            Phase::Tool(c) => ("tool", call_json(c), Value::Null),
+            Phase::Check(c) => ("check", call_json(c), Value::Null),
             Phase::Question(q) => ("question", json!(q), Value::Null),
-            Phase::Done(o) => ("done", Value::Null, json!({"stop": o.stop.label(), "failed": matches!(o.stop, Stop::Failed(_)), "summary": o.summary, "data": o.data})),
-            Phase::Inspect(_) => ("inspect", Value::Null, Value::Null),
-            Phase::Approve(_) => ("approve", Value::Null, Value::Null),
-            Phase::HandOver(_) => ("hand_over", Value::Null, Value::Null),
+            Phase::Done(o) => ("done", Value::Null, json!({"stop": o.stop.label(), "failed": matches!(o.stop, Stop::Failed(_)), "summary": o.summary, "data": o.data, "unsettled": o.unsettled.as_ref().map(call_json)})),
+            Phase::Inspect(st) => ("inspect", json!({"id": st.id}), Value::Null),
+            Phase::Approve(a) => ("approve", json!({"id": a.id, "why": a.why, "offers": a.offers.iter().map(|o| o.name()).collect::<Vec<_>>(), "judged": gate::judged_json(&a.judged)}), Value::Null),
+            Phase::HandOver(h) => ("hand_over", json!({"id": h.id, "judged": gate::judged_json(&h.judged)}), Value::Null),
         };
         let mut v = json!({
-            "v": 1, "task": self.task, "context": self.context, "plan": self.plan,
+            "v": 2, "revision": self.revision, "needs": if self.has_ext() { json!(["extensions"]) } else { json!([]) },
+            "task": self.task, "context": self.context, "plan": self.plan,
             "approved": self.approved, "confirmed": self.confirmed, "calls": self.calls,
             "calls_before_plan": self.calls_before_plan, "small_used": self.small_used,
             "next_id": self.next_id, "bad": self.bad, "turns": turns, "summary": self.summary, "memory": self.memory, "new_notes": self.new_notes, "memory_on": self.memory_on, "since": self.since_summary, "loaded": self.loaded,
@@ -2042,25 +2157,118 @@ impl Agent {
             "phase": phase, "call": call, "outcome": outcome,
         });
         if self.has_ext() {
-            // Permissions and what was read are not in this form yet: refuse to bring it back
-            // rather than lose them.
-            v["needs"] = json!(["extensions"]);
+            let mut exts = serde_json::Map::new();
+            for e in &self.exts {
+                let info = e.info();
+                exts.insert(info.name, json!({"version": info.version, "state": e.save()}));
+            }
+            for (name, saved) in &self.ext_saved {
+                exts.insert(name.clone(), saved.clone());
+            }
+            v["extensions"] = Value::Object(exts);
+            v["data"] = json!({"marks": gate::marks_json(&self.marks), "addresses": self.seen.to_json()});
+            v["handed"] = json!(self.handed.iter().map(|(e, t, p)| json!([e, t, p])).collect::<Vec<_>>());
+            v["permissions"] = json!({
+                "task": self.grants.iter().filter(|g| !g.always).map(gate::grant_json).collect::<Vec<_>>(),
+                "kept": self.kept.iter().map(|(e, t, j)| json!([e, t, gate::judgement_json(j)])).collect::<Vec<_>>(),
+            });
+            v["open"] = match &self.open {
+                Some(o) => json!({
+                    "call": o.call, "ext": o.ext.map(|i| self.exts[i].info().name), "tool": o.tool, "args": o.args,
+                    "judged": o.judged.as_ref().map(gate::judged_json), "approved": o.approved.as_ref().map(gate::judgement_json), "changes": o.changes,
+                }),
+                None => Value::Null,
+            };
+            v["rest"] = json!(self.rest.iter().map(|(n, a)| json!([n, a])).collect::<Vec<_>>());
+            v["batch_stop"] = json!(self.batch_stop);
+            v["unsettled"] = self.unsettled.as_ref().map(call_json).unwrap_or(Value::Null);
         }
         v.to_string()
     }
 
     /// Rebuilds an agent from [`Agent::snapshot`] text. Give it the same tools (and a config).
     /// A task that had ended comes back ended.
+    /// For a task with extensions, use [`Agent::open`].
     pub fn restore(cfg: Config, tools: Vec<Tool>, snapshot: &str) -> Result<Agent, String> {
-        let v: Value = serde_json::from_str(snapshot).map_err(|_| "the snapshot is not JSON".to_string())?;
-        if v["v"] != 1 {
-            return Err("the snapshot is from another version".into());
-        }
+        let v = parse_snapshot(snapshot)?;
         if v["needs"].as_array().is_some_and(|n| !n.is_empty()) {
-            return Err("the snapshot was saved with extensions, which this way of restoring cannot bring back".into());
+            return Err("the snapshot was saved with extensions: open it with Agent::open".into());
         }
-        let text = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+        Agent::fill(Agent::new(cfg, tools), &v)
+    }
+
+    /// Opens a saved task, with extensions or without. Refuses a snapshot older than
+    /// `with.latest`, one that needs an extension the host did not give (unless it is in
+    /// `with.without`), and one an extension cannot load. A call that had been handed to the host
+    /// comes back as [`Step::Check`], never as a second [`Step::Run`]. Get the step with
+    /// [`Agent::resume`].
+    pub fn open(cfg: Config, tools: Vec<Tool>, snapshot: &str, with: Reopen) -> Result<Agent, AgentError> {
+        let v = parse_snapshot(snapshot).map_err(AgentError::BadSnapshot)?;
+        let revision = v["revision"].as_u64().unwrap_or(0);
+        if with.latest.is_some_and(|l| revision < l) {
+            return Err(AgentError::OldSnapshot);
+        }
+        let saved = v["extensions"].as_object().cloned().unwrap_or_default();
+        let given: Vec<String> = with.extensions.iter().map(|e| e.info().name).collect();
+        for name in saved.keys() {
+            if !given.contains(name) && !with.without.contains(name) {
+                return Err(AgentError::MissingExtension(name.clone()));
+            }
+        }
         let mut a = Agent::new(cfg, tools);
+        if !with.specialists.is_empty() {
+            a = a.with_specialists(with.specialists);
+        }
+        if !with.skills.is_empty() {
+            a = a.with_skills(with.skills);
+        }
+        let mut a = a.with_extensions(with.extensions, with.rules, with.always)?;
+        for e in &mut a.exts {
+            let name = e.info().name;
+            if let Some(s) = saved.get(&name) {
+                e.load(s["version"].as_str().unwrap_or(""), &s["state"]).map_err(|why| AgentError::Extension { name: name.clone(), why })?;
+            }
+        }
+        for name in &with.without {
+            if let Some(s) = saved.get(name) {
+                a.ext_saved.push((name.clone(), s.clone()));
+                a.trace.push(Event { kind: "without", text: format!("opened without the extension {name}") });
+            }
+        }
+        let mut a = Agent::fill(a, &v).map_err(AgentError::BadSnapshot)?;
+        if a.has_ext() && v["v"] == 1 {
+            // Saved before marks existed: nobody knows what was read.
+            a.marks.add(&Marks::both());
+        }
+        if !with.sealed {
+            a.unseal();
+        }
+        Ok(a)
+    }
+
+    /// Nothing in the snapshot can be trusted to give more than it takes: permissions, kept yeses,
+    /// known addresses and the plan's approval go, everything counts as read from outside and
+    /// private, and an open call is judged again.
+    fn unseal(&mut self) {
+        self.grants.retain(|g| g.always);
+        self.kept.clear();
+        self.seen = Seen::default();
+        self.approved = !self.cfg.require_plan;
+        if self.has_ext() {
+            self.marks.add(&Marks::both());
+        }
+        if let Some(o) = self.open.as_mut() {
+            o.approved = None;
+        }
+        if matches!(self.phase, Phase::Inspect(_) | Phase::Approve(_) | Phase::HandOver(_)) && self.open.as_ref().is_some_and(|o| o.ext.is_some()) {
+            let _ = self.look_or_judge();
+        }
+    }
+
+    /// Everything in a snapshot of either version, put back into an agent that has its tools.
+    fn fill(mut a: Agent, v: &Value) -> Result<Agent, String> {
+        let text = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+        a.revision = v["revision"].as_u64().unwrap_or(0);
         a.task = text("task");
         a.context = text("context");
         a.plan = v["plan"].as_array().map(|p| p.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -2118,7 +2326,64 @@ impl Agent {
                 ),
             });
         }
+        if a.has_ext() {
+            a.marks = gate::marks_from(&v["data"]["marks"]);
+            a.seen = Seen::from_json(&v["data"]["addresses"]);
+            a.handed = v["handed"].as_array().into_iter().flatten().map(|h| (h[0].as_str().unwrap_or("").to_owned(), h[1].as_str().unwrap_or("").to_owned(), h[2].as_str().unwrap_or("").to_owned())).collect();
+            a.grants.extend(v["permissions"]["task"].as_array().into_iter().flatten().map(|g| {
+                let mut g = gate::grant_from(g);
+                g.always = false;
+                g
+            }));
+            a.kept = v["permissions"]["kept"].as_array().into_iter().flatten().map(|k| (k[0].as_str().unwrap_or("").to_owned(), k[1].as_str().unwrap_or("").to_owned(), gate::judgement_from(&k[2]))).collect();
+            a.rest = v["rest"].as_array().into_iter().flatten().map(|c| (c[0].as_str().unwrap_or("").to_owned(), c[1].clone())).collect();
+            a.batch_stop = v["batch_stop"].as_bool().unwrap_or(false);
+            if v["unsettled"].is_object() {
+                a.unsettled = Some(a.call_from(&v["unsettled"]));
+            }
+            let o = &v["open"];
+            if o.is_object() {
+                let ext = o["ext"].as_str().and_then(|n| a.exts.iter().position(|e| e.info().name == n));
+                if o["ext"].is_string() && ext.is_none() {
+                    // Its extension was left out: the call cannot go on.
+                    let started = v["phase"] == "tool";
+                    let why = if started { "It is not known whether this happened; its tool is not available now. Look before doing it again." } else { "Not done: its tool is not available now." };
+                    a.turns.push(Turn::Model(json!({"tool": o["tool"], "args": o["args"]}).to_string()));
+                    a.turns.push(told(why.into()));
+                    a.phase = Phase::Model;
+                    return Ok(a);
+                }
+                a.open = Some(Open {
+                    call: o["call"].as_u64().unwrap_or(0) as u32,
+                    ext,
+                    tool: o["tool"].as_str().unwrap_or("").to_owned(),
+                    args: o["args"].clone(),
+                    judged: o["judged"].is_object().then(|| gate::judged_from(&o["judged"])),
+                    approved: o["approved"].is_object().then(|| gate::judgement_from(&o["approved"])),
+                    changes: o["changes"].as_u64().unwrap_or(0) as u32,
+                    restored: true,
+                });
+            }
+        }
+        let open_part = |a: &Agent| a.open.as_ref().map(|o| (o.call, o.tool.clone(), o.args.clone(), o.judged.clone()));
         a.phase = match v["phase"].as_str().unwrap_or("") {
+            "inspect" | "approve" | "hand_over" if a.open.is_none() => return Err("the snapshot is waiting on a call it does not describe".into()),
+            "inspect" => {
+                let (call, tool, args, _) = open_part(&a).expect("checked");
+                Phase::Inspect(Inspect { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: AgentId(0), tool, args })
+            }
+            "approve" => {
+                let (call, ..) = open_part(&a).expect("checked");
+                let offers = v["call"]["offers"].as_array().into_iter().flatten().filter_map(|o| Answer::from_name(o.as_str().unwrap_or(""))).collect();
+                Phase::Approve(Approval { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: AgentId(0), judged: gate::judged_from(&v["call"]["judged"]), why: v["call"]["why"].as_str().unwrap_or("").to_owned(), offers })
+            }
+            "hand_over" => {
+                let (call, ..) = open_part(&a).expect("checked");
+                Phase::HandOver(HandOver { id: v["call"]["id"].as_u64().unwrap_or(0) as u32, call, agent: AgentId(0), judged: gate::judged_from(&v["call"]["judged"]) })
+            }
+            // An extension's call that was handed over may have happened: it is checked, not run again.
+            "tool" | "check" if v["call"]["judged"].is_object() && a.ext_of(v["call"]["name"].as_str().unwrap_or("")).is_some() => Phase::Check(a.call_from(&v["call"])),
+            "check" => Phase::Check(a.call_from(&v["call"])),
             "model" => Phase::Model,
             "summarize" => Phase::Summarize(v["call"].as_u64().unwrap_or(0) as usize),
             "plan" => Phase::PlanApproval,
@@ -2155,11 +2420,54 @@ impl Agent {
                         _ => Stop::Done,
                     }
                 };
-                Phase::Done(Outcome { stop, summary: v["outcome"]["summary"].as_str().unwrap_or("").to_owned(), calls: a.calls, data: v["outcome"]["data"].clone(), unsettled: None })
+                let unsettled = v["outcome"]["unsettled"].is_object().then(|| a.call_from(&v["outcome"]["unsettled"]));
+                Phase::Done(Outcome { stop, summary: v["outcome"]["summary"].as_str().unwrap_or("").to_owned(), calls: a.calls, data: v["outcome"]["data"].clone(), unsettled })
             }
             _ => Phase::Idle,
         };
         Ok(a)
+    }
+}
+
+/// A call as a snapshot keeps it.
+fn call_json(c: &ToolCall) -> Value {
+    json!({"id": c.id, "name": c.name, "args": c.args, "call": c.call, "judged": c.judged.as_ref().map(gate::judged_json)})
+}
+
+/// The snapshot's JSON, if this version can read it: version 1, or 2 with what it needs.
+fn parse_snapshot(snapshot: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(snapshot).map_err(|_| "the snapshot is not JSON".to_string())?;
+    if v["v"] != 1 && v["v"] != 2 {
+        return Err("the snapshot is from another version".into());
+    }
+    if v["v"] == 2 {
+        if !v["revision"].is_u64() || !v["turns"].is_array() || !v["needs"].is_array() {
+            return Err("the snapshot is missing a needed field".into());
+        }
+        if let Some(n) = v["needs"].as_array().into_iter().flatten().find(|n| n.as_str() != Some("extensions")) {
+            return Err(format!("the snapshot needs {n}, which this version does not understand"));
+        }
+    }
+    Ok(v)
+}
+
+impl Agent {
+    /// A call from a snapshot, even when its tool is gone (it is then only told about).
+    fn call_from(&self, c: &Value) -> ToolCall {
+        let name = c["name"].as_str().unwrap_or("");
+        let risk = self.tools.iter().find(|t| t.name == name).map(|t| t.risk).unwrap_or(Risk::Read);
+        let id = c["id"].as_u64().unwrap_or(0) as u32;
+        ToolCall {
+            id,
+            name: name.to_owned(),
+            args: c["args"].clone(),
+            risk,
+            ask: false,
+            summary: self.summary_for(name, &c["args"]),
+            call: c["call"].as_u64().unwrap_or(id as u64) as u32,
+            agent: AgentId(0),
+            judged: c["judged"].is_object().then(|| gate::judged_from(&c["judged"])),
+        }
     }
 }
 

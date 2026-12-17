@@ -83,6 +83,21 @@ impl Seen {
             Origin::Unknown
         }
     }
+
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        serde_json::Value::Array(self.list.iter().map(|(a, s)| serde_json::json!([a, s])).collect())
+    }
+
+    pub(crate) fn from_json(v: &serde_json::Value) -> Seen {
+        let mut seen = Seen::default();
+        for e in v.as_array().into_iter().flatten() {
+            match e[1].as_str() {
+                Some(site) => seen.saw_at(e[0].as_str().unwrap_or(""), site),
+                None => seen.give(e[0].as_str().unwrap_or("")),
+            }
+        }
+        seen
+    }
 }
 
 #[cfg(test)]

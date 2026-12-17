@@ -64,4 +64,4 @@ pub use extension::{Context, Extension, Info, Proposed};
 pub use gate::{Answer, Effect, Ended, Fact, Grant, Judged, Judgement, Level, Marks, Origin, Private, Rules, Sends, Verdict};
 pub use marks::{normalize_address, site_of};
 pub use tool::{Arg, Kind, Policy, Risk, Tool, ToolCall, ToolOutput};
-pub use types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
+pub use types::{AgentError, AgentId, Approval, HandOver, Input, Inspect, Reopen};

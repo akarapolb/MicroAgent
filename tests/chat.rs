@@ -400,9 +400,11 @@ fn a_conversation_survives_a_restart() {
     // Restarted in the middle of a message: the same request comes back.
     let mut mid = Agent::restore(cfg(), tools(), &back.snapshot()).unwrap();
     assert_eq!(ask_of(mid.resume()), req);
-    // And a snapshot of a plain task is still the first version of the format.
+    // A snapshot is written in the second version of the format, which needs nothing new for a
+    // plain task.
     let plain = Agent::new(Config { require_plan: false, ..trusting() }, tools());
-    assert!(plain.snapshot().contains(r#""v":1"#));
+    assert!(plain.snapshot().contains(r#""v":2"#));
+    assert!(plain.snapshot().contains(r#""needs":[]"#));
 }
 
 #[test]

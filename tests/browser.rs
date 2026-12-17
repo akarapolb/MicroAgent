@@ -227,7 +227,7 @@ fn a_stop_during_a_hand_over_leaves_it_unsettled() {
     let c = o.unsettled.expect("the person may have typed it");
     assert_eq!(c.name, "browser_type");
     assert_eq!(a.settle(c.id + 1, Ended::Done), Err(AgentError::WrongCall));
-    assert_eq!(a.settle(c.id, Ended::NotDone), Ok(()));
+    assert!(matches!(a.settle(c.id, Ended::NotDone), Ok(Step::Done(o)) if o.unsettled.is_none()));
     assert_eq!(a.settle(c.id, Ended::NotDone), Err(AgentError::WrongStep), "settled once");
     assert_eq!(a.handed(h.id, Ended::Done), Err(AgentError::WrongStep), "too late");
     let step = a.say("Try again", "");
@@ -354,12 +354,12 @@ fn names_cannot_be_taken_twice() {
 }
 
 #[test]
-fn a_task_with_extensions_cannot_be_restored_the_old_way_yet() {
+fn a_task_with_extensions_is_opened_not_restored() {
     let mut a = agent();
     a.start(TASK, "");
     let snap = a.snapshot();
     let err = Agent::restore(Config::default(), host_tools(), &snap).err().expect("refused");
-    assert!(err.contains("extensions"), "{err}");
+    assert!(err.contains("Agent::open"), "{err}");
 }
 
 #[test]
