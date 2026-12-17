@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use crate::agent::{Agent, Attachment, Step, Stop};
-use crate::model::{Block, Message, Reply, Usage};
+use crate::model::{Block, Job, Message, Reply, Usage};
 use crate::gate::{self, Answer, Ended};
 use crate::tool::{ToolCall, ToolOutput};
 use crate::types::{AgentError, Input};
@@ -107,6 +107,13 @@ impl Agent {
                 }
                 if !r.tools.is_empty() {
                     m["tools"] = json!(r.tools);
+                }
+                // Absent means work, and a first try.
+                if r.job != Job::Work {
+                    m["job"] = json!(r.job.name());
+                }
+                if r.attempt > 0 {
+                    m["attempt"] = json!(r.attempt);
                 }
                 if matches!(step, Step::Ask(_)) {
                     "ask"

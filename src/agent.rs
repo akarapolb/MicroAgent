@@ -8,7 +8,7 @@ use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, 
 use crate::marks::{addresses_in, Seen};
 use std::sync::Arc;
 
-use crate::model::{Block, Call, Message, Reply, Role, Usage};
+use crate::model::{Block, Call, Job, Message, Reply, Role, Usage};
 use crate::history::{estimate_tokens, too_long, Chunks, History};
 use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
 use std::borrow::Cow;
@@ -151,6 +151,10 @@ pub struct Config {
     /// more, with no tools, for what it has, so the task still ends with an answer; and near a
     /// limit it is told to finish. Off by default: at the call limit the task ends at once.
     pub reserve: bool,
+    /// How many times a request is asked again when the model call fails
+    /// ([`Agent::model_failed`]), each time with [`ModelRequest::attempt`] one higher, so the host
+    /// can use another model. `0` (the default): a failure ends the task, as before.
+    pub retries: u32,
 }
 
 /// What tokens cost, per million.
@@ -188,6 +192,7 @@ impl Default for Config {
             cost_limit: 0.0,
             price: Price::default(),
             reserve: false,
+            retries: 0,
         }
     }
 }
@@ -223,6 +228,11 @@ pub struct ModelRequest {
     /// How many planned cuts the messages have had in this task. Between two requests with the
     /// same number, the second's messages begin with all of the first's.
     pub cuts: u32,
+    /// What the request is for, so the host may pick a cheaper model for some.
+    pub job: Job,
+    /// `0` the first time; then how many times this request is asked again after the model call
+    /// failed ([`Config::retries`]). From `1` on, a host may send it to another model.
+    pub attempt: u32,
 }
 
 /// A picture in a [`ModelRequest`], and where it goes in the prompt.
@@ -423,6 +433,10 @@ struct Talk {
     warned: bool,
     /// The reply kept in reserve is being asked for: the limit that was reached.
     last: Option<Stop>,
+    /// How many times the current request was asked again after the model call failed.
+    attempt: u32,
+    /// This agent is a specialist the lead handed work to.
+    helper: bool,
     /// After that: how much of the history the old prompt (in characters) and the messages (in
     /// tokens) may use from now on.
     room_chars: Option<usize>,
@@ -849,6 +863,7 @@ impl Agent {
         cfg.max_calls = self.cfg.delegate_calls;
         cfg.instructions = [self.cfg.instructions.trim(), sp.instructions.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
         let mut child = Agent::new(cfg, tools);
+        child.talk.helper = true;
         child.protocol = self.protocol.clone();
         child.history = self.history.clone();
         Ok(child)
@@ -1136,6 +1151,7 @@ impl Agent {
         // The reply as the old prompt shows it: its words, or its native calls as JSON.
         let text = if reply.calls.is_empty() { reply.text.clone() } else { calls_json(&reply.calls) };
         self.talk.shrunk = false;
+        self.talk.attempt = 0;
         if let Some(u) = reply.usage {
             self.count(u);
         }
@@ -1763,7 +1779,7 @@ impl Agent {
         } else {
             "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only."
         };
-        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), ..ModelRequest::default() }
+        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), job: Job::Summary, ..ModelRequest::default() }
     }
 
     fn finish(&mut self, stop: Stop, summary: String) -> Step {
@@ -2498,15 +2514,22 @@ impl Agent {
         let (prompt, pictures) = self.prompt();
         let (messages, stable) = self.messages();
         let tools = if self.protocol.native() { self.protocol.tools(&self.form()) } else { Vec::new() };
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts }
+        let job = if self.talk.helper {
+            Job::Helper
+        } else if self.cfg.require_plan && !self.approved {
+            Job::Plan
+        } else {
+            Job::Work
+        };
+        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts, job, attempt: self.talk.attempt }
     }
 
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
     fn save_talk(&self, v: &mut Value) {
         let t = &self.talk;
-        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() || t.spent != Usage::default() || t.warned || t.last.is_some() {
+        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() || t.spent != Usage::default() || t.warned || t.last.is_some() || t.attempt > 0 || t.helper {
             v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids, "cuts": t.cuts, "shrunk": t.shrunk, "room_chars": t.room_chars, "room_tokens": t.room_tokens,
-                "spent": [t.spent.input, t.spent.cached, t.spent.output], "cost": t.cost, "warned": t.warned, "last": t.last.as_ref().map(Stop::label)});
+                "spent": [t.spent.input, t.spent.cached, t.spent.output], "cost": t.cost, "warned": t.warned, "last": t.last.as_ref().map(Stop::label), "attempt": t.attempt, "helper": t.helper});
         }
     }
 
@@ -2523,6 +2546,8 @@ impl Agent {
         self.talk.spent = Usage { input: n(0), cached: n(1), output: n(2) };
         self.talk.cost = t["cost"].as_f64().unwrap_or(0.0);
         self.talk.warned = t["warned"].as_bool().unwrap_or(false);
+        self.talk.attempt = t["attempt"].as_u64().unwrap_or(0) as u32;
+        self.talk.helper = t["helper"].as_bool().unwrap_or(false);
         self.talk.last = t["last"].as_str().map(|l| match l.strip_prefix("stopped at the ").and_then(|l| l.strip_suffix(" limit")) {
             Some("call") | None => Stop::CallLimit,
             Some(what) => Stop::Limit(what.to_owned()),
@@ -2642,6 +2667,13 @@ impl Agent {
                 self.trace.push(Event { kind: "retry", text: "the request was too long for the model; asking again with less".into() });
                 return self.ask();
             }
+        }
+        if self.talk.attempt < self.cfg.retries {
+            self.talk.attempt += 1;
+            // The provider's words may hold anything: the trace says only what happens.
+            self.trace.push(Event { kind: "retry", text: format!("the model call failed; asking again (attempt {})", self.talk.attempt + 1) });
+            self.phase = Phase::Model;
+            return Step::Ask(self.request());
         }
         self.finish(Stop::Failed(why.to_owned()), String::new())
     }

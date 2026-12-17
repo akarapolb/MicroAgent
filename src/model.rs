@@ -226,3 +226,29 @@ fn args_of(v: &Value) -> Value {
         other => other.clone(),
     }
 }
+
+/// What a request is for. A host may send some jobs to a cheaper model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Job {
+    /// Before the plan is approved: looking, asking, making the plan.
+    Plan,
+    /// Carrying out the task.
+    #[default]
+    Work,
+    /// Summarising older steps ([`crate::Step::Summarize`]).
+    Summary,
+    /// A specialist's work, handed over by the lead.
+    Helper,
+}
+
+impl Job {
+    pub fn name(self) -> &'static str {
+        match self {
+            Job::Plan => "plan",
+            Job::Work => "work",
+            Job::Summary => "summary",
+            Job::Helper => "helper",
+        }
+    }
+}
