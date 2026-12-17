@@ -18,15 +18,10 @@ mod record;
 mod redact;
 mod rehearse;
 mod replay;
-mod score;
-mod suite;
-pub mod tasks;
 pub mod world;
 
 pub use record::{judged_json, level_name, marks_from, marks_json, output_from, output_json, reply_from, reply_json, stop_name, Recorder, Recording, RECORDING};
 pub use redact::{Redactor, LEFT_OUT};
 pub use rehearse::{estimated, Model, Person, Rehearsal, Scripted, NEVER};
 pub use replay::{diff, replay, Player, Replayed};
-pub use score::{check, cost, round2, Budget, Check, Score, Table};
-pub use suite::{run_suite, run_task, worst_request, Ran};
 pub use world::World;
