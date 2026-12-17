@@ -386,13 +386,18 @@ pub struct Rules {
     pub act: Level,
     /// For a call that sends text after private text was read: `EveryTime` (the default) or `Ask`.
     pub after_private: Level,
+    /// For a call that only acts on a place (typing into a box, no send, buy or delete) and carries
+    /// text there after private text was read: `Ask` (the default), so a yes for the task covers
+    /// that place; or `EveryTime`. A send, a buy, or text whose way out is not known still uses
+    /// `after_private`. Never looser than `Ask`.
+    pub typing: Level,
     /// What memory notes count as: private unless the host says otherwise.
     pub memory: Marks,
 }
 
 impl Default for Rules {
     fn default() -> Rules {
-        Rules { act: Level::Ask, after_private: Level::EveryTime, memory: Marks::private() }
+        Rules { act: Level::Ask, after_private: Level::EveryTime, typing: Level::Ask, memory: Marks::private() }
     }
 }
 
@@ -409,6 +414,12 @@ impl Rules {
     /// At least `Ask`: private text that leaves always needs a yes of some kind.
     pub fn after_private(mut self, level: Level) -> Rules {
         self.after_private = level.max(Level::Ask);
+        self
+    }
+
+    /// At least `Ask`. See [`Rules::typing`].
+    pub fn typing(mut self, level: Level) -> Rules {
+        self.typing = level.max(Level::Ask);
         self
     }
 
@@ -466,7 +477,12 @@ pub(crate) fn data_rule(j: &Judgement, marks: &Marks, rules: &Rules, plugin: boo
         return None;
     }
     let place = if j.place.is_empty() { "another place" } else { j.place.as_str() };
+    // Typing on a place, with no send among the effects: the host's (milder) typing level, never
+    // stricter than `after_private` and never below `Ask`. Plugins and unknown ways out stay strict.
+    let only_acts = !plugin && !j.effects.is_empty() && j.effects.iter().all(|e| matches!(e, Effect::Look | Effect::Act));
+    let typing = rules.typing.max(Level::Ask).min(rules.after_private.max(Level::Ask));
     Some(match sends {
+        Sends::Text(t) if only_acts => Verdict::new(typing, &format!("Private text was read earlier, and this types into {place}: {t}")),
         Sends::Text(t) => Verdict::new(rules.after_private, &format!("Private text was read earlier, and this sends to {place}: {t}")),
         _ => Verdict::new(rules.after_private, &format!("Private text was read earlier, and this may carry some of it to {place}.")),
     })
@@ -670,7 +686,15 @@ mod tests {
         assert!(data_rule(&typed, &Marks::none(), &rules, false).is_none());
         assert!(data_rule(&typed, &Marks::outside(), &rules, false).is_none(), "outside text alone is not private");
         let v = data_rule(&typed, &Marks::both(), &rules, false).unwrap();
-        assert_eq!(v.level, Level::EveryTime);
+        assert_eq!(v.level, Level::Ask, "typing on a place asks, and a yes for the task covers it");
+        let strict = Rules::default().typing(Level::EveryTime);
+        assert_eq!(data_rule(&typed, &Marks::both(), &strict, false).unwrap().level, Level::EveryTime);
+        assert_eq!(Rules::default().typing(Level::Free).typing, Level::Ask, "typing is never free after private text");
+        let sent = j(&[Effect::Act, Effect::Send]).sends(Sends::Text("4111".into()));
+        assert_eq!(data_rule(&sent, &Marks::both(), &rules, false).unwrap().level, Level::EveryTime, "a send still asks every time");
+        assert_eq!(data_rule(&typed, &Marks::both(), &rules, true).unwrap().level, Level::EveryTime, "a plugin's arguments stay strict");
+        let mild = Rules::default().after_private(Level::Ask).typing(Level::EveryTime);
+        assert_eq!(data_rule(&typed, &Marks::both(), &mild, false).unwrap().level, Level::Ask, "typing is never stricter than after_private");
         assert!(v.why.contains("4111"), "the ask shows the exact text");
         // Private to the same site may go back to that site, and nowhere else.
         assert!(data_rule(&typed, &Marks::private_to("https://shop.test"), &rules, false).is_none());

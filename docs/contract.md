@@ -276,6 +276,7 @@ impl Agent {
 pub struct Rules {
     pub act: Level,             // Ask (the default) or Free
     pub after_private: Level,   // EveryTime (the default) or Ask: see section 4
+    pub typing: Level,          // Ask (the default) or EveryTime: typing on a place after private text
     pub memory: Marks,          // of the memory notes: private unless the host says otherwise
 }
 
@@ -352,7 +353,7 @@ This is the order for an extension's call. The host's own tools go through `Poli
    | `Secret` alone | `HandOver` |
    | `Secret` with anything else | `Refuse`. The model is told which fields to leave out, from `secret`, and asks for them separately. |
 
-5. **Data rule.** If private text was read, and the call sends text or it is not known whether it does, the level is at least `rules.after_private`. The exception is text that is private only to the place it is sent to. Every argument to a plugin counts as sent, whatever the plugin says.
+5. **Data rule.** If private text was read, and the call sends text or it is not known whether it does, the level is at least `rules.after_private`; for a call that only looks and acts on a place and carries text there, at least `rules.typing` (see section 15). The exception is text that is private only to the place it is sent to. Every argument to a plugin counts as sent, whatever the plugin says.
 6. **Guards.** Each one gives a verdict. The strictest counts. If two are equal, the reason of the first registered is shown.
 7. **Permission.** A permission turns `Ask` into `Free` if it has the same extension and place, and covers every effect of the call except looking. A kept yes (below) turns `Ask` or `EveryTime` into `Free` once. Nothing else makes a level milder.
 8. **Outcome.** `Free` gives `Run`. `Ask` and `EveryTime` give `Approve`. `HandOver` gives `HandOver`. `Refuse` goes back to the model with the reason.
@@ -609,7 +610,7 @@ Until replies are checked, an app that has used the browser must not load pictur
 
 Chosen by the owner on 2026-12-17:
 
-1. **After private text was read,** each typing and each link asks every time (`after_private` is `EveryTime`). This meets every product, because memory notes, and any context or result without a mark, count as private. The asks are counted on real sites before choosing a setting for Center. A milder setting needs a guard that refuses copied private text, and such a guard catches copied words, not reworded ones.
+1. **After private text was read,** a send, a buy, a link to an unknown way out, and every argument to a plugin ask every time (`after_private` is `EveryTime`). Memory notes, and any context or result without a mark, count as private. **Typing on a place** (a call whose effects are only look and act, carrying text to that place) asks once, and a yes "for this task" covers that place from then on (`typing` is `Ask`). A host may set `typing` to `EveryTime`; it is never looser than `Ask`, nor stricter than `after_private`. Chosen on 2026-12-17 after the site trial (Center, 13 sites): with the strict rule, typing gave most of the extra asks (13 against 5; Agoda 6 against 1), while every ask that mattered (Submit as buy or send, a search as send) came from a send, which still asks every time.
 2. **An address from nowhere known** asks each time. A host may refuse it with a guard, as Center does today.
 3. **The built-in runner without `approve_call`** declines money, and any ask raised by a guard or the data rule. Other asks stay approved, as today.
 

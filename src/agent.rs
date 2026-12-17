@@ -540,7 +540,7 @@ impl Agent {
             self.exts.push(ext);
         }
         // Set through the fields, a host could have gone below the floor: it cannot.
-        self.rules = rules.clone().after_private(rules.after_private);
+        self.rules = rules.clone().after_private(rules.after_private).typing(rules.typing);
         self.grants.extend(always.into_iter().map(|mut g| {
             g.always = true;
             g
@@ -1456,7 +1456,9 @@ impl Agent {
         self.trace.push(Event { kind: "call", text: format!("{} {}", call.name, call.args) });
         if self.has_ext() {
             let sends = if sends_out { Sends::Text(call.args.to_string()) } else { Sends::Nothing };
-            let j = Judgement::new(&call.summary, "app", &[Effect::from_risk(risk)]).sends(sends);
+            // A host tool whose arguments go out (a web search) is a send, not typing on a place.
+            let effects: &[Effect] = if sends_out { &[Effect::from_risk(risk), Effect::Send] } else { &[Effect::from_risk(risk)] };
+            let j = Judgement::new(&call.summary, "app", effects).sends(sends);
             let mut raised = gate::data_rule(&j, &self.marks, &self.rules, false).unwrap_or_else(Verdict::free);
             let mut judged = Judged { extension: "host".into(), tool: call.name.clone(), judgement: j, inspected: Value::Null, verdict: Verdict::free() };
             let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
