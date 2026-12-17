@@ -47,7 +47,7 @@ use serde_json::Value;
 
 pub use path::{host_form, inside, locate, Folder, Located, MAX_PATH};
 pub use text::{apply_edit, fingerprint, parts, Part, PART_CHARS};
-pub use tools::{files_tools, LOOKS, MAX_DEPTH, MAX_SEARCH, TOOLS};
+pub use tools::{files_tools, LOOKS, MAX_DEPTH, MAX_SEARCH, MAX_WRITE, TOOLS};
 
 /// The extension's name: also what a permission for a folder is given to.
 pub const NAME: &str = "files";
@@ -55,10 +55,15 @@ pub const NAME: &str = "files";
 /// The largest file `files_read` reads, in bytes. A larger one is refused before it is opened.
 pub const MAX_READ: u64 = 20 * 1024 * 1024;
 
+/// The most characters of a text shown to the person in a fact; the rest is counted.
+pub const SHOW_CHARS: usize = 400;
+
 /// Files, as an extension of the gate.
 #[derive(Clone, Debug)]
 pub struct Files {
     folders: Vec<Folder>,
+    /// Each file read in this task, as shown, and the version that was read.
+    reads: Vec<(String, String)>,
 }
 
 impl Files {
@@ -70,7 +75,7 @@ impl Files {
                 list.push(f);
             }
         }
-        Files { folders: list }
+        Files { folders: list, reads: Vec::new() }
     }
 
     /// The folders the person picked.
@@ -80,6 +85,35 @@ impl Files {
 
     fn at(&self, args: &Value, name: &str) -> Option<Located> {
         locate(args[name].as_str()?, &self.folders).ok()
+    }
+
+    fn read_version(&self, shown: &str) -> Option<&str> {
+        self.reads.iter().find(|(p, _)| p == shown).map(|(_, v)| v.as_str())
+    }
+
+    fn set_read(&mut self, shown: &str, version: Option<String>) {
+        self.reads.retain(|(p, _)| p != shown);
+        if let Some(v) = version {
+            self.reads.push((shown.to_owned(), v));
+        }
+    }
+
+    /// The place of a call: its folder, or for a move from one folder to another, both.
+    fn place(&self, a: &Located, b: Option<&Located>) -> String {
+        match b {
+            Some(b) if b.folder != a.folder => format!("{} -> {}", self.folders[a.folder].path, self.folders[b.folder].path),
+            _ => self.folders[a.folder].path.clone(),
+        }
+    }
+}
+
+/// A text as the person is shown it: at most [`SHOW_CHARS`] characters, and how many more.
+fn shown_text(t: &str) -> String {
+    let n = t.chars().count();
+    if n <= SHOW_CHARS {
+        t.to_owned()
+    } else {
+        format!("{}… ({} more characters)", t.chars().take(SHOW_CHARS).collect::<String>(), n - SHOW_CHARS)
     }
 }
 
@@ -127,6 +161,21 @@ impl Extension for Files {
     }
 
     fn judge(&self, call: &Proposed, facts: &Value, _ctx: &Context) -> Judgement {
+        if call.tool == "files_move" {
+            let (Some(from), Some(to)) = (self.at(&call.args, "from"), self.at(&call.args, "to")) else { return Judgement::unclear() };
+            let place = self.place(&from, Some(&to));
+            let mut effects = vec![Effect::Change];
+            let there = &facts["to"];
+            if there["exists"].as_bool() != Some(false) {
+                // Something is there to be replaced, or nobody said.
+                effects.push(Effect::Overwrite);
+            }
+            let mut j = describe(Judgement::new(&format!("Move \"{}\" to \"{}\"", from.shown, to.shown), &place, &effects), "From", &from, facts).fact("To", &to.shown);
+            if there["exists"].as_bool() == Some(true) {
+                j = j.fact("Replaces", &format!("what is at {} now{}", to.shown, there["size"].as_u64().map(|n| format!(" ({})", size_text(n))).unwrap_or_default()));
+            }
+            return j;
+        }
         let Some(loc) = self.at(&call.args, "path") else { return Judgement::unclear() };
         let place = self.folders[loc.folder].path.clone();
         match call.tool.as_str() {
@@ -135,6 +184,28 @@ impl Extension for Files {
             "files_search" => {
                 let text = call.args["text"].as_str().unwrap_or("");
                 describe(Judgement::new(&format!("Search \"{}\" for \"{text}\"", loc.shown), &place, &[Effect::Look]), "Folder", &loc, facts)
+            }
+            "files_write" => {
+                let text = call.args["text"].as_str().unwrap_or("");
+                let (title, effects) = match facts["exists"].as_bool() {
+                    Some(false) => (format!("Make \"{}\"", loc.shown), vec![Effect::Make]),
+                    // Something is there, or nobody said: all that is in it would be replaced.
+                    _ => (format!("Replace all of \"{}\"", loc.shown), vec![Effect::Overwrite]),
+                };
+                describe(Judgement::new(&title, &place, &effects), "File", &loc, facts).fact("New text", &shown_text(text))
+            }
+            "files_edit" => {
+                let j = Judgement::new(&format!("Edit \"{}\"", loc.shown), &place, &[Effect::Change]);
+                let j = describe(j, "File", &loc, facts).fact("Replace", &shown_text(call.args["old"].as_str().unwrap_or(""))).fact("With", &shown_text(call.args["new"].as_str().unwrap_or("")));
+                if call.args["all"].as_bool() == Some(true) {
+                    j.fact("Where", "every place it is found")
+                } else {
+                    j
+                }
+            }
+            "files_folder" => {
+                let effects = if facts["exists"].as_bool() == Some(false) { vec![Effect::Make] } else { vec![Effect::Unclear] };
+                Judgement::new(&format!("Make the folder \"{}\"", loc.shown), &place, &effects).fact("Folder", &loc.shown)
             }
             _ => Judgement::unclear(),
         }
@@ -153,16 +224,71 @@ impl Extension for Files {
                 return Verdict::new(Level::Refuse, "that is a folder; list it with files_list");
             }
         }
+        if call.tool == "files_edit" {
+            let shown = call.judgement.facts.iter().find(|x| x.name == "File").map_or("", |x| x.value.as_str());
+            let Some(read) = self.read_version(shown) else {
+                return Verdict::new(Level::Refuse, &format!("read {shown} first: a file is edited only after it was read in this task"));
+            };
+            match f["version"].as_str().filter(|_| !read.is_empty()) {
+                None => return Verdict::new(Level::Refuse, &format!("nobody can say whether {shown} changed since it was read; read it, then write it whole with files_write")),
+                Some(now) if now != read => return Verdict::new(Level::Refuse, &format!("{shown} changed since it was read; read it again, then edit")),
+                _ => {}
+            }
+        }
         Verdict::free()
     }
 
     fn absorb(&mut self, call: &ToolCall, mut out: ToolOutput) -> ToolOutput {
-        if out.ok && call.name == "files_read" {
-            out = self.cut(call, out);
+        let inspected = call.judged.as_ref().map_or(Value::Null, |j| j.inspected.clone());
+        let (head, body) = text::header(&out.text);
+        let version = head.iter().find(|(n, _)| n == "Version").map(|(_, v)| v.clone());
+        let path = call.args["path"].as_str().unwrap_or("").to_owned();
+        if out.ok {
+            match call.name.as_str() {
+                "files_read" => {
+                    // Read, even when nobody can say which version: an empty one.
+                    let v = version.or_else(|| inspected["version"].as_str().map(str::to_owned)).unwrap_or_default();
+                    self.set_read(&path, Some(v));
+                    out = self.cut(call, out);
+                }
+                // The model knows what it wrote: with the new version it may edit again.
+                "files_write" | "files_edit" => self.set_read(&path, version),
+                "files_move" => {
+                    let (from, to) = (call.args["from"].as_str().unwrap_or(""), call.args["to"].as_str().unwrap_or(""));
+                    let inner = format!("{from}/");
+                    for (p, _) in self.reads.iter_mut() {
+                        if p == from {
+                            *p = to.to_owned();
+                        } else if let Some(rest) = p.strip_prefix(&inner) {
+                            *p = format!("{to}/{rest}");
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if call.name != "files_read" {
+                out.text = body;
+            }
+        } else if matches!(call.name.as_str(), "files_write" | "files_edit") {
+            // It may have changed in part: read it again before editing.
+            self.set_read(&path, None);
         }
         // What a file holds is the person's own, and it may carry orders from someone else.
         let marks = out.marks.clone().unwrap_or_else(Marks::both);
         out.marked(marks)
+    }
+
+    fn save(&self) -> Value {
+        serde_json::json!({"reads": self.reads.iter().map(|(p, v)| serde_json::json!([p, v])).collect::<Vec<_>>()})
+    }
+
+    fn load(&mut self, saved_by: &str, state: &Value) -> Result<(), String> {
+        if !saved_by.starts_with("0.") {
+            return Err(format!("cannot read the files' state saved by version {saved_by}"));
+        }
+        let pair = |v: &Value| (v[0].as_str().unwrap_or("").to_owned(), v[1].as_str().unwrap_or("").to_owned());
+        self.reads = state["reads"].as_array().into_iter().flatten().map(pair).collect();
+        Ok(())
     }
 }
 

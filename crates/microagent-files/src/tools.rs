@@ -10,8 +10,11 @@ pub const MAX_DEPTH: u64 = 5;
 /// The longest text `files_search` looks for.
 pub const MAX_SEARCH: usize = 200;
 
+/// The most characters `files_write` writes, or one side of `files_edit` holds.
+pub const MAX_WRITE: usize = 1_000_000;
+
 /// Every tool's name, in the order they are given to the model.
-pub const TOOLS: &[&str] = &["files_list", "files_read", "files_search"];
+pub const TOOLS: &[&str] = &["files_list", "files_read", "files_search", "files_write", "files_edit", "files_folder", "files_move"];
 
 /// The tools that only look: they change nothing.
 pub const LOOKS: &[&str] = &["files_list", "files_read", "files_search"];
@@ -34,7 +37,7 @@ fn summary_path(a: &Value, name: &str) -> String {
 pub fn files_tools(folders: &[Folder]) -> Vec<Tool> {
     let named = folders.iter().map(|f| format!("\"{}\"", f.name)).collect::<Vec<_>>().join(", ");
     let paths = format!("Paths start with the name of a folder the person picked ({named}), like {}/notes/plan.txt.", folders.first().map_or("Documents", |f| f.name.as_str()));
-    let (f1, f2, f3) = (folders.to_vec(), folders.to_vec(), folders.to_vec());
+    let (f1, f2, f3, f4, f5, f6, f7) = (folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec(), folders.to_vec());
     vec![
         Tool::new("files_list", &format!("Lists what is in a folder: each name, whether it is a folder, and its size. {paths}"))
             .arg("path", Kind::Text, "The folder to list")
@@ -77,6 +80,72 @@ pub fn files_tools(folders: &[Folder]) -> Vec<Tool> {
                     return Err(format!("args.text must be one line of 1 to {MAX_SEARCH} characters"));
                 }
                 Ok(json!({"path": p.shown, "host": p.host, "text": text}))
+            }),
+            Tool::new("files_write", &format!("Writes a whole text file: makes it, or replaces all that is in it. Replacing a file that exists is shown to the person every time; to change part of a file, use files_edit. {paths}"))
+            .arg("path", Kind::Text, "The file to write")
+            .arg("text", Kind::Text, "All the text the file will hold")
+            .summary(|a| format!("Write {}", summary_path(a, "path")))
+            .risk(Risk::Create)
+            .validate(move |a| {
+                let p = path_arg(a, "path", &f4)?;
+                if p.names.is_empty() {
+                    return Err("args.path is a picked folder itself; name a file in it".into());
+                }
+                let text = a.get("text").and_then(Value::as_str).unwrap_or("");
+                if text.chars().count() > MAX_WRITE {
+                    return Err(format!("args.text is longer than {MAX_WRITE} characters"));
+                }
+                Ok(json!({"path": p.shown, "host": p.host, "text": text}))
+            }),
+        Tool::new("files_edit", &format!("Replaces some text in a file you read in this task. It fails if the file changed since you read it: read it again, then edit. old must be found in the file once, unless all is set. {paths}"))
+            .arg("path", Kind::Text, "The file to edit")
+            .arg("old", Kind::Text, "The text to replace, exactly as it is in the file")
+            .arg("new", Kind::Text, "The text to put in its place")
+            .opt("all", Kind::Bool, "Replace every place old is found")
+            .summary(|a| format!("Edit {}", summary_path(a, "path")))
+            .risk(Risk::Write)
+            .validate(move |a| {
+                let p = path_arg(a, "path", &f5)?;
+                let old = a.get("old").and_then(Value::as_str).unwrap_or("");
+                let new = a.get("new").and_then(Value::as_str).unwrap_or("");
+                if old.is_empty() || old.chars().count() > MAX_WRITE || new.chars().count() > MAX_WRITE {
+                    return Err(format!("args.old must be 1 to {MAX_WRITE} characters, and args.new at most {MAX_WRITE}"));
+                }
+                if old == new {
+                    return Err("args.old and args.new are the same: nothing would change".into());
+                }
+                let all = a.get("all").and_then(Value::as_bool).unwrap_or(false);
+                Ok(json!({"path": p.shown, "host": p.host, "old": old, "new": new, "all": all}))
+            }),
+        Tool::new("files_folder", &format!("Makes a new folder. {paths}"))
+            .arg("path", Kind::Text, "The folder to make")
+            .summary(|a| format!("Make the folder {}", summary_path(a, "path")))
+            .risk(Risk::Create)
+            .validate(move |a| {
+                let p = path_arg(a, "path", &f6)?;
+                if p.names.is_empty() {
+                    return Err("args.path is a picked folder itself, which is already there".into());
+                }
+                Ok(json!({"path": p.shown, "host": p.host}))
+            }),
+        Tool::new("files_move", &format!("Moves or renames a file or a folder. Moving onto something that is already there replaces it, and is shown to the person every time. {paths}"))
+            .arg("from", Kind::Text, "What to move")
+            .arg("to", Kind::Text, "Its new path, with its name")
+            .summary(|a| format!("Move {} to {}", summary_path(a, "from"), summary_path(a, "to")))
+            .risk(Risk::Write)
+            .validate(move |a| {
+                let from = path_arg(a, "from", &f7)?;
+                let to = path_arg(a, "to", &f7)?;
+                if from.names.is_empty() || to.names.is_empty() {
+                    return Err("a picked folder itself cannot be moved, nor be replaced".into());
+                }
+                if from.host == to.host {
+                    return Err("args.from and args.to are the same".into());
+                }
+                if to.host.starts_with(&format!("{}/", from.host)) {
+                    return Err("a folder cannot be moved into itself".into());
+                }
+                Ok(json!({"from": from.shown, "from_host": from.host, "to": to.shown, "to_host": to.host}))
             }),
     ]
 }

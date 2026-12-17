@@ -4,7 +4,7 @@ mod fake;
 
 use fake::{call, script, FakeDisk};
 use microagent::{Effect, Extension, Private, ToolCall, ToolOutput};
-use microagent_files::{Files, PART_CHARS, TOOLS};
+use microagent_files::{Files, TOOLS};
 use serde_json::json;
 
 fn disk() -> FakeDisk {

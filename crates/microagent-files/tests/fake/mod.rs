@@ -167,6 +167,18 @@ impl FakeDisk {
         Ok(f)
     }
 
+    /// The second look, just before acting: whether the path is as it was when the call was judged.
+    pub fn still_same(&self, call: &ToolCall) -> bool {
+        let Some(j) = &call.judged else { return true };
+        let was = &j.inspected;
+        let same = |now: &Value, was: &Value| now["exists"] == was["exists"] && now["version"] == was["version"] && now["real"] == was["real"];
+        match call.name.as_str() {
+            "files_move" => same(&self.info(call.args["from_host"].as_str().unwrap_or("")), was) && same(&self.info(call.args["to_host"].as_str().unwrap_or("")), &was["to"]),
+            "files_undo" => true,
+            _ => same(&self.info(call.args["host"].as_str().unwrap_or("")), was),
+        }
+    }
+
     fn header(&mut self, host: &str, saved: Vec<(String, Option<Entry>)>) -> String {
         let mut h = String::new();
         if let Some(Entry::File { version, .. }) = self.entries.get(&self.real(host)) {
@@ -334,6 +346,25 @@ pub fn call(tool: &str, args: Value) -> String {
     json!({"tool": tool, "args": args}).to_string()
 }
 
+/// Plays the model, approves plans, runs calls and gives facts, until the agent needs the person
+/// (an approval or a hand-over) or is done.
+pub fn go(a: &mut Agent, mut step: Step, d: &mut FakeDisk, model: &mut Model) -> Step {
+    for _ in 0..300 {
+        step = match step {
+            Step::Ask(_) => a.reply(&model.next()),
+            Step::Plan(_) => a.approve_plan(true),
+            Step::Run(c) if !d.still_same(&c) => a.changed(c.id).expect("its own call"),
+            Step::Run(c) => {
+                let out = d.run(&c);
+                a.result(c.id, out)
+            }
+            Step::Inspect(s) => a.facts(s.id, d.facts(&s.tool, &s.args)).expect("the step it asked for"),
+            other => return other,
+        };
+    }
+    panic!("the agent did not stop")
+}
+
 /// What happened in a task driven to its end.
 pub struct Run {
     pub asked: Vec<Approval>,
@@ -342,6 +373,8 @@ pub struct Run {
     pub prompts: Vec<String>,
     /// Each result the model got from a tool that ran.
     pub results: Vec<ToolOutput>,
+    /// How often the driver found the file changed just before acting.
+    pub changed: u32,
     pub end: Step,
 }
 
@@ -358,7 +391,7 @@ impl Run {
 
 /// Drives a task to its end: the person answers each ask with `answer`.
 pub fn drive(a: &mut Agent, mut step: Step, d: &mut FakeDisk, model: &mut Model, mut answer: impl FnMut(&Approval) -> microagent::Answer) -> Run {
-    let mut run = Run { asked: vec![], handed: vec![], prompts: vec![], results: vec![], end: Step::Plan(vec![]) };
+    let mut run = Run { asked: vec![], handed: vec![], prompts: vec![], results: vec![], changed: 0, end: Step::Plan(vec![]) };
     for _ in 0..400 {
         step = match step {
             Step::Ask(r) => {
@@ -367,6 +400,10 @@ pub fn drive(a: &mut Agent, mut step: Step, d: &mut FakeDisk, model: &mut Model,
             }
             Step::Plan(_) => a.approve_plan(true),
             Step::Inspect(s) => a.facts(s.id, d.facts(&s.tool, &s.args)).expect("the step it asked for"),
+            Step::Run(c) if !d.still_same(&c) => {
+                run.changed += 1;
+                a.changed(c.id).expect("its own call")
+            }
             Step::Run(c) => {
                 let out = d.run(&c);
                 run.results.push(out.clone());
