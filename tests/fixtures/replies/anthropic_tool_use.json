@@ -1,0 +1,18 @@
+{
+  "id": "msg_01Aq9w938a90dw8q",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-4-5-20250929",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "The person wants page 3. I should look at it first.",
+      "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds8QmD0v8kLHoXBjNmkyE6rnB4yBo2aRzAiy0pbr+7yWa1kPjdGw0aAhAFh0rYqPmQhoqbVqHSAP2fDu1rWYFi19ns="
+    },
+    { "type": "text", "text": "I'll look at page 3." },
+    { "type": "tool_use", "id": "toolu_01A09q90qw90lq917835lq9", "name": "look", "input": { "page": 3 } }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": { "input_tokens": 87, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1536, "output_tokens": 112, "service_tier": "standard" }
+}

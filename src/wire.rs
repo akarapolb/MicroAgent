@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 
 use crate::agent::{Agent, Attachment, Step, Stop};
+use crate::model::{Block, Job, Message, Reply, Usage};
 use crate::gate::{self, Answer, Ended};
 use crate::tool::{ToolCall, ToolOutput};
 use crate::types::{AgentError, Input};
@@ -18,6 +19,45 @@ fn file_json(f: &Attachment) -> Value {
 
 fn file_from(v: &Value) -> Attachment {
     Attachment { name: v["name"].as_str().unwrap_or("").into(), mime: v["mime"].as_str().unwrap_or("").into(), data: v["data"].as_str().unwrap_or("").into() }
+}
+
+fn message_json(m: &Message) -> Value {
+    let content: Vec<Value> = m
+        .content
+        .iter()
+        .map(|b| match b {
+            Block::Text(t) => json!({"type": "text", "text": t}),
+            Block::File(f) => json!({"type": "file", "name": f.name, "mime": f.mime, "data": f.data}),
+            Block::Call(c) => json!({"type": "call", "id": c.id, "name": c.name, "args": c.args}),
+        })
+        .collect();
+    let mut v = json!({"role": m.role.name(), "content": content});
+    if !m.call_id.is_empty() {
+        v["call_id"] = json!(m.call_id);
+    }
+    if !m.raw.is_null() {
+        v["raw"] = m.raw.clone();
+        v["from"] = json!(m.from);
+    }
+    v
+}
+
+/// A reply in JSON: `text`, and optionally `calls` ([{id, name, args}]), `raw`, `from`, `usage`
+/// ({input, cached, output}) and `ms`.
+fn reply_from(v: &Value) -> Reply {
+    let mut r = Reply::text(v["text"].as_str().unwrap_or(""));
+    for c in v["calls"].as_array().into_iter().flatten() {
+        r = r.call(c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or(""), c["args"].clone());
+    }
+    r.raw = v["raw"].clone();
+    r.from = v["from"].as_str().unwrap_or("").to_owned();
+    if v["usage"].is_object() {
+        let u = &v["usage"];
+        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        r.usage = Some(Usage { input: n("input"), cached: n("cached"), output: n("output") });
+    }
+    r.ms = v["ms"].as_u64();
+    r
 }
 
 fn call_fields(m: &mut Value, c: &ToolCall) {
@@ -60,6 +100,21 @@ impl Agent {
                 m["max_tokens"] = json!(r.max_tokens);
                 m["attachments"] = json!(r.attachments.iter().map(file_json).collect::<Vec<_>>());
                 m["pictures"] = json!(r.pictures.iter().map(|p| json!({"at": p.at, "picture": file_json(&p.picture)})).collect::<Vec<_>>());
+                // Only for a host that asked for messages or native calls, so older hosts see the same.
+                if !r.messages.is_empty() {
+                    m["messages"] = json!(r.messages.iter().map(message_json).collect::<Vec<_>>());
+                    m["stable"] = json!(r.stable);
+                }
+                if !r.tools.is_empty() {
+                    m["tools"] = json!(r.tools);
+                }
+                // Absent means work, and a first try.
+                if r.job != Job::Work {
+                    m["job"] = json!(r.job.name());
+                }
+                if r.attempt > 0 {
+                    m["attempt"] = json!(r.attempt);
+                }
                 if matches!(step, Step::Ask(_)) {
                     "ask"
                 } else {
@@ -154,9 +209,11 @@ impl Agent {
                 Ok(self.begin(input))
             }
             "say" => Ok(self.say_marked(&text("text")?, &opt("context"), marks("marks"))),
+            "reply" if v["calls"].is_array() || v["usage"].is_object() || v["ms"].is_u64() => Ok(self.reply_with(reply_from(&v))),
             "reply" => Ok(self.reply(&text("text")?)),
             "summary" => Ok(self.summary(&text("text")?)),
             "fail" => Ok(self.fail(&opt("why"))),
+            "model_failed" => Ok(self.model_failed(&opt("why"))),
             "summary_failed" => Ok(self.summary_failed()),
             "approve_plan" => Ok(self.approve_plan(v["yes"].as_bool().ok_or_else(|| AgentError::BadAnswer("yes is missing".into()))?)),
             "answer" => Ok(self.answer(&text("text")?)),
@@ -184,6 +241,13 @@ impl Agent {
                 Ok(self.result(id()?, out))
             }
             "stop" => Ok(self.stop()),
+            // Not a step: the person's words wait for the next request, and the open step stays.
+            "steer" => {
+                if !self.steer(&text("text")?) {
+                    return Err(AgentError::WrongStep);
+                }
+                Ok(self.resume())
+            }
             "unsupported" => Ok(self.unsupported()),
             other => Err(AgentError::BadAnswer(format!("unknown answer {other:?}"))),
         }

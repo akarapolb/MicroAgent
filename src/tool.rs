@@ -254,6 +254,26 @@ impl Tool {
         s
     }
 
+    /// The tool for a provider's native tool calls: `name`, `description` and `parameters`, a
+    /// JSON Schema of its arguments.
+    pub fn schema(&self) -> Value {
+        let mut props = Map::new();
+        for a in &self.args {
+            let mut p = match a.kind {
+                Kind::Text => json!({"type": "string"}),
+                Kind::Number => json!({"type": "number"}),
+                Kind::Bool => json!({"type": "boolean"}),
+                Kind::List => json!({"type": "array"}),
+                Kind::Object => json!({"type": "object"}),
+                Kind::Any => json!({}),
+            };
+            p["description"] = json!(a.help);
+            props.insert(a.name.clone(), p);
+        }
+        let required: Vec<&str> = self.args.iter().filter(|a| a.required).map(|a| a.name.as_str()).collect();
+        json!({"name": self.name, "description": self.help, "parameters": {"type": "object", "properties": props, "required": required}})
+    }
+
     /// Checks the model's arguments against the declared ones and returns them in one clean
     /// shape: only the declared names, numbers as numbers, text as text.
     pub fn check(&self, given: &Value) -> Result<Value, String> {
@@ -357,21 +377,23 @@ pub struct ToolOutput {
     /// The web addresses in the result. From the host's own tool they count as given by the
     /// person, so only a search should list them; from an extension, as seen on that page.
     pub addresses: Vec<String>,
+    /// How long the tool took, in milliseconds, for the trace ([`crate::Agent::spans`]).
+    pub ms: Option<u64>,
 }
 
 impl ToolOutput {
     pub fn ok(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { text: text.into(), ok: true, pictures: Vec::new(), marks: None, addresses: Vec::new() }
+        ToolOutput { text: text.into(), ok: true, pictures: Vec::new(), marks: None, addresses: Vec::new(), ms: None }
     }
 
     /// The tool could not do it. The model is told why and can try something else.
     pub fn error(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { text: text.into(), ok: false, pictures: Vec::new(), marks: None, addresses: Vec::new() }
+        ToolOutput { text: text.into(), ok: false, pictures: Vec::new(), marks: None, addresses: Vec::new(), ms: None }
     }
 
     /// The person said no.
     pub fn declined() -> ToolOutput {
-        ToolOutput { text: "The person declined this action. Do not try it again; finish or choose another way.".into(), ok: false, pictures: Vec::new(), marks: None, addresses: Vec::new() }
+        ToolOutput { text: "The person declined this action. Do not try it again; finish or choose another way.".into(), ok: false, pictures: Vec::new(), marks: None, addresses: Vec::new(), ms: None }
     }
 
     /// The same output with pictures that go with its text, for a model that can see them: a page
@@ -379,6 +401,12 @@ impl ToolOutput {
     /// (base64 for most). Give each a name the text can refer to, such as `page-3.png`.
     pub fn with_pictures(mut self, pictures: Vec<Attachment>) -> ToolOutput {
         self.pictures = pictures;
+        self
+    }
+
+    /// The same output, saying how long the tool took in milliseconds.
+    pub fn took(mut self, ms: u64) -> ToolOutput {
+        self.ms = Some(ms);
         self
     }
 

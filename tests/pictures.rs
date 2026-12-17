@@ -230,6 +230,7 @@ fn parts_leave_out_empty_text_between_and_after_pictures() {
         max_tokens: 10,
         attachments: Vec::new(),
         pictures: vec![Placed { at: 1, picture: x.clone() }, Placed { at: 1, picture: y.clone() }],
+        ..ModelRequest::default()
     };
     assert_eq!(req.parts(), vec![Part::Text("a"), Part::Picture(&x), Part::Picture(&y), Part::Text("b")]);
     let at_end = ModelRequest { pictures: vec![Placed { at: 2, picture: x.clone() }], ..req.clone() };

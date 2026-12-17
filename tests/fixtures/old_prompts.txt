@@ -1,0 +1,485 @@
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Reply with the plan.
+=== Plan(["look at the pages", "save a note"])
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Approved plan:
+1. look at the pages
+2. save a note
+
+Reply with the next tool call, or the final.
+=== Run(ToolCall { id: 1, name: "look", args: Object {"page": Number(1)}, risk: Read, ask: false, summary: "look {\"page\":1}", call: 1, agent: AgentId(0), judged: None })
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Approved plan:
+1. look at the pages
+2. save a note
+
+You: {"args":{"page":1},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p1.png]
+
+Reply with the next tool call, or the final.
+--- picture p1.png at 516
+=== Run(ToolCall { id: 2, name: "look", args: Object {"page": Number(2)}, risk: Read, ask: false, summary: "look {\"page\":2}", call: 2, agent: AgentId(0), judged: None })
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Approved plan:
+1. look at the pages
+2. save a note
+
+You: {"args":{"page":1},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p1.png]
+You: {"args":{"page":2},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p2.png]
+
+Reply with the next tool call, or the final.
+--- picture p1.png at 516
+--- picture p2.png at 1074
+=== Run(ToolCall { id: 3, name: "look", args: Object {"page": Number(3)}, risk: Read, ask: false, summary: "look {\"page\":3}", call: 3, agent: AgentId(0), judged: None })
+=== summarize
+--- system
+You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Steps to fold into the summary:
+You: {"args":{"page":1},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p1.png, no longer shown]
+You: {"args":{"page":2},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p2.png, no longer shown]
+
+Write the new summary now.
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Approved plan:
+1. look at the pages
+2. save a note
+
+Summary of the earlier steps:
+Pages 1 and 2 were looked at; note a was read.
+
+You: {"args":{"page":3},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p3.png]
+
+Reply with the next tool call, or the final.
+--- picture p3.png at 1074
+=== Run(ToolCall { id: 4, name: "look", args: Object {"page": Number(4)}, risk: Read, ask: false, summary: "look {\"page\":4}", call: 4, agent: AgentId(0), judged: None })
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Approved plan:
+1. look at the pages
+2. save a note
+
+Summary of the earlier steps:
+Pages 1 and 2 were looked at; note a was read.
+
+(earlier steps left out)
+
+You: {"args":{"page":4},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p4.png]
+
+Reply with the next tool call, or the final.
+--- picture p4.png at 1340
+=== Run(ToolCall { id: 5, name: "read", args: Object {"name": String("a")}, risk: Read, ask: false, summary: "read {\"name\":\"a\"}", call: 5, agent: AgentId(0), judged: None })
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Approved plan:
+1. look at the pages
+2. save a note
+
+Summary of the earlier steps:
+Pages 1 and 2 were looked at; note a was read.
+
+(earlier steps left out)
+
+You: {"args":{"page":4},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p4.png]
+You: {"args":{"name":"a"},"tool":"read"}
+Result: note text 5
+
+Reply with the next tool call, or the final.
+--- picture p4.png at 1340
+=== Run(ToolCall { id: 6, name: "save", args: Object {"name": String("a"), "text": String("seen")}, risk: Write, ask: false, summary: "save {\"name\":\"a\",\"text\":\"seen\"}", call: 6, agent: AgentId(0), judged: None })
+=== summarize
+--- system
+You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Summary so far:
+Pages 1 and 2 were looked at; note a was read.
+
+Steps to fold into the summary:
+You: {"args":{"page":3},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p3.png, no longer shown]
+You: {"args":{"page":4},"tool":"look"}
+Result: page drawn, words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words 
+[picture: p4.png, no longer shown]
+
+Write the new summary now.
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+First reply: {"plan":["short step", ...]} with at most 8 steps.
+After the plan is approved, each reply is one tool call or the end:
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Look at pages 1 to 4, then save a note
+
+Open file: book.pdf
+
+Remembered from before (use it where it matters):
+- Pages are numbered from 1.
+
+Approved plan:
+1. look at the pages
+2. save a note
+
+Summary of the earlier steps:
+Pages 1 and 2 were looked at; note a was read.
+
+You: {"args":{"name":"a"},"tool":"read"}
+Result: note text 5
+You: {"args":{"name":"a","text":"seen"},"tool":"save"}
+Result: note text 6
+
+Reply with the next tool call, or the final.
+=== Done(Outcome { stop: Done, summary: "Looked and saved.", calls: 6, data: Object {"final": String("Looked and saved.")}, unsettled: None })
+=== ask
+--- system
+You talk with a person and do what they ask, one step at a time. The conversation so far is below; what the person said last is what to answer now. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+Each reply is a plan, one tool call, or the end:
+  {"plan":["short step", ...]}
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"your reply to the person: an answer, your questions, or what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Selected: note a
+
+Remembered from before (use it where it matters):
+- Call the person Sam.
+
+Person: What does note a say?
+
+Reply with the next tool call, or the final.
+=== Run(ToolCall { id: 1, name: "read", args: Object {"name": String("a")}, risk: Read, ask: false, summary: "read {\"name\":\"a\"}", call: 1, agent: AgentId(0), judged: None })
+=== ask
+--- system
+You talk with a person and do what they ask, one step at a time. The conversation so far is below; what the person said last is what to answer now. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+Each reply is a plan, one tool call, or the end:
+  {"plan":["short step", ...]}
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"your reply to the person: an answer, your questions, or what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Selected: note a
+
+Remembered from before (use it where it matters):
+- Call the person Sam.
+
+Person: What does note a say?
+You: {"args":{"name":"a"},"tool":"read"}
+Result: note text 1
+
+Reply with the next tool call, or the final.
+=== Done(Outcome { stop: Done, summary: "It says hello.", calls: 1, data: Object {"final": String("It says hello.")}, unsettled: None })
+=== ask
+--- system
+You talk with a person and do what they ask, one step at a time. The conversation so far is below; what the person said last is what to answer now. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+Each reply is a plan, one tool call, or the end:
+  {"plan":["short step", ...]}
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"your reply to the person: an answer, your questions, or what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Selected: note b
+
+Remembered from before (use it where it matters):
+- Call the person Sam.
+
+Person: What does note a say?
+You: {"args":{"name":"a"},"tool":"read"}
+Result: note text 1
+You: {"final":"It says hello."}
+Person: And note b?
+
+Reply with the next tool call, or the final.
+=== Run(ToolCall { id: 2, name: "read", args: Object {"name": String("b")}, risk: Read, ask: false, summary: "read {\"name\":\"b\"}", call: 2, agent: AgentId(0), judged: None })
+=== ask
+--- system
+You talk with a person and do what they ask, one step at a time. The conversation so far is below; what the person said last is what to answer now. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+Each reply is a plan, one tool call, or the end:
+  {"plan":["short step", ...]}
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"args":{"note":"..."},"tool":"remember"}  Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task. [makes new things]
+      note: text. The note, one or two sentences
+  {"final":"your reply to the person: an answer, your questions, or what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Selected: note b
+
+Remembered from before (use it where it matters):
+- Call the person Sam.
+
+Person: What does note a say?
+You: {"args":{"name":"a"},"tool":"read"}
+Result: note text 1
+You: {"final":"It says hello."}
+Person: And note b?
+You: {"args":{"name":"b"},"tool":"read"}
+Result: note text 1
+
+Reply with the next tool call, or the final.
+=== Done(Outcome { stop: Done, summary: "It says bye.", calls: 1, data: Object {"final": String("It says bye.")}, unsettled: None })
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+Each reply is a plan, one tool call, or the end:
+  {"plan":["short step", ...]}
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"tools":[{"tool":"<name>","args":{...}}, ...]}  up to 3 calls at once, only for calls that do not need each other's results
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Read notes a and b
+
+Reply with the next tool call, or the final.
+=== Run(ToolCall { id: 1, name: "read", args: Object {"name": String("a")}, risk: Read, ask: false, summary: "read {\"name\":\"a\"}", call: 1, agent: AgentId(0), judged: None })
+=== Run(ToolCall { id: 2, name: "read", args: Object {"name": String("b")}, risk: Read, ask: false, summary: "read {\"name\":\"b\"}", call: 2, agent: AgentId(0), judged: None })
+=== ask
+--- system
+You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.
+Each reply is a plan, one tool call, or the end:
+  {"plan":["short step", ...]}
+  {"args":{"page":1},"tool":"look"}  Draw a page [read-only]
+      page: number. Which page
+  {"args":{"name":"..."},"tool":"read"}  Read a note [read-only]
+      name: text. Which note
+  {"args":{"name":"...","text":"..."},"tool":"save"}  Save a note [changes things]
+      name: text. Which note
+      text: text. Its text
+  {"tools":[{"tool":"<name>","args":{...}}, ...]}  up to 3 calls at once, only for calls that do not need each other's results
+  {"final":"one or two sentences on what was done"}
+Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.
+--- prompt
+Task: Read notes a and b
+
+You: {"tools":[{"tool":"read","args":{"name":"a"}},{"tool":"read","args":{"name":"b"}}]}
+Result: 1. read {"name":"a"}
+note text 1
+
+2. read {"name":"b"}
+note text 2
+
+Reply with the next tool call, or the final.
+=== Done(Outcome { stop: Done, summary: "Both read.", calls: 2, data: Object {"final": String("Both read.")}, unsettled: None })

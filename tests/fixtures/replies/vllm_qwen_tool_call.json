@@ -1,0 +1,24 @@
+{
+  "id": "chatcmpl-8f2b6c1d9e0a4b7c",
+  "object": "chat.completion",
+  "created": 1765950112,
+  "model": "qwen-3.8-27b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "reasoning_content": "The user wants page 3, so I will call look.",
+        "content": "",
+        "tool_calls": [
+          { "id": "chatcmpl-tool-5c1e0b8f2a7d4e39", "type": "function", "function": { "name": "look", "arguments": "{\"page\": 3}" } }
+        ]
+      },
+      "logprobs": null,
+      "finish_reason": "tool_calls",
+      "stop_reason": null
+    }
+  ],
+  "usage": { "prompt_tokens": 2048, "total_tokens": 2101, "completion_tokens": 53, "prompt_tokens_details": null },
+  "prompt_logprobs": null
+}

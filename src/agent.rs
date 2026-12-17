@@ -6,6 +6,49 @@ use serde_json::{json, Value};
 use crate::extension::{Context, Extension, Proposed};
 use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, Marks, Rules, Sends, Verdict};
 use crate::marks::{addresses_in, Seen};
+use std::sync::Arc;
+
+use crate::model::{Block, Call, Job, Message, Reply, Role, Span, Usage};
+use crate::history::{estimate_tokens, too_long, Chunks, History};
+use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
+use std::borrow::Cow;
+
+/// What one picture counts for in tokens, when deciding cuts.
+const PICTURE_TOKENS: usize = 1000;
+/// The least room a history keeps after the model said a request was too long.
+const MIN_ROOM_TOKENS: usize = 500;
+const MIN_ROOM_CHARS: usize = 2000;
+
+/// Where to cut a result so its size (by `size`) is at most `limit`, on a character boundary; `None`
+/// when it fits.
+fn clip_at(text: &str, limit: usize, size: impl Fn(&str) -> usize) -> Option<usize> {
+    if size(text) <= limit {
+        return None;
+    }
+    // The longest start that fits, found by halving.
+    let (mut lo, mut hi) = (0usize, text.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut at = mid;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        if at > lo && size(&text[..at]) <= limit {
+            lo = at;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some(lo)
+}
+
+/// A result cut at `at`, saying how much was left out.
+fn clipped(text: &str, at: Option<usize>) -> Cow<'_, str> {
+    match at {
+        None => Cow::Borrowed(text),
+        Some(at) => Cow::Owned(format!("{}\n(cut here: the other {} characters were left out so the request fits the model)", &text[..at], text[at..].chars().count())),
+    }
+}
 use crate::types::Reopen;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
@@ -85,8 +128,42 @@ pub struct Config {
     pub chat: bool,
     /// The most pictures from tool results ([`crate::ToolOutput::with_pictures`]) the model is
     /// shown at once: the newest. Older ones are dropped, from the snapshot too, and the words say
-    /// where they were. 4 by default; pictures cost a model far more than words.
+    /// where they were. 4 by default; pictures cost a model far more than words. With
+    /// [`Config::messages`] the older ones are dropped only when twice as many are carried, several at
+    /// a time, so the cached beginning changes seldom.
     pub max_pictures: usize,
+    /// Also give the request as real messages ([`ModelRequest::messages`]), built for caching:
+    /// what changes least comes first, and the conversation only grows at the end. `system` and
+    /// `prompt` stay exactly as they were. Off by default.
+    pub messages: bool,
+    /// The model's context window in tokens, when known: the messages' history may use what the
+    /// instructions, the task and the reply leave of it. `0` (the default): a third of
+    /// `history_chars`, counted as tokens.
+    pub context_tokens: u32,
+    /// The most tokens one task may use, as the provider reports them with each reply
+    /// ([`crate::Reply::usage`]): in and out together. `0` (the default): no limit.
+    pub token_limit: u64,
+    /// The most money one task may cost, by `price`. `0.0` (the default): no limit.
+    pub cost_limit: f64,
+    /// What tokens cost, for `cost_limit` and [`Agent::spent`].
+    pub price: Price,
+    /// Keep a last reply in reserve: at a limit (calls, tokens or money) the model is asked once
+    /// more, with no tools, for what it has, so the task still ends with an answer; and near a
+    /// limit it is told to finish. Off by default: at the call limit the task ends at once.
+    pub reserve: bool,
+    /// How many times a request is asked again when the model call fails
+    /// ([`Agent::model_failed`]), each time with [`ModelRequest::attempt`] one higher, so the host
+    /// can use another model. `0` (the default): a failure ends the task, as before.
+    pub retries: u32,
+}
+
+/// What tokens cost, per million.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Price {
+    pub input: f64,
+    /// Input tokens read from the provider's cache.
+    pub cached: f64,
+    pub output: f64,
 }
 
 impl Default for Config {
@@ -109,13 +186,21 @@ impl Default for Config {
             question_help: String::new(),
             chat: false,
             max_pictures: 4,
+            messages: false,
+            context_tokens: 0,
+            token_limit: 0,
+            cost_limit: 0.0,
+            price: Price::default(),
+            reserve: false,
+            retries: 0,
         }
     }
 }
 
 /// What to send to the model. Send `system` and `prompt` as a system message and a user
-/// message (or however your model takes them), then give its text to [`Agent::reply`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// message (or however your model takes them), then give its text to [`Agent::reply`]. With
+/// [`Config::messages`], send `messages` instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelRequest {
     pub system: String,
     pub prompt: String,
@@ -129,6 +214,25 @@ pub struct ModelRequest {
     /// a message in parts ([`ModelRequest::parts`] cuts the prompt for you), or after the prompt; a
     /// model that cannot see pictures reads only the lines. Empty when no picture is in view.
     pub pictures: Vec<Placed>,
+    /// The same request as real messages, only with [`Config::messages`]: the instructions as a
+    /// system message, then the task, then the conversation. Each turn the list only grows at the
+    /// end, except at a planned cut. Pictures and files are in place. Empty otherwise.
+    pub messages: Vec<Message>,
+    /// How many of the first `messages` stay the same for the whole task (the instructions and
+    /// the task): where to mark the end of the stable part for a provider that must be told.
+    pub stable: usize,
+    /// The tools for a provider's native tool calls, one JSON object each: `name`, `description`
+    /// and `parameters` (a JSON Schema). Empty unless the agent's protocol uses native calls
+    /// ([`Agent::with_protocol`]); then the instructions do not list the tools.
+    pub tools: Vec<Value>,
+    /// How many planned cuts the messages have had in this task. Between two requests with the
+    /// same number, the second's messages begin with all of the first's.
+    pub cuts: u32,
+    /// What the request is for, so the host may pick a cheaper model for some.
+    pub job: Job,
+    /// `0` the first time; then how many times this request is asked again after the model call
+    /// failed ([`Config::retries`]). From `1` on, a host may send it to another model.
+    pub attempt: u32,
 }
 
 /// A picture in a [`ModelRequest`], and where it goes in the prompt.
@@ -228,6 +332,8 @@ pub enum Stop {
     Done,
     /// It used all its calls.
     CallLimit,
+    /// It used all the tokens or money it may (`token` or `cost`): see [`Config::token_limit`].
+    Limit(String),
     /// The person did not approve the plan.
     Declined,
     /// You called [`Agent::stop`].
@@ -241,6 +347,7 @@ impl Stop {
         match self {
             Stop::Done => "done".into(),
             Stop::CallLimit => "stopped at the call limit".into(),
+            Stop::Limit(what) => format!("stopped at the {what} limit"),
             Stop::Declined => "plan not approved".into(),
             Stop::Stopped => "stopped".into(),
             Stop::Failed(why) => format!("stopped: {why}"),
@@ -275,11 +382,72 @@ pub struct Event {
 
 #[derive(Clone, Debug)]
 enum Turn {
-    Model(String),
+    /// The model's reply as the old prompt shows it, and its native calls if it made them so.
+    Model(String, Option<Box<Native>>),
     /// A result, or anything else the model is told, with the pictures a tool gave back.
     Result(String, Vec<Kept>),
     /// What the person said (only with [`Config::chat`]).
     Person(String),
+    /// Something only the messages show, never the old prompt: the approved plan, what is open
+    /// in the app when the person speaks. Only with [`Config::messages`].
+    Aside(String),
+}
+
+/// A reply with native tool calls: its words, its calls with their ids, and the provider's own
+/// message, kept to be sent back as it came.
+#[derive(Clone, Debug, PartialEq)]
+struct Native {
+    text: String,
+    calls: Vec<Call>,
+    raw: Value,
+    from: String,
+}
+
+impl Native {
+    fn to_json(&self) -> Value {
+        json!({"text": self.text, "calls": self.calls.iter().map(|c| json!([c.id, c.name, c.args])).collect::<Vec<_>>(), "raw": self.raw, "from": self.from})
+    }
+
+    fn from_json(v: &Value) -> Option<Native> {
+        let calls = v["calls"].as_array()?.iter().map(|c| Call { id: c[0].as_str().unwrap_or("").to_owned(), name: c[1].as_str().unwrap_or("").to_owned(), args: c[2].clone() }).collect();
+        Some(Native { text: v["text"].as_str().unwrap_or("").to_owned(), calls, raw: v["raw"].clone(), from: v["from"].as_str().unwrap_or("").to_owned() })
+    }
+}
+
+/// The state of the messages: where their history starts, and the note that stands for what
+/// was cut. It changes only at a cut, so the beginning stays the same between cuts.
+#[derive(Clone, Debug, Default)]
+struct Talk {
+    /// The native calls of the reply being carried out, until its turn goes into the history.
+    native: Option<Native>,
+    /// How many call ids the agent has made, for calls a provider gave none.
+    ids: u32,
+    /// How many planned cuts there have been: each one may change the beginning.
+    cuts: u32,
+    /// The model said the latest request was too long, and it was asked again with less.
+    shrunk: bool,
+    /// What this task has used, and what it cost.
+    spent: Usage,
+    cost: f64,
+    /// The model was told it is near a limit.
+    warned: bool,
+    /// The reply kept in reserve is being asked for: the limit that was reached.
+    last: Option<Stop>,
+    /// How many times the current request was asked again after the model call failed.
+    attempt: u32,
+    /// This agent is a specialist the lead handed work to.
+    helper: bool,
+    /// What the person said while the agent worked, until the next request.
+    news: Vec<String>,
+    /// After that: how much of the history the old prompt (in characters) and the messages (in
+    /// tokens) may use from now on.
+    room_chars: Option<usize>,
+    room_tokens: Option<usize>,
+    /// The first turn the messages show.
+    from: usize,
+    /// What stands for the turns before `from`: the summary, the plan and the person's latest
+    /// words when they were cut. Fixed at the cut.
+    cut_note: String,
 }
 
 /// A picture kept with a result: where its line goes in the result's text, and the picture. Its
@@ -434,6 +602,14 @@ pub struct Agent {
     child: Option<Box<Agent>>,
     child_name: String,
     next_agent: u32,
+    /// The messages' own state (only with [`Config::messages`]).
+    talk: Talk,
+    /// How tools are shown and replies read.
+    protocol: Arc<dyn Protocol>,
+    /// What is kept and cut of the messages' history.
+    history: Arc<dyn History>,
+    /// The trace as data.
+    spans: Vec<Span>,
 }
 
 /// An extension's call in progress.
@@ -513,6 +689,10 @@ impl Agent {
             child: None,
             child_name: String::new(),
             next_agent: 1,
+            talk: Talk::default(),
+            protocol: Arc::new(TextProtocol),
+            history: Arc::new(Chunks::default()),
+            spans: Vec::new(),
         }
     }
 
@@ -689,7 +869,11 @@ impl Agent {
         cfg.small_edits = 0;
         cfg.max_calls = self.cfg.delegate_calls;
         cfg.instructions = [self.cfg.instructions.trim(), sp.instructions.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
-        Ok(Agent::new(cfg, tools))
+        let mut child = Agent::new(cfg, tools);
+        child.talk.helper = true;
+        child.protocol = self.protocol.clone();
+        child.history = self.history.clone();
+        Ok(child)
     }
 
     /// Hands the shared things to a specialist: extensions, rules, permissions, kept yeses, marks,
@@ -746,6 +930,7 @@ impl Agent {
         };
         let mut child = self.child.take().expect("a specialist is at work");
         self.take_back(&mut child);
+        self.spans.append(&mut child.spans);
         for e in child.trace.drain(..) {
             self.trace.push(Event { kind: e.kind, text: format!("[{}] {}", self.child_name, e.text) });
         }
@@ -833,9 +1018,17 @@ impl Agent {
             }
         }
         if self.cfg.chat {
+            self.context_aside();
             self.turns.push(Turn::Person(self.task.clone()));
         }
         self.ask()
+    }
+
+    /// In a conversation with messages, what is open in the app goes with the person's words.
+    fn context_aside(&mut self) {
+        if self.cfg.messages && !self.context.is_empty() {
+            self.turns.push(Turn::Aside(format!("What is open in the app now:\n{}", self.context)));
+        }
     }
 
     /// The person's answer to a [`Step::Question`].
@@ -849,7 +1042,8 @@ impl Agent {
             return self.resume();
         }
         self.trace.push(Event { kind: "answer", text: text.trim().to_owned() });
-        self.turns.push(Turn::Model(std::mem::take(&mut self.pending_raw)));
+        let raw = std::mem::take(&mut self.pending_raw);
+        self.push_model(raw);
         self.turns.push(told(format!("The person answered: {}", text.trim())));
         self.ask()
     }
@@ -881,6 +1075,10 @@ impl Agent {
         self.approved = !self.cfg.require_plan;
         self.confirmed = false;
         self.calls = 0;
+        self.talk.spent = Usage::default();
+        self.talk.cost = 0.0;
+        self.talk.warned = false;
+        self.talk.last = None;
         self.calls_before_plan = 0;
         self.small_used = 0;
         self.bad = 0;
@@ -914,6 +1112,7 @@ impl Agent {
                 }
             }
         }
+        self.context_aside();
         self.turns.push(Turn::Person(self.task.clone()));
         // A skill whose text is no longer in front of the model is read again if it is wanted.
         let from = self.window_start();
@@ -932,15 +1131,48 @@ impl Agent {
 
     /// Gives the model's text. Returns the next step.
     pub fn reply(&mut self, text: &str) -> Step {
-        if let Some(c) = self.child.as_mut() {
-            let st = c.reply(text);
+        self.reply_with(Reply::text(text))
+    }
+
+    /// Gives the model's reply with what came with it: tool calls made natively (with the
+    /// provider's own ids and message, which go back to it as they came), what it cost and how
+    /// long it took. See [`Reply::from_openai`] and the others. Returns the next step.
+    pub fn reply_with(&mut self, reply: Reply) -> Step {
+        if self.child.is_some() {
+            // A specialist's requests count against the task's limits too.
+            if let Some(u) = reply.usage {
+                self.count(u);
+            }
+            let c = self.child.as_mut().expect("there is a specialist");
+            let st = c.reply_with(reply);
             return self.after_child(st);
         }
         self.revision += 1;
         if !matches!(self.phase, Phase::Model) {
             return self.resume();
         }
-        match self.read(text) {
+        let read = {
+            let form = self.form();
+            self.protocol.read(&reply, &form)
+        };
+        let read = read.and_then(|m| self.take(m));
+        let result = match &read {
+            Err(_) => "unusable",
+            Ok(Action::Plan(_)) => "plan",
+            Ok(Action::Tool { .. }) => "call",
+            Ok(Action::Batch(_)) => "calls",
+            Ok(Action::Final(..)) => "final",
+        };
+        self.model_span(result, reply.usage, reply.ms);
+        // The reply as the old prompt shows it: its words, or its native calls as JSON.
+        let text = if reply.calls.is_empty() { reply.text.clone() } else { calls_json(&reply.calls) };
+        self.talk.shrunk = false;
+        self.talk.attempt = 0;
+        if let Some(u) = reply.usage {
+            self.count(u);
+        }
+        self.talk.native = self.native_of(reply);
+        match read {
             Err(why) => {
                 let why = if self.bad >= self.cfg.bad_reply_limit {
                     // The last try failed too: say what the model sent, to help whoever is looking.
@@ -953,9 +1185,110 @@ impl Agent {
             }
             Ok(action) => {
                 self.bad = 0;
-                self.act(action, text)
+                self.act(action, &text)
             }
         }
+    }
+
+    /// The native part of a reply, with an id for each call that came without one. The reply's
+    /// words are kept apart for reading when it made no call.
+    fn native_of(&mut self, reply: Reply) -> Option<Native> {
+        if reply.calls.is_empty() {
+            return None;
+        }
+        let mut calls = reply.calls;
+        for c in &mut calls {
+            if c.id.is_empty() {
+                self.talk.ids += 1;
+                c.id = format!("call_{}", self.talk.ids);
+            }
+        }
+        Some(Native { text: reply.text, calls, raw: reply.raw, from: reply.from })
+    }
+
+    /// What the protocol read, with each call's tool found among those the model may call now and
+    /// its arguments checked.
+    fn take(&self, m: Move) -> Result<Action, String> {
+        let check = |name: &str, args: &Value| -> Result<Value, String> {
+            let tool = self.visible().find(|t| t.name == name).ok_or_else(|| {
+                let names: Vec<&str> = self.visible().map(|t| t.name.as_str()).collect();
+                format!("there is no tool called {name}; the tools are {}", names.join(", "))
+            })?;
+            tool.check(args)
+        };
+        Ok(match m {
+            Move::Plan(steps) => Action::Plan(steps),
+            Move::Final { text, data } => Action::Final(text, data),
+            Move::Call { name, args } => {
+                let args = check(&name, &args)?;
+                Action::Tool { name, args }
+            }
+            Move::Calls(list) => {
+                if self.cfg.max_batch <= 1 {
+                    return Err(r#"one tool call per reply: {"tool":"<name>","args":{...}}"#.into());
+                }
+                if list.len() > self.cfg.max_batch {
+                    return Err(format!("at most {} calls at once", self.cfg.max_batch));
+                }
+                let mut calls = Vec::new();
+                for (name, args) in list {
+                    let args = check(&name, &args)?;
+                    if [REMEMBER, USE_SKILL, ASK_USER].contains(&name.as_str()) {
+                        return Err(format!("{name} goes in a reply of its own, not in a list of calls"));
+                    }
+                    calls.push((name, args));
+                }
+                if calls.is_empty() {
+                    return Err("tools is empty; name at least one call".into());
+                }
+                if calls.len() == 1 {
+                    let (name, args) = calls.remove(0);
+                    Action::Tool { name, args }
+                } else {
+                    Action::Batch(calls)
+                }
+            }
+        })
+    }
+
+    /// What the agent allows now, for the protocol.
+    fn form(&self) -> Form<'_> {
+        Form {
+            tools: self.visible().map(|t| (t, self.ext_of(&t.name).is_some())).collect(),
+            chat: self.cfg.chat,
+            require_plan: self.cfg.require_plan,
+            look_first: self.cfg.look_first,
+            small_edits: self.cfg.small_edits,
+            max_plan_steps: self.cfg.max_plan_steps,
+            max_batch: self.cfg.max_batch,
+            skills: !self.skills.is_empty(),
+            questions: self.questions_on,
+        }
+    }
+
+    /// Sets how tools are shown to the model and its replies read: [`TextProtocol`] (the default)
+    /// or [`NativeProtocol`], or your own. A native protocol also turns on [`Config::messages`].
+    /// Not kept in a snapshot: set it again on a restored agent. Specialists use the same.
+    pub fn with_protocol(mut self, protocol: impl Protocol + 'static) -> Agent {
+        if protocol.native() {
+            self.cfg.messages = true;
+        }
+        self.protocol = Arc::new(protocol);
+        self
+    }
+
+    /// The protocol's name: `text`, `native`, or your own's.
+    pub fn protocol(&self) -> &str {
+        self.protocol.name()
+    }
+
+    /// Puts the model's turn into the history, with the native calls of the reply if it had them.
+    fn push_model(&mut self, text: String) {
+        let turn = match self.talk.native.take() {
+            Some(n) => Turn::Model(calls_json(&n.calls), Some(Box::new(n))),
+            None => Turn::Model(text, None),
+        };
+        self.turns.push(turn);
     }
 
     /// The person's answer to a [`Step::Plan`].
@@ -971,6 +1304,8 @@ impl Agent {
         self.calls_before_plan = self.calls;
         if self.cfg.chat {
             self.turns.push(told("The person approved the plan. Carry it out.".into()));
+        } else if self.cfg.messages {
+            self.turns.push(Turn::Aside(self.plan_text("The person approved the plan. Carry it out:")));
         }
         self.ask()
     }
@@ -988,9 +1323,11 @@ impl Agent {
         if call.id != id {
             return self.resume();
         }
-        if !out.ok && out.text == ToolOutput::declined().text {
+        let declined = !out.ok && out.text == ToolOutput::declined().text;
+        if declined {
             self.kept.clear();
         }
+        self.tool_span(&call, if declined { "declined" } else if out.ok { "ok" } else { "error" }, out.ms);
         let out = self.take_in(&call, out);
         let text = out.for_model();
         let pictures = out.pictures;
@@ -1013,7 +1350,7 @@ impl Agent {
             }
             return self.next_in_batch();
         }
-        self.turns.push(Turn::Model(json!({"tool": call.name, "args": call.args}).to_string()));
+        self.push_model(json!({"tool": call.name, "args": call.args}).to_string());
         let ext = self.ext_of(&call.name).is_some();
         let pics: Vec<Kept> = pictures.into_iter().map(|file| Kept { at: text.len(), file, ext }).collect();
         self.turns.push(Turn::Result(text, pics));
@@ -1055,17 +1392,29 @@ impl Agent {
         // The whole batch is over: one turn for the reply, one for all its results, each call's
         // pictures under its own result.
         let (mut joined, mut pics) = (String::new(), Vec::new());
+        let mut split: Vec<(String, Vec<Kept>)> = Vec::new();
         let done = std::mem::take(&mut self.batch_done);
         for (i, (c, r, shown)) in done.into_iter().enumerate() {
+            let ext = self.ext_of(&c.name).is_some();
+            split.push((r.clone(), shown.iter().map(|file| Kept { at: r.len(), file: file.clone(), ext }).collect()));
             if i > 0 {
                 joined.push_str("\n\n");
             }
             joined.push_str(&format!("{}. {} {}\n{r}", i + 1, c.name, c.args));
-            let ext = self.ext_of(&c.name).is_some();
             pics.extend(shown.into_iter().map(|file| Kept { at: joined.len(), file, ext }));
         }
         self.batch_stop = false;
-        self.turns.push(Turn::Model(std::mem::take(&mut self.batch_reply)));
+        let reply = std::mem::take(&mut self.batch_reply);
+        if self.talk.native.as_ref().is_some_and(|n| n.calls.len() == split.len()) {
+            // Native calls: each result goes back with its own call's id.
+            self.push_model(reply);
+            for (text, pics) in split {
+                self.turns.push(Turn::Result(text, pics));
+            }
+            self.keep_newest_pictures();
+            return self.ask();
+        }
+        self.push_model(reply);
         self.turns.push(Turn::Result(joined, pics));
         self.keep_newest_pictures();
         self.ask()
@@ -1076,6 +1425,11 @@ impl Agent {
     /// that keeps its snapshots small. Later results bring pictures as before.
     pub fn forget_pictures(&mut self) {
         self.revision += 1;
+        if self.cfg.messages {
+            // The pictures leave earlier messages: a planned cut.
+            let from = self.talk.from;
+            self.cut_at(from);
+        }
         for t in &mut self.turns {
             if let Turn::Result(_, pics) = t {
                 for p in pics {
@@ -1092,7 +1446,21 @@ impl Agent {
 
     /// Keeps the data of the newest [`Config::max_pictures`] pictures only: older ones are never
     /// shown again, so they are not carried (nor kept in the snapshot).
+    ///
+    /// With messages, pictures are dropped rarely, several at a time: only when twice the limit are
+    /// carried, down to the limit, as a planned cut. The old prompt still shows the newest only.
     fn keep_newest_pictures(&mut self) {
+        let carried = self.turns.iter().map(|t| if let Turn::Result(_, pics) = t { pics.iter().filter(|p| !p.file.data.is_empty()).count() } else { 0 }).sum::<usize>();
+        if carried <= self.cfg.max_pictures {
+            return;
+        }
+        if self.cfg.messages {
+            if carried <= self.cfg.max_pictures * 2 {
+                return;
+            }
+            let from = self.talk.from;
+            self.cut_at(from);
+        }
         let mut left = self.cfg.max_pictures;
         for t in self.turns.iter_mut().rev() {
             if let Turn::Result(_, pics) = t {
@@ -1122,10 +1490,14 @@ impl Agent {
         if text.is_empty() {
             return self.summary_failed();
         }
+        self.model_span("summary", None, None);
         self.trace.push(Event { kind: "summary", text: text.clone() });
         self.turns.drain(..n.min(self.turns.len()));
         self.summary = text;
-        self.since_summary = self.turns.len();
+        self.since_summary = self.real_turns();
+        if self.cfg.messages {
+            self.cut_after_drop(0, true);
+        }
         self.ask()
     }
 
@@ -1141,7 +1513,10 @@ impl Agent {
         };
         self.trace.push(Event { kind: "summary", text: "could not be made; the older steps were dropped".into() });
         self.turns.drain(..n.min(self.turns.len()));
-        self.since_summary = self.turns.len();
+        self.since_summary = self.real_turns();
+        if self.cfg.messages {
+            self.cut_after_drop(0, true);
+        }
         self.ask()
     }
 
@@ -1276,6 +1651,22 @@ impl Agent {
     // ------------------------------------------------------------ the loop
 
     fn ask(&mut self) -> Step {
+        for text in std::mem::take(&mut self.talk.news) {
+            self.turns.push(Turn::Person(text));
+        }
+        if let Some(stop) = self.over() {
+            if self.cfg.reserve && self.talk.last.is_none() {
+                return self.last_reply(stop);
+            }
+            return self.finish(stop, String::new());
+        }
+        if self.cfg.reserve && !self.talk.warned && self.near() {
+            self.talk.warned = true;
+            self.turns.push(told("This task is near its limit. Finish soon with what you have: do only what matters most, then give the final answer.".into()));
+        }
+        if self.cfg.messages {
+            self.recut();
+        }
         if self.cfg.summarize {
             if let Some(n) = self.fold_count() {
                 self.phase = Phase::Summarize(n);
@@ -1288,8 +1679,10 @@ impl Agent {
 
     fn len_of(t: &Turn) -> usize {
         match t {
-            Turn::Model(s) | Turn::Person(s) => s.len() + 8,
+            Turn::Model(s, _) | Turn::Person(s) => s.len() + 8,
             Turn::Result(s, pics) => s.len() + 8 + lines_len(pics),
+            // Not in the old prompt, so not in its size.
+            Turn::Aside(_) => 0,
         }
     }
 
@@ -1301,25 +1694,46 @@ impl Agent {
     /// Where the history the model is shown starts: the newest turns that fit in `history_chars`, but
     /// never fewer than two and never starting on a result.
     fn window_start(&self) -> usize {
-        let (mut keep, mut size) = (0, 0);
-        for t in self.turns.iter().rev() {
-            // The length of the line the model reads: its label and the text.
-            let len = match t {
-                Turn::Model(s) => s.len() + "You: ".len(),
-                Turn::Result(s, pics) => s.len() + "Result: ".len() + lines_len(pics),
-                Turn::Person(s) => s.len() + "Person: ".len(),
-            };
-            if size + len > self.cfg.history_chars && keep >= 2 {
+        // The length of the line the model reads: its label and the text.
+        self.tail_start(self.cfg.history_chars, |t| match t {
+            Turn::Model(s, _) => s.len() + "You: ".len(),
+            Turn::Result(s, pics) => s.len() + "Result: ".len() + lines_len(pics),
+            Turn::Person(s) => s.len() + "Person: ".len(),
+            Turn::Aside(_) => 0,
+        })
+    }
+
+    /// Where the newest turns that fit in `room` start: never fewer than two and never on a result.
+    /// Asides, which the old prompt never shows, are not counted, and the ones just before the
+    /// start go with it, so the old prompt is the same with them or without.
+    fn tail_start(&self, room: usize, len: impl Fn(&Turn) -> usize) -> usize {
+        let (mut keep, mut size, mut from) = (0, 0, 0);
+        for (i, t) in self.turns.iter().enumerate().rev() {
+            if matches!(t, Turn::Aside(_)) {
+                continue;
+            }
+            if size + len(t) > room && keep >= 2 {
                 break;
             }
-            size += len;
+            size += len(t);
             keep += 1;
+            from = i;
         }
-        let mut from = self.turns.len() - keep;
-        while from > 0 && matches!(self.turns[from], Turn::Result(..)) {
+        if keep == 0 {
+            return 0;
+        }
+        while from > 0 && matches!(self.turns[from], Turn::Result(..) | Turn::Aside(_)) {
+            from -= 1;
+        }
+        while from > 0 && matches!(self.turns[from - 1], Turn::Aside(_)) {
             from -= 1;
         }
         from
+    }
+
+    /// How many turns the old prompt can show: all but the asides.
+    fn real_turns(&self) -> usize {
+        self.turns.iter().filter(|t| !matches!(t, Turn::Aside(_))).count()
     }
 
     /// Whether the text of a loaded skill is still in the history the model is shown.
@@ -1361,21 +1775,11 @@ impl Agent {
         let total: usize = self.turns.iter().map(Agent::len_of).sum::<usize>() + self.summary.len();
         // Not again until a few more steps have been taken: older results are still trimmed
         // from the prompt meanwhile, so a summary is worth a call only now and then.
-        if total <= self.cfg.history_chars || self.turns.len() < 4 || self.turns.len() < self.since_summary + MIN_TURNS_BETWEEN_SUMMARIES {
+        let real = self.real_turns();
+        if total <= self.cfg.history_chars || real < 4 || real < self.since_summary + MIN_TURNS_BETWEEN_SUMMARIES {
             return None;
         }
-        let (mut keep, mut size) = (0, 0);
-        for t in self.turns.iter().rev() {
-            if size + Agent::len_of(t) > self.cfg.history_chars / 2 && keep >= 2 {
-                break;
-            }
-            size += Agent::len_of(t);
-            keep += 1;
-        }
-        let mut from = self.turns.len() - keep;
-        while from > 0 && matches!(self.turns[from], Turn::Result(..)) {
-            from -= 1;
-        }
+        let from = self.tail_start(self.cfg.history_chars / 2, Agent::len_of);
         (from > 0).then_some(from)
     }
 
@@ -1388,9 +1792,10 @@ impl Agent {
         p.push_str(if chat { "\nThe next part of the conversation, to fold into the summary:\n" } else { "\nSteps to fold into the summary:\n" });
         for t in self.turns.iter().take(n) {
             match t {
-                Turn::Model(m) => p.push_str(&format!("You: {m}\n")),
+                Turn::Model(m, _) => p.push_str(&format!("You: {m}\n")),
                 Turn::Result(r, pics) => p.push_str(&format!("Result: {}\n", with_lines(r, pics, false))),
                 Turn::Person(m) => p.push_str(&format!("Person: {m}\n")),
+                Turn::Aside(_) => {}
             }
         }
         p.push_str("\nWrite the new summary now.");
@@ -1399,7 +1804,7 @@ impl Agent {
         } else {
             "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only."
         };
-        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new() }
+        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), job: Job::Summary, ..ModelRequest::default() }
     }
 
     fn finish(&mut self, stop: Stop, summary: String) -> Step {
@@ -1633,6 +2038,14 @@ impl Agent {
     fn end_open(&mut self, text: String, stops_batch: bool) -> Step {
         let call = self.open_call(0);
         self.open = None;
+        let result = if text == ToolOutput::declined().text {
+            "declined"
+        } else if text.starts_with("Not done") {
+            "not_done"
+        } else {
+            "ended"
+        };
+        self.tool_span(&call, result, None);
         if stops_batch {
             self.batch_stop = true;
         }
@@ -1739,7 +2152,7 @@ impl Agent {
             self.trace.push(Event { kind: "note", text: note.clone() });
             self.memory.push(note.clone());
             self.new_notes.push(note);
-            self.turns.push(Turn::Model(json!({"tool": REMEMBER, "args": open.args}).to_string()));
+            self.push_model(json!({"tool": REMEMBER, "args": open.args}).to_string());
             self.turns.push(told("Noted. It will be remembered for future tasks.".into()));
             return Ok(self.ask());
         }
@@ -1907,11 +2320,108 @@ impl Agent {
         if self.bad > self.cfg.bad_reply_limit {
             return self.finish(Stop::Failed(format!("the model kept giving replies that could not be used ({why})")), String::new());
         }
-        self.turns.push(told(format!("Your reply could not be used: {why}. Reply with one JSON object.")));
+        let again = self.protocol.try_again().to_owned();
+        self.turns.push(told(format!("Your reply could not be used: {why}. {again}")));
         self.ask()
     }
 
+    /// No calls are left. With [`Config::reserve`], the model gets one last reply to say what it has;
+    /// otherwise the task ends here, as it always did.
+    fn at_call_limit(&mut self, raw: &str) -> Step {
+        if self.cfg.reserve && self.talk.last.is_none() {
+            self.push_model(raw.trim().to_owned());
+            self.turns.push(told("Not done: no calls are left.".into()));
+            return self.last_reply(Stop::CallLimit);
+        }
+        self.finish(Stop::CallLimit, String::new())
+    }
+
+    /// The reply kept in reserve: the model is told the limit is reached and asked for its answer.
+    fn last_reply(&mut self, stop: Stop) -> Step {
+        let what = match &stop {
+            Stop::Limit(what) => format!("the {what} limit"),
+            _ => "the limit of tool calls".to_owned(),
+        };
+        self.trace.push(Event { kind: "limit", text: format!("{what} reached; one last reply") });
+        self.turns.push(told(format!("You have reached {what} for this task. Call no more tools. Reply now with your final answer: what was done, what was found, and what is left to do.")));
+        self.talk.last = Some(stop);
+        self.phase = Phase::Model;
+        Step::Ask(self.request())
+    }
+
+    /// Which limit in tokens or money the task has reached, if any.
+    fn over(&self) -> Option<Stop> {
+        if self.cfg.token_limit > 0 && self.talk.spent.total() >= self.cfg.token_limit {
+            return Some(Stop::Limit("token".into()));
+        }
+        if self.cfg.cost_limit > 0.0 && self.talk.cost >= self.cfg.cost_limit {
+            return Some(Stop::Limit("cost".into()));
+        }
+        None
+    }
+
+    /// Whether the task is near one of its limits: four fifths of its tokens or money, or one call
+    /// left.
+    fn near(&self) -> bool {
+        (self.cfg.token_limit > 0 && self.talk.spent.total() * 5 >= self.cfg.token_limit * 4)
+            || (self.cfg.cost_limit > 0.0 && self.talk.cost * 5.0 >= self.cfg.cost_limit * 4.0)
+            || self.calls + 1 >= self.cfg.max_calls
+    }
+
+    /// Something the person says while the agent works: "use the blue one", "skip the last step".
+    /// It goes into the next request to the model, after whatever is under way now, which is not
+    /// stopped. If a specialist is at work, it goes to the specialist. Returns false when the task
+    /// is over (in a conversation, use [`Agent::say`]) or the text is empty.
+    pub fn steer(&mut self, text: &str) -> bool {
+        if let Some(c) = self.child.as_mut() {
+            return c.steer(text);
+        }
+        let text = text.trim();
+        if text.is_empty() || matches!(self.phase, Phase::Done(_) | Phase::Idle) {
+            return false;
+        }
+        self.revision += 1;
+        self.trace.push(Event { kind: "say", text: text.to_owned() });
+        if self.has_ext() {
+            // The person's words: what they name counts as given by them, as with a new message.
+            for a in addresses_in(text) {
+                self.seen.give(&a);
+            }
+            for e in &mut self.exts {
+                e.saw(text, &Marks::none());
+            }
+        }
+        self.talk.news.push(text.to_owned());
+        true
+    }
+
+    /// Counts what a request cost against the task's limits: [`Agent::reply_with`] does it for the
+    /// replies it is given; call it for other requests, such as summaries.
+    pub fn count(&mut self, usage: Usage) {
+        self.talk.spent.add(usage);
+        let p = self.cfg.price;
+        let fresh = usage.input.saturating_sub(usage.cached) as f64;
+        self.talk.cost += (fresh * p.input + usage.cached as f64 * p.cached + usage.output as f64 * p.output) / 1_000_000.0;
+    }
+
+    /// What this task has used so far: tokens, as the provider reported them, and money, by
+    /// [`Config::price`]. A conversation starts again at each message from the person.
+    pub fn spent(&self) -> (Usage, f64) {
+        (self.talk.spent, self.talk.cost)
+    }
+
     fn act(&mut self, action: Action, raw: &str) -> Step {
+        if let Some(stop) = self.talk.last.take() {
+            // The last reply: its answer ends the task, at the limit. Anything else ends it without one.
+            return match action {
+                Action::Final(summary, data) => {
+                    self.trace.push(Event { kind: "final", text: summary.clone() });
+                    self.final_data = data;
+                    self.finish(stop, summary)
+                }
+                _ => self.finish(stop, String::new()),
+            };
+        }
         match action {
             Action::Plan(steps) => {
                 if !self.cfg.require_plan && self.plan.is_empty() {
@@ -1919,13 +2429,13 @@ impl Agent {
                     self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                     self.plan = steps;
                     if self.cfg.chat {
-                        self.turns.push(Turn::Model(raw.trim().to_owned()));
+                        self.push_model(raw.trim().to_owned());
                         self.turns.push(told("The plan is noted. Carry on.".into()));
                     }
                     return self.ask();
                 }
                 if self.approved || !self.plan.is_empty() {
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told("A plan was already approved. Reply with a tool call or the final.".into()));
                     return self.ask();
                 }
@@ -1935,7 +2445,7 @@ impl Agent {
                 self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                 self.plan = steps.clone();
                 if self.cfg.chat {
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                 }
                 self.phase = Phase::PlanApproval;
                 Step::Plan(steps)
@@ -1964,7 +2474,7 @@ impl Agent {
                             format!("Skill {wanted}:\n{body}{}", if s.body.chars().count() > MAX_SKILL_GIVEN { "\n(cut here)" } else { "" })
                         }
                     };
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told(reply));
                     return self.ask();
                 }
@@ -1986,12 +2496,12 @@ impl Agent {
                     self.trace.push(Event { kind: "note", text: note.clone() });
                     self.memory.push(note.clone());
                     self.new_notes.push(note);
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told("Noted. It will be remembered for future tasks.".into()));
                     return self.ask();
                 }
                 if self.calls >= self.cfg.max_calls {
-                    return self.finish(Stop::CallLimit, String::new());
+                    return self.at_call_limit(raw);
                 }
                 match self.ext_of(&name) {
                     Some(i) => self.start_ext(name, args, i),
@@ -2004,7 +2514,7 @@ impl Agent {
                     return self.bad_reply("make a plan first");
                 }
                 if self.calls >= self.cfg.max_calls {
-                    return self.finish(Stop::CallLimit, String::new());
+                    return self.at_call_limit(raw);
                 }
                 if self.has_ext() {
                     // Each call is judged when its turn comes.
@@ -2037,7 +2547,7 @@ impl Agent {
                 if self.cfg.check_plan_before_final && !self.confirmed && self.approved && (made as usize) + 1 < self.plan.len() {
                     self.confirmed = true;
                     self.trace.push(Event { kind: "check", text: format!("{} calls for a plan of {} steps", made, self.plan.len()) });
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                     self.turns.push(told(format!(
                         "You said you were done, but only {} tool call{} were made for a plan of {} steps. Compare with the approved plan: do any step not yet done, or reply with the final again if everything is done.",
                         made,
@@ -2048,7 +2558,7 @@ impl Agent {
                 }
                 self.trace.push(Event { kind: "final", text: summary.clone() });
                 if self.cfg.chat {
-                    self.turns.push(Turn::Model(raw.trim().to_owned()));
+                    self.push_model(raw.trim().to_owned());
                 }
                 self.final_data = data;
                 self.finish(Stop::Done, summary)
@@ -2058,131 +2568,340 @@ impl Agent {
 
     // ------------------------------------------------------------ reading the model
 
-    fn read(&self, text: &str) -> Result<Action, String> {
-        let clean = strip_thinking(text);
-        let v = first_action_object(&clean)?;
-        if let Some(plan) = v.get("plan") {
-            let steps: Vec<String> = plan
-                .as_array()
-                .ok_or("the plan must be a list of steps")?
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if steps.is_empty() {
-                return Err("a plan needs at least one step".into());
-            }
-            return Ok(Action::Plan(steps));
-        }
-        if let Some(f) = v.get("final") {
-            return Ok(Action::Final(f.as_str().map(str::to_owned).unwrap_or_else(|| f.to_string()), v.clone()));
-        }
-        if let Some(list) = v.get("tools") {
-            if self.cfg.max_batch <= 1 {
-                return Err(r#"one tool call per reply: {"tool":"<name>","args":{...}}"#.into());
-            }
-            let list = list.as_array().ok_or(r#"tools must be a list of {"tool":"<name>","args":{...}}"#)?;
-            if list.is_empty() {
-                return Err("tools is empty; name at least one call".into());
-            }
-            if list.len() > self.cfg.max_batch {
-                return Err(format!("at most {} calls at once", self.cfg.max_batch));
-            }
-            let mut calls = Vec::new();
-            for item in list {
-                let (name, args) = self.read_call(item)?;
-                if [REMEMBER, USE_SKILL, ASK_USER].contains(&name.as_str()) {
-                    return Err(format!("{name} goes in a reply of its own, not in a list of calls"));
-                }
-                calls.push((name, args));
-            }
-            return Ok(if calls.len() == 1 {
-                let (name, args) = calls.remove(0);
-                Action::Tool { name, args }
-            } else {
-                Action::Batch(calls)
-            });
-        }
-        let (name, args) = self.read_call(&v)?;
-        Ok(Action::Tool { name, args })
-    }
-
-    /// One `{"tool": .., "args": {..}}` object: the tool must exist and the arguments must pass.
-    fn read_call(&self, v: &Value) -> Result<(String, Value), String> {
-        // Where the tool's name is. Models don't always say "tool": some write "name" (or
-        // "tool_name", "function", "action"), some write {"<tool>": {..args..}}. Those are
-        // taken only when the value really is one of the tools, so an argument that happens
-        // to be called "name" is never mistaken for one.
-        let is_tool = |n: &str| self.visible().any(|t| t.name == n);
-        let (name, key, wrapped): (&str, &str, Option<&Value>) = if let Some(n) = v.get("tool").and_then(Value::as_str) {
-            (n, "tool", None)
-        } else if let Some((k, n)) = ["name", "tool_name", "function", "action"]
-            .iter()
-            .find_map(|k| v.get(*k).and_then(Value::as_str).filter(|n| is_tool(n)).map(|n| (*k, n)))
-        {
-            (n, k, None)
-        } else if let Some((n, inner)) = v.as_object().and_then(|o| o.iter().find(|(k, val)| val.is_object() && is_tool(k))) {
-            (n.as_str(), n.as_str(), Some(inner))
-        } else if let Some(n) = self.tool_named_by_args(v) {
-            // No name anywhere, only arguments: the one tool they fit.
-            (n, "", None)
-        } else {
-            return Err(r#"the reply named no tool, plan or final. Reply with exactly one of {"plan":["step", ...]}, {"tool":"<name>","args":{...}} or {"final":"what was done"}"#.into());
-        };
-        let tool = self.visible().find(|t| t.name == name).ok_or_else(|| {
-            let names: Vec<&str> = self.visible().map(|t| t.name.as_str()).collect();
-            format!("there is no tool called {name}; the tools are {}", names.join(", "))
-        })?;
-        // Some models put the arguments next to the tool name instead of inside `args`, or split
-        // them between the two: take both, with `args` winning.
-        let mut given = serde_json::Map::new();
-        if let Some(Value::Object(inner)) = wrapped {
-            for (k, val) in inner {
-                given.insert(k.clone(), val.clone());
-            }
-        } else if let Value::Object(o) = v {
-            for (k, val) in o {
-                if k != key && k != "args" {
-                    given.insert(k.clone(), val.clone());
-                }
-            }
-        }
-        if let Some(Value::Object(a)) = v.get("args").or_else(|| wrapped.and_then(|w| w.get("args"))) {
-            for (k, val) in a {
-                given.insert(k.clone(), val.clone());
-            }
-        }
-        given.remove("args");
-        let args = tool.check(&Value::Object(given))?;
-        Ok((name.to_owned(), args))
-    }
-
-    /// For a reply that gives arguments but no tool name (`{"args":{"query":"x","limit":8}}`):
-    /// the single visible tool whose required arguments are all present and which declares
-    /// every argument given. Two tools fitting, or none, is no match, so a guess is never
-    /// made between tools.
-    fn tool_named_by_args(&self, v: &Value) -> Option<&str> {
-        let given: Vec<&str> = match v.get("args") {
-            Some(Value::Object(a)) if !a.is_empty() => a.keys().map(String::as_str).collect(),
-            _ => return None,
-        };
-        let mut fits = self.visible().filter(|t| {
-            t.name != DELEGATE
-                && t.name != REMEMBER
-                && t.name != USE_SKILL
-                && t.args.iter().filter(|a| a.required).all(|a| given.contains(&a.name.as_str()))
-                && given.iter().all(|g| t.args.iter().any(|a| a.name == *g))
-        });
-        let first = fits.next()?;
-        fits.next().is_none().then_some(first.name.as_str())
-    }
-
     // ------------------------------------------------------------ what the model is told
 
     fn request(&self) -> ModelRequest {
         let (prompt, pictures) = self.prompt();
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures }
+        let (messages, stable) = self.messages();
+        let tools = if self.protocol.native() { self.protocol.tools(&self.form()) } else { Vec::new() };
+        let job = self.job();
+        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts, job, attempt: self.talk.attempt }
+    }
+
+    /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
+    fn save_talk(&self, v: &mut Value) {
+        let t = &self.talk;
+        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() || t.spent != Usage::default() || t.warned || t.last.is_some() || t.attempt > 0 || t.helper || !t.news.is_empty() {
+            v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids, "cuts": t.cuts, "shrunk": t.shrunk, "room_chars": t.room_chars, "room_tokens": t.room_tokens,
+                "spent": [t.spent.input, t.spent.cached, t.spent.output], "cost": t.cost, "warned": t.warned, "last": t.last.as_ref().map(Stop::label), "attempt": t.attempt, "helper": t.helper, "news": t.news});
+        }
+    }
+
+    fn load_talk(&mut self, t: &Value) {
+        self.talk.from = (t["from"].as_u64().unwrap_or(0) as usize).min(self.turns.len());
+        self.talk.cut_note = t["note"].as_str().unwrap_or("").to_owned();
+        self.talk.native = Native::from_json(&t["native"]);
+        self.talk.ids = t["ids"].as_u64().unwrap_or(0) as u32;
+        self.talk.cuts = t["cuts"].as_u64().unwrap_or(0) as u32;
+        self.talk.shrunk = t["shrunk"].as_bool().unwrap_or(false);
+        self.talk.room_chars = t["room_chars"].as_u64().map(|n| n as usize);
+        self.talk.room_tokens = t["room_tokens"].as_u64().map(|n| n as usize);
+        let n = |i: usize| t["spent"][i].as_u64().unwrap_or(0);
+        self.talk.spent = Usage { input: n(0), cached: n(1), output: n(2) };
+        self.talk.cost = t["cost"].as_f64().unwrap_or(0.0);
+        self.talk.warned = t["warned"].as_bool().unwrap_or(false);
+        self.talk.attempt = t["attempt"].as_u64().unwrap_or(0) as u32;
+        self.talk.helper = t["helper"].as_bool().unwrap_or(false);
+        self.talk.news = t["news"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+        self.talk.last = t["last"].as_str().map(|l| match l.strip_prefix("stopped at the ").and_then(|l| l.strip_suffix(" limit")) {
+            Some("call") | None => Stop::CallLimit,
+            Some(what) => Stop::Limit(what.to_owned()),
+        });
+    }
+
+    /// What the next request to the model is for.
+    fn job(&self) -> Job {
+        if self.talk.helper {
+            Job::Helper
+        } else if self.cfg.require_plan && !self.approved {
+            Job::Plan
+        } else {
+            Job::Work
+        }
+    }
+
+    fn model_span(&mut self, result: &'static str, usage: Option<Usage>, ms: Option<u64>) {
+        let job = if matches!(self.phase, Phase::Summarize(_)) { Job::Summary } else { self.job() };
+        self.spans.push(Span { kind: "model", helper: self.talk.helper, job: Some(job), attempt: self.talk.attempt, ms, usage, result, ..Span::default() });
+    }
+
+    fn tool_span(&mut self, call: &ToolCall, result: &'static str, ms: Option<u64>) {
+        let verdict = match &call.judged {
+            Some(j) => match j.verdict.level {
+                Level::Free => "free",
+                Level::Ask => "ask",
+                Level::EveryTime => "every_time",
+                Level::HandOver => "hand_over",
+                Level::Refuse => "refuse",
+            },
+            None if call.ask => "ask",
+            None => "free",
+        };
+        self.spans.push(Span { kind: "tool", helper: self.talk.helper, tool: call.name.clone(), ms, verdict, result, ..Span::default() });
+    }
+
+    /// The trace as data: one [`Span`] for each request to the model and each tool call, with its
+    /// time, tokens, cached tokens, verdict and result. It holds no secrets: no arguments, no
+    /// results, no words of the model or the provider. Not kept in a snapshot; [`crate::run`] gives
+    /// each to [`crate::Host::span`].
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    /// The approved plan in words, after a first line.
+    fn plan_text(&self, first: &str) -> String {
+        let mut s = first.to_owned();
+        for (i, p) in self.plan.iter().enumerate() {
+            s.push_str(&format!("\n{}. {p}", i + 1));
+        }
+        s
+    }
+
+    /// Lets History decide whether the messages' history is cut now.
+    fn recut(&mut self) {
+        let room = self.room_tokens();
+        let sizes: Vec<usize> = self.turns.iter().map(|t| self.turn_tokens(t, room / 2)).collect();
+        let start = self.history.start(&sizes, self.talk.from, room);
+        self.move_start(start);
+    }
+
+    /// Moves the start of the messages' history forward to `start`, past a result, so it is never
+    /// shown without its call. A move is a planned cut.
+    fn move_start(&mut self, start: usize) {
+        let mut start = start.clamp(self.talk.from, self.turns.len());
+        if start == self.talk.from {
+            return;
+        }
+        // A result right after a call, or after another result of the same reply, goes with it.
+        while start < self.turns.len() && matches!(self.turns[start], Turn::Result(..)) && matches!(self.turns[start - 1], Turn::Model(..) | Turn::Result(..)) {
+            start += 1;
+        }
+        self.cut_at(start);
+    }
+
+    /// A turn's size in tokens, as the messages show it, with results cut at `clip`.
+    fn turn_tokens(&self, t: &Turn, clip: usize) -> usize {
+        match t {
+            Turn::Model(_, Some(n)) => estimate_tokens(&n.text) + estimate_tokens(&calls_json(&n.calls)) + 8,
+            Turn::Model(m, None) | Turn::Person(m) | Turn::Aside(m) => estimate_tokens(m) + 4,
+            Turn::Result(r, pics) => estimate_tokens(r).min(clip) + 8 + pics.iter().filter(|p| !p.file.data.is_empty()).count() * PICTURE_TOKENS,
+        }
+    }
+
+    /// The tokens of what comes before the history in the messages: instructions, tools, task.
+    fn fixed_tokens(&self) -> usize {
+        let tools = if self.protocol.native() { self.protocol.tools(&self.form()).iter().map(|t| estimate_tokens(&t.to_string())).sum() } else { 0 };
+        estimate_tokens(&self.system()) + estimate_tokens(&self.head()) + self.attachments.len() * PICTURE_TOKENS + tools
+    }
+
+    /// How many tokens the messages' history may use: what the model's context leaves when it is
+    /// known ([`Config::context_tokens`]), else a third of [`Config::history_chars`]; less after
+    /// the model said a request was too long.
+    fn room_tokens(&self) -> usize {
+        let base = if self.cfg.context_tokens > 0 {
+            (self.cfg.context_tokens as usize * 9 / 10).saturating_sub(self.cfg.max_tokens as usize + self.fixed_tokens()).max(MIN_ROOM_TOKENS)
+        } else {
+            (self.cfg.history_chars / 3).max(MIN_ROOM_TOKENS)
+        };
+        self.talk.room_tokens.map_or(base, |r| base.min(r))
+    }
+
+    /// The model said the request was too long: what is kept is cut, by what the error says or by
+    /// half, for the old prompt and the messages both. Long results are cut too.
+    fn shrink(&mut self, limit: u64, used: u64) {
+        let ratio = if limit > 0 && used > limit { (limit.saturating_sub(self.cfg.max_tokens as u64) as f64 / used as f64 * 0.85).clamp(0.1, 0.9) } else { 0.5 };
+        let req = self.request();
+        // The old prompt, in characters.
+        let total = req.system.len() + req.prompt.len();
+        let from = self.window_start();
+        let view: usize = self.turns[from..].iter().map(Agent::len_of).sum();
+        let cut = total - (total as f64 * ratio) as usize;
+        let room = view.saturating_sub(cut).max(MIN_ROOM_CHARS);
+        self.talk.room_chars = Some(self.talk.room_chars.map_or(room, |r| r.min(room)));
+        // The messages, in tokens.
+        if self.cfg.messages {
+            let size = |m: &Message| -> usize { m.content.iter().map(|b| match b { Block::Text(t) => estimate_tokens(t), Block::File(_) => PICTURE_TOKENS, Block::Call(c) => estimate_tokens(&c.args.to_string()) + 8 }).sum::<usize>() + 4 };
+            let tools: usize = req.tools.iter().map(|t| estimate_tokens(&t.to_string())).sum();
+            let all: usize = req.messages.iter().map(size).sum::<usize>() + tools;
+            let fixed: usize = req.messages.iter().take(req.stable).map(size).sum::<usize>() + tools;
+            let cut = all - (all as f64 * ratio) as usize;
+            let room = (all - fixed).saturating_sub(cut).max(MIN_ROOM_TOKENS);
+            self.talk.room_tokens = Some(self.talk.room_tokens.map_or(room, |r| r.min(room)));
+            let clip = self.room_tokens() / 2;
+            let sizes: Vec<usize> = self.turns.iter().map(|t| self.turn_tokens(t, clip)).collect();
+            let start = self.history.shrink(&sizes, self.talk.from, room);
+            // A cut even if the start stays: long results are cut shorter now.
+            let start = start.clamp(self.talk.from, self.turns.len());
+            self.move_start(start);
+            if self.talk.from == start {
+                let from = self.talk.from;
+                self.cut_at(from);
+            }
+        }
+    }
+
+    /// The model call failed: the provider's error, or the network. When the provider said the
+    /// request was too long for the model, the history is shrunk and the same step is asked again,
+    /// once. Otherwise the task ends, as with [`Agent::fail`]. [`crate::run`] calls this for you.
+    pub fn model_failed(&mut self, why: &str) -> Step {
+        if let Some(c) = self.child.as_mut() {
+            let st = c.model_failed(why);
+            return self.after_child(st);
+        }
+        self.revision += 1;
+        match self.phase {
+            Phase::Model => {}
+            Phase::Summarize(_) => return self.summary_failed(),
+            _ => return self.resume(),
+        }
+        self.model_span(if too_long(why).is_some() { "too_long" } else { "failed" }, None, None);
+        if let Some((limit, used)) = too_long(why) {
+            if !self.talk.shrunk {
+                self.talk.shrunk = true;
+                self.shrink(limit, used);
+                self.trace.push(Event { kind: "retry", text: "the request was too long for the model; asking again with less".into() });
+                return self.ask();
+            }
+        }
+        if self.talk.attempt < self.cfg.retries {
+            self.talk.attempt += 1;
+            // The provider's words may hold anything: the trace says only what happens.
+            self.trace.push(Event { kind: "retry", text: format!("the model call failed; asking again (attempt {})", self.talk.attempt + 1) });
+            self.phase = Phase::Model;
+            return Step::Ask(self.request());
+        }
+        self.finish(Stop::Failed(why.to_owned()), String::new())
+    }
+
+    /// Sets what is kept, cut or summarised of the conversation the messages show: [`Chunks`]
+    /// (the default) or [`crate::Window`], or your own. Not kept in a snapshot: set it again on a
+    /// restored agent.
+    pub fn with_history(mut self, history: impl History + 'static) -> Agent {
+        self.history = Arc::new(history);
+        self
+    }
+
+    /// The messages start at turn `from` now: what stands for the turns before it is fixed here,
+    /// and stays the same until the next cut.
+    fn cut_at(&mut self, from: usize) {
+        let dropped = from > 0 || self.talk.from > 0 || !self.talk.cut_note.is_empty();
+        self.cut_after_drop(from, dropped);
+    }
+
+    /// Like [`Agent::cut_at`], saying whether turns were dropped from the front.
+    fn cut_after_drop(&mut self, from: usize, dropped: bool) {
+        let from = from.min(self.turns.len());
+        let chat = self.cfg.chat;
+        let mut note = String::new();
+        if !self.summary.is_empty() {
+            note = format!("Summary of the earlier {}:\n{}", if chat { "conversation" } else { "steps" }, self.summary);
+        } else if dropped {
+            note = (if chat { "(earlier part of the conversation left out)" } else { "(earlier steps left out)" }).to_owned();
+        }
+        let shown = |t: &Turn| matches!(t, Turn::Aside(a) if a.starts_with("The person approved the plan."));
+        if !chat && self.approved && !self.plan.is_empty() && !self.turns[from..].iter().any(shown) {
+            note.push_str(&self.plan_text("\n\nThe approved plan:"));
+        }
+        if chat && !self.turns[from..].iter().any(|t| matches!(t, Turn::Person(_))) && !self.task.is_empty() {
+            note.push_str(&format!("\n\nThe person's latest message, from before the steps below: {}", self.task));
+        }
+        self.talk.from = from;
+        self.talk.cut_note = note.trim().to_owned();
+        self.talk.cuts += 1;
+    }
+
+    /// The fixed part of the messages after the instructions: the task, the context and the notes
+    /// (in a conversation, the notes only: the context goes with each message from the person).
+    fn head(&self) -> String {
+        let mut s = if self.cfg.chat { String::new() } else { format!("Task: {}\n", self.task) };
+        if !self.cfg.chat && !self.context.is_empty() {
+            s.push('\n');
+            s.push_str(&self.context);
+            s.push('\n');
+        }
+        // The notes from before this agent only: one kept during it is already in the history, and
+        // the beginning must not change.
+        let before = &self.memory[..self.memory.len() - self.new_notes.len().min(self.memory.len())];
+        if !before.is_empty() {
+            s.push_str("\nRemembered from before (use it where it matters):\n");
+            let from = before.len().saturating_sub(MAX_NOTES_SHOWN);
+            for n in &before[from..] {
+                s.push_str(&format!("- {}\n", n.chars().take(MAX_NOTE_CHARS).collect::<String>()));
+            }
+        }
+        s.trim().to_owned()
+    }
+
+    /// The request as real messages, and how many of them are the stable part. Each picture still
+    /// carried is shown; the line that names it never changes.
+    fn messages(&self) -> (Vec<Message>, usize) {
+        if !self.cfg.messages {
+            return (Vec::new(), 0);
+        }
+        let mut out = vec![Message::new(Role::System, self.system())];
+        let head = self.head();
+        if !head.is_empty() || !self.attachments.is_empty() {
+            let mut m = Message::new(Role::User, if head.is_empty() { "Files that go with the task:".to_owned() } else { head });
+            m.content.extend(self.attachments.iter().cloned().map(Block::File));
+            out.push(m);
+        }
+        let stable = out.len();
+        if !self.talk.cut_note.is_empty() {
+            out.push(Message::new(Role::User, self.talk.cut_note.clone()));
+        }
+        // The ids of a native reply's calls whose results have not come yet.
+        let mut owed: Vec<String> = Vec::new();
+        let clip = self.room_tokens() / 2;
+        for t in self.turns.iter().skip(self.talk.from) {
+            if !matches!(t, Turn::Result(..)) {
+                for id in owed.drain(..) {
+                    out.push(Message { call_id: id, ..Message::new(Role::Tool, "Not done.") });
+                }
+            }
+            out.push(match t {
+                Turn::Model(_, Some(n)) => {
+                    let mut content: Vec<Block> = Vec::new();
+                    if !n.text.trim().is_empty() {
+                        content.push(Block::Text(n.text.clone()));
+                    }
+                    content.extend(n.calls.iter().cloned().map(Block::Call));
+                    owed = n.calls.iter().map(|c| c.id.clone()).collect();
+                    Message { raw: n.raw.clone(), from: n.from.clone(), ..Message::with(Role::Assistant, content) }
+                }
+                Turn::Model(m, None) => Message::new(Role::Assistant, m.clone()),
+                Turn::Person(m) | Turn::Aside(m) => Message::new(Role::User, m.clone()),
+                Turn::Result(r, pics) => {
+                    let native = !owed.is_empty();
+                    let r = &*clipped(r, clip_at(r, clip, estimate_tokens));
+                    let mut content = Vec::new();
+                    let mut s = String::from(if native { "" } else { "Result: " });
+                    let mut at = 0;
+                    for p in pics {
+                        let to = place(r, p.at, at);
+                        s.push_str(&r[at..to]);
+                        at = to;
+                        s.push_str(&picture_line(&p.file.name, true));
+                        if !p.file.data.is_empty() {
+                            content.push(Block::Text(std::mem::take(&mut s)));
+                            content.push(Block::File(p.file.clone()));
+                        }
+                    }
+                    s.push_str(&r[at..]);
+                    if !s.is_empty() {
+                        content.push(Block::Text(s));
+                    }
+                    if native {
+                        Message { call_id: owed.remove(0), ..Message::with(Role::Tool, content) }
+                    } else {
+                        Message::with(Role::User, content)
+                    }
+                }
+            });
+        }
+        for id in owed {
+            out.push(Message { call_id: id, ..Message::new(Role::Tool, "Not done.") });
+        }
+        (out, stable)
     }
 
     fn system(&self) -> String {
@@ -2191,55 +2910,7 @@ impl Agent {
             s.push_str(self.cfg.instructions.trim());
             s.push_str("\n\n");
         }
-        if self.cfg.chat {
-            s.push_str("You talk with a person and do what they ask, one step at a time. The conversation so far is below; what the person said last is what to answer now. Reply with exactly one JSON object and nothing else: no code fences, no explanation.\n");
-        } else {
-            s.push_str("You carry out a task one step at a time. Reply with exactly one JSON object and nothing else: no code fences, no explanation.\n");
-        }
-        if self.cfg.require_plan && (self.cfg.look_first || self.cfg.small_edits > 0) {
-            // What may come before the plan, in words.
-            let mut free: Vec<String> = Vec::new();
-            if self.cfg.look_first {
-                free.push("look with the read-only tools below".into());
-                if !self.skills.is_empty() {
-                    free.push("load skills".into());
-                }
-                if self.questions_on {
-                    free.push("ask the person questions".into());
-                }
-            }
-            if self.cfg.small_edits > 0 {
-                free.push(format!("make up to {} small changes that need no plan", self.cfg.small_edits));
-            }
-            let list = match free.as_slice() {
-                [only] => only.clone(),
-                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                [] => String::new(),
-            };
-            s.push_str(&format!(
-                "Until the plan is approved you may {list}. Anything else needs a plan first: reply {{\"plan\":[\"short step\", ...]}} with at most {} steps; it is carried out once the person approves it.\nEach reply is one tool call, a plan or the end:\n",
-                self.cfg.max_plan_steps
-            ));
-        } else if self.cfg.require_plan {
-            s.push_str(&format!("First reply: {{\"plan\":[\"short step\", ...]}} with at most {} steps.\nAfter the plan is approved, each reply is one tool call or the end:\n", self.cfg.max_plan_steps));
-        } else {
-            s.push_str("Each reply is a plan, one tool call, or the end:\n  {\"plan\":[\"short step\", ...]}\n");
-        }
-        for t in self.visible() {
-            s.push_str(&if self.ext_of(&t.name).is_some() { t.describe_with(None) } else { t.describe() });
-            s.push('\n');
-        }
-        if self.cfg.max_batch > 1 {
-            s.push_str(&format!(
-                "  {{\"tools\":[{{\"tool\":\"<name>\",\"args\":{{...}}}}, ...]}}  up to {} calls at once, only for calls that do not need each other's results\n",
-                self.cfg.max_batch
-            ));
-        }
-        s.push_str(if self.cfg.chat {
-            "  {\"final\":\"your reply to the person: an answer, your questions, or what was done\"}\n"
-        } else {
-            "  {\"final\":\"one or two sentences on what was done\"}\n"
-        });
+        s.push_str(&self.protocol.how_to_reply(&self.form()));
         if !self.skills.is_empty() {
             s.push_str("Skills you can load with use_skill:\n");
             for k in &self.skills {
@@ -2304,17 +2975,28 @@ impl Agent {
             }
         }
         let mut placed = Vec::new();
-        if from < self.turns.len() {
+        if self.turns[from..].iter().any(|t| !matches!(t, Turn::Aside(_))) {
             s.push('\n');
+            let mut first = true;
             for (ti, t) in self.turns.iter().enumerate().skip(from) {
-                if ti > from {
+                if matches!(t, Turn::Aside(_)) {
+                    continue;
+                }
+                if !first {
                     s.push('\n');
                 }
+                first = false;
                 match t {
-                    Turn::Model(m) => s.push_str(&format!("You: {m}")),
+                    Turn::Aside(_) => {}
+                    Turn::Model(m, _) => s.push_str(&format!("You: {m}")),
                     Turn::Person(m) => s.push_str(&format!("Person: {m}")),
                     Turn::Result(r, pics) => {
                         s.push_str("Result: ");
+                        // Only after the model said the request was too long: long results are cut.
+                        let r = &*match self.talk.room_chars {
+                            Some(room) => clipped(r, clip_at(r, room / 2, str::len)),
+                            None => Cow::Borrowed(r.as_str()),
+                        };
                         let mut at = 0;
                         for (pi, p) in pics.iter().enumerate() {
                             let to = place(r, p.at, at);
@@ -2365,12 +3047,14 @@ impl Agent {
             .turns
             .iter()
             .map(|t| match t {
-                Turn::Model(m) => json!(["m", m]),
+                Turn::Model(m, None) => json!(["m", m]),
+                Turn::Model(m, Some(n)) => json!(["m", m, n.to_json()]),
                 // A picture as [place, name, type, data]; its data is empty once it is no longer shown.
                 Turn::Result(r, pics) if pics.is_empty() => json!(["r", r]),
                 // An extension's pictures (the screen, a page) are never saved (contract, section 7).
                 Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, if p.ext { String::new() } else { data(&p.file.data) }])).collect::<Vec<_>>()]),
                 Turn::Person(p) => json!(["p", p]),
+                Turn::Aside(a) => json!(["a", a]),
             })
             .collect();
         let (phase, call, outcome) = match &self.phase {
@@ -2399,6 +3083,7 @@ impl Agent {
             "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, if self.ext_of(&c.name).is_some() { String::new() } else { data(&x.data) }])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "phase": phase, "call": call, "outcome": outcome,
         });
+        self.save_talk(&mut v);
         if self.has_ext() {
             let mut exts = serde_json::Map::new();
             for e in self.all_exts() {
@@ -2586,14 +3271,16 @@ impl Agent {
         for t in v["turns"].as_array().into_iter().flatten() {
             let body = t[1].as_str().unwrap_or("").to_owned();
             a.turns.push(match t[0].as_str() {
-                Some("m") => Turn::Model(body),
+                Some("m") => Turn::Model(body, Native::from_json(&t[2]).map(Box::new)),
                 Some("p") => Turn::Person(body),
+                Some("a") => Turn::Aside(body),
                 _ => Turn::Result(
                     body,
                     t[2].as_array().into_iter().flatten().map(|p| Kept { at: p[0].as_u64().unwrap_or(0) as usize, file: file_of(&p[1], &p[2], &p[3]), ext: false }).collect(),
                 ),
             });
         }
+        a.load_talk(&v["talk"]);
         if a.has_ext() {
             a.marks = gate::marks_from(&v["data"]["marks"]);
             a.seen = Seen::from_json(&v["data"]["addresses"]);
@@ -2616,7 +3303,7 @@ impl Agent {
                     // Its extension was left out: the call cannot go on.
                     let started = v["phase"] == "tool";
                     let why = if started { "It is not known whether this happened; its tool is not available now. Look before doing it again." } else { "Not done: its tool is not available now." };
-                    a.turns.push(Turn::Model(json!({"tool": o["tool"], "args": o["args"]}).to_string()));
+                    a.turns.push(Turn::Model(json!({"tool": o["tool"], "args": o["args"]}).to_string(), None));
                     a.turns.push(told(why.into()));
                     a.phase = Phase::Model;
                     return Ok(a);
@@ -2691,6 +3378,7 @@ impl Agent {
                 } else {
                     match label.as_str() {
                         "stopped at the call limit" => Stop::CallLimit,
+                        l if l.starts_with("stopped at the ") && l.ends_with(" limit") => Stop::Limit(l["stopped at the ".len()..l.len() - " limit".len()].to_owned()),
                         "plan not approved" => Stop::Declined,
                         "stopped" => Stop::Stopped,
                         _ => Stop::Done,
@@ -2750,7 +3438,7 @@ impl Agent {
 /// The first JSON object in the text that looks like an answer (it has `plan`, `tool` or
 /// `final`), even when the model wrote words around it or a second object after it. Falls back
 /// to the first object that parses at all.
-fn first_action_object(text: &str) -> Result<Value, String> {
+pub(crate) fn first_action_object(text: &str) -> Result<Value, String> {
     let bytes = text.as_bytes();
     let mut first_ok: Option<Value> = None;
     let mut cut = false;
@@ -2811,7 +3499,7 @@ fn first_action_object(text: &str) -> Result<Value, String> {
 }
 
 /// Removes the thinking some models put in front of an answer (`<think>...</think>`).
-fn strip_thinking(text: &str) -> String {
+pub(crate) fn strip_thinking(text: &str) -> String {
     let mut out = text.to_owned();
     while let (Some(a), Some(b)) = (out.find("<think>"), out.find("</think>")) {
         if b < a {

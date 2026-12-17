@@ -3,14 +3,24 @@
 
 use crate::agent::{Agent, Event, ModelRequest, Outcome, Step, Stop, DELEGATE};
 use crate::gate::{Answer, Ended};
+use crate::model::{Reply, Span};
 use crate::tool::{Risk, ToolCall, ToolOutput};
 use crate::types::{Approval, HandOver, Inspect};
 use serde_json::Value;
 
 /// Your app, as the agent sees it. Three things to write.
 pub trait Host {
-    /// Send the request to your model and return its text. An `Err` ends the task.
+    /// Send the request to your model and return its text. An `Err` ends the task, unless the
+    /// error says the request was too long for the model: then it is asked once more with less.
     fn ask_model(&mut self, request: &ModelRequest) -> Result<String, String>;
+
+    /// Like [`Host::ask_model`], with what came with the reply: tool calls made natively (for
+    /// [`crate::NativeProtocol`]), what it cost and how long it took. By default it asks
+    /// [`Host::ask_model`] for text. A host that writes this one may leave `ask_model` returning
+    /// an error.
+    fn ask(&mut self, request: &ModelRequest) -> Result<Reply, String> {
+        self.ask_model(request).map(|text| Reply::text(&text))
+    }
 
     /// Run a tool. Checking the arguments' meaning is your job here: if they make no sense,
     /// return [`ToolOutput::error`] with a sentence the model can act on.
@@ -71,15 +81,26 @@ pub trait Host {
         None
     }
 
+    /// What the person said while the agent worked, since the last time this was asked: each goes
+    /// to [`Agent::steer`] and is seen at the next step. Asked before every step. By default nothing.
+    fn news(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Called for each trace event as it happens. Optional.
     fn event(&mut self, _event: &Event) {}
+
+    /// Called for each request to the model and each tool call, as data: time, tokens, cached
+    /// tokens, verdict and result, with no secrets in it ([`crate::Span`]). Optional.
+    fn span(&mut self, _span: &Span) {}
 }
 
 /// Runs a whole task with a [`Host`]. Blocks until it ends. A `delegate` call is handed to a
 /// child agent for that specialist, which shares your host (its model, tools and approvals).
 pub fn run(agent: &mut Agent, host: &mut impl Host, task: &str, context: &str) -> Outcome {
+    let spans = agent.spans().len();
     let first = agent.start(task, context);
-    drive(agent, host, first, 0)
+    drive(agent, host, first, 0, spans)
 }
 
 /// Carries on a conversation ([`Agent::say`], so the agent needs [`crate::Config::chat`]): the person
@@ -87,22 +108,31 @@ pub fn run(agent: &mut Agent, host: &mut impl Host, task: &str, context: &str) -
 /// to the host are not reported again.
 pub fn say(agent: &mut Agent, host: &mut impl Host, text: &str, context: &str) -> Outcome {
     let seen = agent.trace().len();
+    let spans = agent.spans().len();
     let first = agent.say(text, context);
-    drive(agent, host, first, seen)
+    drive(agent, host, first, seen, spans)
 }
 
-fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -> Outcome {
+fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize, spans: usize) -> Outcome {
     let mut seen = already;
+    let mut spanned = spans;
     let mut step = first;
     loop {
+        for text in host.news() {
+            agent.steer(&text);
+        }
         for e in &agent.trace()[seen..] {
             host.event(e);
         }
         seen = agent.trace().len();
+        for s in &agent.spans()[spanned..] {
+            host.span(s);
+        }
+        spanned = agent.spans().len();
         step = match step {
-            Step::Ask(req) => match host.ask_model(&req) {
-                Ok(text) => agent.reply(&text),
-                Err(why) => agent.fail(&why),
+            Step::Ask(req) => match host.ask(&req) {
+                Ok(reply) => agent.reply_with(reply),
+                Err(why) => agent.model_failed(&why),
             },
             Step::Summarize(req) => match host.summarize(&req) {
                 Ok(text) => agent.summary(&text),
@@ -119,7 +149,7 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -
             Step::Run(call) if call.name == DELEGATE => {
                 let out = match agent.start_child(&call) {
                     Ok((mut child, first)) => {
-                        let outcome = drive(&mut child, host, first, 0);
+                        let outcome = drive(&mut child, host, first, 0, 0);
                         match outcome.stop {
                             Stop::Done => ToolOutput::ok(outcome.summary),
                             other => ToolOutput::error(format!("the specialist {}", other.label())),
@@ -160,6 +190,9 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -
             Step::Done(outcome) => {
                 for e in &agent.trace()[seen..] {
                     host.event(e);
+                }
+                for s in &agent.spans()[spanned..] {
+                    host.span(s);
                 }
                 return outcome;
             }
