@@ -101,11 +101,13 @@ pub struct Browser {
     /// Each item put in the cart in this task: its site, the item, and how often.
     carts: Vec<(String, String, u32)>,
     cart_limit: u32,
+    /// Tools the host does not give, because its driver cannot carry them out.
+    without: Vec<String>,
 }
 
 impl Default for Browser {
     fn default() -> Browser {
-        Browser { site: String::new(), carts: Vec::new(), cart_limit: CART_LIMIT }
+        Browser { site: String::new(), carts: Vec::new(), cart_limit: CART_LIMIT, without: Vec::new() }
     }
 }
 
@@ -119,6 +121,13 @@ impl Browser {
     /// added one rice cooker nine times). Never below 1.
     pub fn cart_limit(mut self, n: u32) -> Browser {
         self.cart_limit = n.max(1);
+        self
+    }
+
+    /// Leaves these tools out, for a driver that cannot carry them out: a browser that answers a
+    /// page's dialogs by itself gives no `browser_dialog`. Looking and judging are unchanged.
+    pub fn without(mut self, tools: &[&str]) -> Browser {
+        self.without.extend(tools.iter().map(|t| (*t).to_owned()));
         self
     }
 
@@ -162,7 +171,7 @@ impl Extension for Browser {
     }
 
     fn tools(&self) -> Vec<Tool> {
-        browser_tools()
+        browser_tools().into_iter().filter(|t| !self.without.contains(&t.name)).collect()
     }
 
     fn guidance(&self) -> String {

@@ -76,6 +76,15 @@ fn a_fake_browser_runs_every_tool() {
 }
 
 #[test]
+fn a_host_can_leave_a_tool_out() {
+    use microagent::Extension;
+    let b = Browser::new().without(&["browser_dialog"]);
+    let names: Vec<String> = b.tools().into_iter().map(|t| t.name).collect();
+    assert_eq!(names.len(), TOOLS.len() - 1);
+    assert!(!names.contains(&"browser_dialog".to_string()));
+}
+
+#[test]
 fn the_names_are_taken_once_and_the_state_is_saved() {
     use microagent::{Agent, Config, Rules};
     // The same extension twice is refused by name.
