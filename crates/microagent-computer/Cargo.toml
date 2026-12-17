@@ -1,0 +1,14 @@
+[package]
+name = "microagent-computer"
+description = "Computer use for MicroAgent: tools to look, click, type and press keys in an app, and what each would do, so the gate can decide"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/akarapolb/MicroAgent"
+keywords = ["agent", "computer-use", "safety", "sans-io"]
+categories = ["algorithms"]
+
+[dependencies]
+microagent = { path = "../.." }
+microagent-browser = { path = "../microagent-browser" }
+serde_json = "1"
