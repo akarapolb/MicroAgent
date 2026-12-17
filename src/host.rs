@@ -81,6 +81,12 @@ pub trait Host {
         None
     }
 
+    /// What the person said while the agent worked, since the last time this was asked: each goes
+    /// to [`Agent::steer`] and is seen at the next step. Asked before every step. By default nothing.
+    fn news(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Called for each trace event as it happens. Optional.
     fn event(&mut self, _event: &Event) {}
 }
@@ -105,6 +111,9 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -
     let mut seen = already;
     let mut step = first;
     loop {
+        for text in host.news() {
+            agent.steer(&text);
+        }
         for e in &agent.trace()[seen..] {
             host.event(e);
         }

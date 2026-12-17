@@ -437,6 +437,8 @@ struct Talk {
     attempt: u32,
     /// This agent is a specialist the lead handed work to.
     helper: bool,
+    /// What the person said while the agent worked, until the next request.
+    news: Vec<String>,
     /// After that: how much of the history the old prompt (in characters) and the messages (in
     /// tokens) may use from now on.
     room_chars: Option<usize>,
@@ -1629,6 +1631,9 @@ impl Agent {
     // ------------------------------------------------------------ the loop
 
     fn ask(&mut self) -> Step {
+        for text in std::mem::take(&mut self.talk.news) {
+            self.turns.push(Turn::Person(text));
+        }
         if let Some(stop) = self.over() {
             if self.cfg.reserve && self.talk.last.is_none() {
                 return self.last_reply(stop);
@@ -2335,6 +2340,33 @@ impl Agent {
             || self.calls + 1 >= self.cfg.max_calls
     }
 
+    /// Something the person says while the agent works: "use the blue one", "skip the last step".
+    /// It goes into the next request to the model, after whatever is under way now, which is not
+    /// stopped. If a specialist is at work, it goes to the specialist. Returns false when the task
+    /// is over (in a conversation, use [`Agent::say`]) or the text is empty.
+    pub fn steer(&mut self, text: &str) -> bool {
+        if let Some(c) = self.child.as_mut() {
+            return c.steer(text);
+        }
+        let text = text.trim();
+        if text.is_empty() || matches!(self.phase, Phase::Done(_) | Phase::Idle) {
+            return false;
+        }
+        self.revision += 1;
+        self.trace.push(Event { kind: "say", text: text.to_owned() });
+        if self.has_ext() {
+            // The person's words: what they name counts as given by them, as with a new message.
+            for a in addresses_in(text) {
+                self.seen.give(&a);
+            }
+            for e in &mut self.exts {
+                e.saw(text, &Marks::none());
+            }
+        }
+        self.talk.news.push(text.to_owned());
+        true
+    }
+
     /// Counts what a request cost against the task's limits: [`Agent::reply_with`] does it for the
     /// replies it is given; call it for other requests, such as summaries.
     pub fn count(&mut self, usage: Usage) {
@@ -2527,9 +2559,9 @@ impl Agent {
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
     fn save_talk(&self, v: &mut Value) {
         let t = &self.talk;
-        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() || t.spent != Usage::default() || t.warned || t.last.is_some() || t.attempt > 0 || t.helper {
+        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() || t.spent != Usage::default() || t.warned || t.last.is_some() || t.attempt > 0 || t.helper || !t.news.is_empty() {
             v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids, "cuts": t.cuts, "shrunk": t.shrunk, "room_chars": t.room_chars, "room_tokens": t.room_tokens,
-                "spent": [t.spent.input, t.spent.cached, t.spent.output], "cost": t.cost, "warned": t.warned, "last": t.last.as_ref().map(Stop::label), "attempt": t.attempt, "helper": t.helper});
+                "spent": [t.spent.input, t.spent.cached, t.spent.output], "cost": t.cost, "warned": t.warned, "last": t.last.as_ref().map(Stop::label), "attempt": t.attempt, "helper": t.helper, "news": t.news});
         }
     }
 
@@ -2548,6 +2580,7 @@ impl Agent {
         self.talk.warned = t["warned"].as_bool().unwrap_or(false);
         self.talk.attempt = t["attempt"].as_u64().unwrap_or(0) as u32;
         self.talk.helper = t["helper"].as_bool().unwrap_or(false);
+        self.talk.news = t["news"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
         self.talk.last = t["last"].as_str().map(|l| match l.strip_prefix("stopped at the ").and_then(|l| l.strip_suffix(" limit")) {
             Some("call") | None => Stop::CallLimit,
             Some(what) => Stop::Limit(what.to_owned()),

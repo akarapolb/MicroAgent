@@ -241,6 +241,13 @@ impl Agent {
                 Ok(self.result(id()?, out))
             }
             "stop" => Ok(self.stop()),
+            // Not a step: the person's words wait for the next request, and the open step stays.
+            "steer" => {
+                if !self.steer(&text("text")?) {
+                    return Err(AgentError::WrongStep);
+                }
+                Ok(self.resume())
+            }
             "unsupported" => Ok(self.unsupported()),
             other => Err(AgentError::BadAnswer(format!("unknown answer {other:?}"))),
         }
