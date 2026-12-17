@@ -8,7 +8,7 @@ use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, 
 use crate::marks::{addresses_in, Seen};
 use std::sync::Arc;
 
-use crate::model::{Block, Call, Message, Reply, Role};
+use crate::model::{Block, Call, Message, Reply, Role, Usage};
 use crate::history::{estimate_tokens, too_long, Chunks, History};
 use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
 use std::borrow::Cow;
@@ -140,6 +140,26 @@ pub struct Config {
     /// instructions, the task and the reply leave of it. `0` (the default): a third of
     /// `history_chars`, counted as tokens.
     pub context_tokens: u32,
+    /// The most tokens one task may use, as the provider reports them with each reply
+    /// ([`crate::Reply::usage`]): in and out together. `0` (the default): no limit.
+    pub token_limit: u64,
+    /// The most money one task may cost, by `price`. `0.0` (the default): no limit.
+    pub cost_limit: f64,
+    /// What tokens cost, for `cost_limit` and [`Agent::spent`].
+    pub price: Price,
+    /// Keep a last reply in reserve: at a limit (calls, tokens or money) the model is asked once
+    /// more, with no tools, for what it has, so the task still ends with an answer; and near a
+    /// limit it is told to finish. Off by default: at the call limit the task ends at once.
+    pub reserve: bool,
+}
+
+/// What tokens cost, per million.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Price {
+    pub input: f64,
+    /// Input tokens read from the provider's cache.
+    pub cached: f64,
+    pub output: f64,
 }
 
 impl Default for Config {
@@ -164,6 +184,10 @@ impl Default for Config {
             max_pictures: 4,
             messages: false,
             context_tokens: 0,
+            token_limit: 0,
+            cost_limit: 0.0,
+            price: Price::default(),
+            reserve: false,
         }
     }
 }
@@ -298,6 +322,8 @@ pub enum Stop {
     Done,
     /// It used all its calls.
     CallLimit,
+    /// It used all the tokens or money it may (`token` or `cost`): see [`Config::token_limit`].
+    Limit(String),
     /// The person did not approve the plan.
     Declined,
     /// You called [`Agent::stop`].
@@ -311,6 +337,7 @@ impl Stop {
         match self {
             Stop::Done => "done".into(),
             Stop::CallLimit => "stopped at the call limit".into(),
+            Stop::Limit(what) => format!("stopped at the {what} limit"),
             Stop::Declined => "plan not approved".into(),
             Stop::Stopped => "stopped".into(),
             Stop::Failed(why) => format!("stopped: {why}"),
@@ -389,6 +416,13 @@ struct Talk {
     cuts: u32,
     /// The model said the latest request was too long, and it was asked again with less.
     shrunk: bool,
+    /// What this task has used, and what it cost.
+    spent: Usage,
+    cost: f64,
+    /// The model was told it is near a limit.
+    warned: bool,
+    /// The reply kept in reserve is being asked for: the limit that was reached.
+    last: Option<Stop>,
     /// After that: how much of the history the old prompt (in characters) and the messages (in
     /// tokens) may use from now on.
     room_chars: Option<usize>,
@@ -1018,6 +1052,10 @@ impl Agent {
         self.approved = !self.cfg.require_plan;
         self.confirmed = false;
         self.calls = 0;
+        self.talk.spent = Usage::default();
+        self.talk.cost = 0.0;
+        self.talk.warned = false;
+        self.talk.last = None;
         self.calls_before_plan = 0;
         self.small_used = 0;
         self.bad = 0;
@@ -1077,7 +1115,12 @@ impl Agent {
     /// provider's own ids and message, which go back to it as they came), what it cost and how
     /// long it took. See [`Reply::from_openai`] and the others. Returns the next step.
     pub fn reply_with(&mut self, reply: Reply) -> Step {
-        if let Some(c) = self.child.as_mut() {
+        if self.child.is_some() {
+            // A specialist's requests count against the task's limits too.
+            if let Some(u) = reply.usage {
+                self.count(u);
+            }
+            let c = self.child.as_mut().expect("there is a specialist");
             let st = c.reply_with(reply);
             return self.after_child(st);
         }
@@ -1093,6 +1136,9 @@ impl Agent {
         // The reply as the old prompt shows it: its words, or its native calls as JSON.
         let text = if reply.calls.is_empty() { reply.text.clone() } else { calls_json(&reply.calls) };
         self.talk.shrunk = false;
+        if let Some(u) = reply.usage {
+            self.count(u);
+        }
         self.talk.native = self.native_of(reply);
         match read {
             Err(why) => {
@@ -1567,6 +1613,16 @@ impl Agent {
     // ------------------------------------------------------------ the loop
 
     fn ask(&mut self) -> Step {
+        if let Some(stop) = self.over() {
+            if self.cfg.reserve && self.talk.last.is_none() {
+                return self.last_reply(stop);
+            }
+            return self.finish(stop, String::new());
+        }
+        if self.cfg.reserve && !self.talk.warned && self.near() {
+            self.talk.warned = true;
+            self.turns.push(told("This task is near its limit. Finish soon with what you have: do only what matters most, then give the final answer.".into()));
+        }
         if self.cfg.messages {
             self.recut();
         }
@@ -2220,7 +2276,76 @@ impl Agent {
         self.ask()
     }
 
+    /// No calls are left. With [`Config::reserve`], the model gets one last reply to say what it has;
+    /// otherwise the task ends here, as it always did.
+    fn at_call_limit(&mut self, raw: &str) -> Step {
+        if self.cfg.reserve && self.talk.last.is_none() {
+            self.push_model(raw.trim().to_owned());
+            self.turns.push(told("Not done: no calls are left.".into()));
+            return self.last_reply(Stop::CallLimit);
+        }
+        self.finish(Stop::CallLimit, String::new())
+    }
+
+    /// The reply kept in reserve: the model is told the limit is reached and asked for its answer.
+    fn last_reply(&mut self, stop: Stop) -> Step {
+        let what = match &stop {
+            Stop::Limit(what) => format!("the {what} limit"),
+            _ => "the limit of tool calls".to_owned(),
+        };
+        self.trace.push(Event { kind: "limit", text: format!("{what} reached; one last reply") });
+        self.turns.push(told(format!("You have reached {what} for this task. Call no more tools. Reply now with your final answer: what was done, what was found, and what is left to do.")));
+        self.talk.last = Some(stop);
+        self.phase = Phase::Model;
+        Step::Ask(self.request())
+    }
+
+    /// Which limit in tokens or money the task has reached, if any.
+    fn over(&self) -> Option<Stop> {
+        if self.cfg.token_limit > 0 && self.talk.spent.total() >= self.cfg.token_limit {
+            return Some(Stop::Limit("token".into()));
+        }
+        if self.cfg.cost_limit > 0.0 && self.talk.cost >= self.cfg.cost_limit {
+            return Some(Stop::Limit("cost".into()));
+        }
+        None
+    }
+
+    /// Whether the task is near one of its limits: four fifths of its tokens or money, or one call
+    /// left.
+    fn near(&self) -> bool {
+        (self.cfg.token_limit > 0 && self.talk.spent.total() * 5 >= self.cfg.token_limit * 4)
+            || (self.cfg.cost_limit > 0.0 && self.talk.cost * 5.0 >= self.cfg.cost_limit * 4.0)
+            || self.calls + 1 >= self.cfg.max_calls
+    }
+
+    /// Counts what a request cost against the task's limits: [`Agent::reply_with`] does it for the
+    /// replies it is given; call it for other requests, such as summaries.
+    pub fn count(&mut self, usage: Usage) {
+        self.talk.spent.add(usage);
+        let p = self.cfg.price;
+        let fresh = usage.input.saturating_sub(usage.cached) as f64;
+        self.talk.cost += (fresh * p.input + usage.cached as f64 * p.cached + usage.output as f64 * p.output) / 1_000_000.0;
+    }
+
+    /// What this task has used so far: tokens, as the provider reported them, and money, by
+    /// [`Config::price`]. A conversation starts again at each message from the person.
+    pub fn spent(&self) -> (Usage, f64) {
+        (self.talk.spent, self.talk.cost)
+    }
+
     fn act(&mut self, action: Action, raw: &str) -> Step {
+        if let Some(stop) = self.talk.last.take() {
+            // The last reply: its answer ends the task, at the limit. Anything else ends it without one.
+            return match action {
+                Action::Final(summary, data) => {
+                    self.trace.push(Event { kind: "final", text: summary.clone() });
+                    self.final_data = data;
+                    self.finish(stop, summary)
+                }
+                _ => self.finish(stop, String::new()),
+            };
+        }
         match action {
             Action::Plan(steps) => {
                 if !self.cfg.require_plan && self.plan.is_empty() {
@@ -2300,7 +2425,7 @@ impl Agent {
                     return self.ask();
                 }
                 if self.calls >= self.cfg.max_calls {
-                    return self.finish(Stop::CallLimit, String::new());
+                    return self.at_call_limit(raw);
                 }
                 match self.ext_of(&name) {
                     Some(i) => self.start_ext(name, args, i),
@@ -2313,7 +2438,7 @@ impl Agent {
                     return self.bad_reply("make a plan first");
                 }
                 if self.calls >= self.cfg.max_calls {
-                    return self.finish(Stop::CallLimit, String::new());
+                    return self.at_call_limit(raw);
                 }
                 if self.has_ext() {
                     // Each call is judged when its turn comes.
@@ -2379,8 +2504,9 @@ impl Agent {
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
     fn save_talk(&self, v: &mut Value) {
         let t = &self.talk;
-        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() {
-            v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids, "cuts": t.cuts, "shrunk": t.shrunk, "room_chars": t.room_chars, "room_tokens": t.room_tokens});
+        if t.from > 0 || !t.cut_note.is_empty() || t.native.is_some() || t.ids > 0 || t.cuts > 0 || t.shrunk || t.room_chars.is_some() || t.room_tokens.is_some() || t.spent != Usage::default() || t.warned || t.last.is_some() {
+            v["talk"] = json!({"from": t.from, "note": t.cut_note, "native": t.native.as_ref().map(Native::to_json), "ids": t.ids, "cuts": t.cuts, "shrunk": t.shrunk, "room_chars": t.room_chars, "room_tokens": t.room_tokens,
+                "spent": [t.spent.input, t.spent.cached, t.spent.output], "cost": t.cost, "warned": t.warned, "last": t.last.as_ref().map(Stop::label)});
         }
     }
 
@@ -2393,6 +2519,14 @@ impl Agent {
         self.talk.shrunk = t["shrunk"].as_bool().unwrap_or(false);
         self.talk.room_chars = t["room_chars"].as_u64().map(|n| n as usize);
         self.talk.room_tokens = t["room_tokens"].as_u64().map(|n| n as usize);
+        let n = |i: usize| t["spent"][i].as_u64().unwrap_or(0);
+        self.talk.spent = Usage { input: n(0), cached: n(1), output: n(2) };
+        self.talk.cost = t["cost"].as_f64().unwrap_or(0.0);
+        self.talk.warned = t["warned"].as_bool().unwrap_or(false);
+        self.talk.last = t["last"].as_str().map(|l| match l.strip_prefix("stopped at the ").and_then(|l| l.strip_suffix(" limit")) {
+            Some("call") | None => Stop::CallLimit,
+            Some(what) => Stop::Limit(what.to_owned()),
+        });
     }
 
     /// The approved plan in words, after a first line.
@@ -3116,6 +3250,7 @@ impl Agent {
                 } else {
                     match label.as_str() {
                         "stopped at the call limit" => Stop::CallLimit,
+                        l if l.starts_with("stopped at the ") && l.ends_with(" limit") => Stop::Limit(l["stopped at the ".len()..l.len() - " limit".len()].to_owned()),
                         "plan not approved" => Stop::Declined,
                         "stopped" => Stop::Stopped,
                         _ => Stop::Done,
