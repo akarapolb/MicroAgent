@@ -128,7 +128,9 @@ pub struct Config {
     pub chat: bool,
     /// The most pictures from tool results ([`crate::ToolOutput::with_pictures`]) the model is
     /// shown at once: the newest. Older ones are dropped, from the snapshot too, and the words say
-    /// where they were. 4 by default; pictures cost a model far more than words.
+    /// where they were. 4 by default; pictures cost a model far more than words. With
+    /// [`Config::messages`] the older ones are dropped only when twice as many are carried, several at
+    /// a time, so the cached beginning changes seldom.
     pub max_pictures: usize,
     /// Also give the request as real messages ([`ModelRequest::messages`]), built for caching:
     /// what changes least comes first, and the conversation only grows at the end. `system` and
@@ -1340,6 +1342,11 @@ impl Agent {
     /// that keeps its snapshots small. Later results bring pictures as before.
     pub fn forget_pictures(&mut self) {
         self.revision += 1;
+        if self.cfg.messages {
+            // The pictures leave earlier messages: a planned cut.
+            let from = self.talk.from;
+            self.cut_at(from);
+        }
         for t in &mut self.turns {
             if let Turn::Result(_, pics) = t {
                 for p in pics {
@@ -1356,7 +1363,21 @@ impl Agent {
 
     /// Keeps the data of the newest [`Config::max_pictures`] pictures only: older ones are never
     /// shown again, so they are not carried (nor kept in the snapshot).
+    ///
+    /// With messages, pictures are dropped rarely, several at a time: only when twice the limit are
+    /// carried, down to the limit, as a planned cut. The old prompt still shows the newest only.
     fn keep_newest_pictures(&mut self) {
+        let carried = self.turns.iter().map(|t| if let Turn::Result(_, pics) = t { pics.iter().filter(|p| !p.file.data.is_empty()).count() } else { 0 }).sum::<usize>();
+        if carried <= self.cfg.max_pictures {
+            return;
+        }
+        if self.cfg.messages {
+            if carried <= self.cfg.max_pictures * 2 {
+                return;
+            }
+            let from = self.talk.from;
+            self.cut_at(from);
+        }
         let mut left = self.cfg.max_pictures;
         for t in self.turns.iter_mut().rev() {
             if let Turn::Result(_, pics) = t {
@@ -2537,10 +2558,13 @@ impl Agent {
             s.push_str(&self.context);
             s.push('\n');
         }
-        if !self.memory.is_empty() {
+        // The notes from before this agent only: one kept during it is already in the history, and
+        // the beginning must not change.
+        let before = &self.memory[..self.memory.len() - self.new_notes.len().min(self.memory.len())];
+        if !before.is_empty() {
             s.push_str("\nRemembered from before (use it where it matters):\n");
-            let from = self.memory.len().saturating_sub(MAX_NOTES_SHOWN);
-            for n in &self.memory[from..] {
+            let from = before.len().saturating_sub(MAX_NOTES_SHOWN);
+            for n in &before[from..] {
                 s.push_str(&format!("- {}\n", n.chars().take(MAX_NOTE_CHARS).collect::<String>()));
             }
         }
