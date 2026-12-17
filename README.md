@@ -77,6 +77,7 @@ loop {
         }
         Step::Question(q) => agent.answer(&ask_the_person(&q)),   // only with Agent::with_questions
         Step::Done(outcome) => break,
+        _ => agent.unsupported(),   // steps a later version adds: never runs anything, never means yes
     };
 }
 ```
@@ -204,6 +205,45 @@ step = agent.say("Shorten the first one", "Open: notes a, b");
 What the person says, the model's replies, the plan and its approval, the questions and the answers are kept as a transcript the model reads (`Person:`, `You:` and `Result:` lines) in place of the single `Task:` line, with `context` (what is open now) above it. A new message starts like a new task: the plan, its approval, the count of calls and the small edits allowed start again. The transcript stays inside `history_chars` and, with `summarize`, folds into a summary of the conversation; what the person said last is always in front of the model, even when the steps after it have pushed it out of the history. A task that ended badly (the call limit, Stop, a plan the person did not approve) is told to the model, and the conversation goes on from there. A skill whose text is no longer in front of the model is given again when it is asked for.
 
 `snapshot` and `restore` keep a conversation. Give `restore` the config of the moment, with its policy and tools: the person may have switched between asking and allowing changes since the last message. `say` before `start` is the start; while the agent is busy, or without `chat`, it returns the step the agent is waiting on. A specialist is not a conversation: it does one piece of work, as before.
+
+## Browser use and extensions (new, unstable)
+
+An extension is a set of tools that can say what each of its calls would do: the browser is the
+first. The agent does not decide that a call is fine because the extension says so; the extension
+describes the call (what it does, where, the facts a yes depends on, the text it would send) and a
+fixed gate in the library decides. No extension, guard or host setting can go below the floor:
+
+| The call would | What happens |
+|---|---|
+| only look | runs |
+| act on a site (a link, a button) | asks, or runs under a permission the person gave for that exact site |
+| buy, send, delete, overwrite, sign | asks every time; only "once" or "no" is offered |
+| type into a password, card or bank field | handed over: only the person types it |
+| send text after private text was read | asks every time, showing the exact text |
+| open an address the person never gave, or seen only on another site | counts as sending |
+
+```rust
+let mut agent = Agent::new(Config::default(), my_tools)
+    .with_extensions(vec![Box::new(my_browser)], Rules::default(), stored_always_permissions)?;
+```
+
+Three more steps can come, each with its own number, so an old or repeated yes is refused:
+
+- `Step::Inspect`: look at what the call is for, as it is now (the button, its label, the total),
+  and give the facts with `agent.facts(id, Ok(facts))`.
+- `Step::Approve`: show `judged` to the person and give their answer with `agent.decide(id, answer)`.
+  Only the answers in `offers` are taken.
+- `Step::HandOver`: let the person do it, then `agent.handed(id, Ended::Done)`.
+
+The `Step::Run` that follows carries `judged.inspected`: compare it with the page just before
+acting, and call `agent.changed(id)` if it differs; the call is judged again, and a yes holds only
+for exactly the same thing. Results can say what they contain with `ToolOutput::marked` (from
+outside, private, private to one site); anything not marked counts as both, which only means more
+asks. If the person stops the task while a call may have happened, it is in `Outcome::unsettled`.
+
+The extension contract (`Extension`) is unstable until the browser, files and plugins are all
+built on it. A task with extensions cannot be restored from a snapshot yet. `cargo run --example
+shop` buys ink in a fake shop and prints every step; the design is in `docs/contract.md`.
 
 ## What it handles for you
 
