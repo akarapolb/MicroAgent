@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::extension::{Context, Extension, Proposed};
 use crate::gate::{self, Answer, Effect, Ended, Grant, Judged, Judgement, Level, Marks, Rules, Sends, Verdict};
 use crate::marks::{addresses_in, Seen};
+use crate::model::{Block, Message, Role};
 use crate::types::Reopen;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
@@ -87,6 +88,10 @@ pub struct Config {
     /// shown at once: the newest. Older ones are dropped, from the snapshot too, and the words say
     /// where they were. 4 by default; pictures cost a model far more than words.
     pub max_pictures: usize,
+    /// Also give the request as real messages ([`ModelRequest::messages`]), built for caching:
+    /// what changes least comes first, and the conversation only grows at the end. `system` and
+    /// `prompt` stay exactly as they were. Off by default.
+    pub messages: bool,
 }
 
 impl Default for Config {
@@ -109,13 +114,15 @@ impl Default for Config {
             question_help: String::new(),
             chat: false,
             max_pictures: 4,
+            messages: false,
         }
     }
 }
 
 /// What to send to the model. Send `system` and `prompt` as a system message and a user
-/// message (or however your model takes them), then give its text to [`Agent::reply`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// message (or however your model takes them), then give its text to [`Agent::reply`]. With
+/// [`Config::messages`], send `messages` instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelRequest {
     pub system: String,
     pub prompt: String,
@@ -129,6 +136,13 @@ pub struct ModelRequest {
     /// a message in parts ([`ModelRequest::parts`] cuts the prompt for you), or after the prompt; a
     /// model that cannot see pictures reads only the lines. Empty when no picture is in view.
     pub pictures: Vec<Placed>,
+    /// The same request as real messages, only with [`Config::messages`]: the instructions as a
+    /// system message, then the task, then the conversation. Each turn the list only grows at the
+    /// end, except at a planned cut. Pictures and files are in place. Empty otherwise.
+    pub messages: Vec<Message>,
+    /// How many of the first `messages` stay the same for the whole task (the instructions and
+    /// the task): where to mark the end of the stable part for a provider that must be told.
+    pub stable: usize,
 }
 
 /// A picture in a [`ModelRequest`], and where it goes in the prompt.
@@ -280,6 +294,20 @@ enum Turn {
     Result(String, Vec<Kept>),
     /// What the person said (only with [`Config::chat`]).
     Person(String),
+    /// Something only the messages show, never the old prompt: the approved plan, what is open
+    /// in the app when the person speaks. Only with [`Config::messages`].
+    Aside(String),
+}
+
+/// The state of the messages: where their history starts, and the note that stands for what
+/// was cut. It changes only at a cut, so the beginning stays the same between cuts.
+#[derive(Clone, Debug, Default)]
+struct Talk {
+    /// The first turn the messages show.
+    from: usize,
+    /// What stands for the turns before `from`: the summary, the plan and the person's latest
+    /// words when they were cut. Fixed at the cut.
+    cut_note: String,
 }
 
 /// A picture kept with a result: where its line goes in the result's text, and the picture. Its
@@ -432,6 +460,8 @@ pub struct Agent {
     child: Option<Box<Agent>>,
     child_name: String,
     next_agent: u32,
+    /// The messages' own state (only with [`Config::messages`]).
+    talk: Talk,
 }
 
 /// An extension's call in progress.
@@ -511,6 +541,7 @@ impl Agent {
             child: None,
             child_name: String::new(),
             next_agent: 1,
+            talk: Talk::default(),
         }
     }
 
@@ -831,9 +862,17 @@ impl Agent {
             }
         }
         if self.cfg.chat {
+            self.context_aside();
             self.turns.push(Turn::Person(self.task.clone()));
         }
         self.ask()
+    }
+
+    /// In a conversation with messages, what is open in the app goes with the person's words.
+    fn context_aside(&mut self) {
+        if self.cfg.messages && !self.context.is_empty() {
+            self.turns.push(Turn::Aside(format!("What is open in the app now:\n{}", self.context)));
+        }
     }
 
     /// The person's answer to a [`Step::Question`].
@@ -912,6 +951,7 @@ impl Agent {
                 }
             }
         }
+        self.context_aside();
         self.turns.push(Turn::Person(self.task.clone()));
         // A skill whose text is no longer in front of the model is read again if it is wanted.
         let from = self.window_start();
@@ -969,6 +1009,8 @@ impl Agent {
         self.calls_before_plan = self.calls;
         if self.cfg.chat {
             self.turns.push(told("The person approved the plan. Carry it out.".into()));
+        } else if self.cfg.messages {
+            self.turns.push(Turn::Aside(self.plan_text("The person approved the plan. Carry it out:")));
         }
         self.ask()
     }
@@ -1120,7 +1162,8 @@ impl Agent {
         self.trace.push(Event { kind: "summary", text: text.clone() });
         self.turns.drain(..n.min(self.turns.len()));
         self.summary = text;
-        self.since_summary = self.turns.len();
+        self.since_summary = self.real_turns();
+        self.cut_after_drop(0, true);
         self.ask()
     }
 
@@ -1136,7 +1179,8 @@ impl Agent {
         };
         self.trace.push(Event { kind: "summary", text: "could not be made; the older steps were dropped".into() });
         self.turns.drain(..n.min(self.turns.len()));
-        self.since_summary = self.turns.len();
+        self.since_summary = self.real_turns();
+        self.cut_after_drop(0, true);
         self.ask()
     }
 
@@ -1285,6 +1329,8 @@ impl Agent {
         match t {
             Turn::Model(s) | Turn::Person(s) => s.len() + 8,
             Turn::Result(s, pics) => s.len() + 8 + lines_len(pics),
+            // Not in the old prompt, so not in its size.
+            Turn::Aside(_) => 0,
         }
     }
 
@@ -1296,25 +1342,46 @@ impl Agent {
     /// Where the history the model is shown starts: the newest turns that fit in `history_chars`, but
     /// never fewer than two and never starting on a result.
     fn window_start(&self) -> usize {
-        let (mut keep, mut size) = (0, 0);
-        for t in self.turns.iter().rev() {
-            // The length of the line the model reads: its label and the text.
-            let len = match t {
-                Turn::Model(s) => s.len() + "You: ".len(),
-                Turn::Result(s, pics) => s.len() + "Result: ".len() + lines_len(pics),
-                Turn::Person(s) => s.len() + "Person: ".len(),
-            };
-            if size + len > self.cfg.history_chars && keep >= 2 {
+        // The length of the line the model reads: its label and the text.
+        self.tail_start(self.cfg.history_chars, |t| match t {
+            Turn::Model(s) => s.len() + "You: ".len(),
+            Turn::Result(s, pics) => s.len() + "Result: ".len() + lines_len(pics),
+            Turn::Person(s) => s.len() + "Person: ".len(),
+            Turn::Aside(_) => 0,
+        })
+    }
+
+    /// Where the newest turns that fit in `room` start: never fewer than two and never on a result.
+    /// Asides, which the old prompt never shows, are not counted, and the ones just before the
+    /// start go with it, so the old prompt is the same with them or without.
+    fn tail_start(&self, room: usize, len: impl Fn(&Turn) -> usize) -> usize {
+        let (mut keep, mut size, mut from) = (0, 0, 0);
+        for (i, t) in self.turns.iter().enumerate().rev() {
+            if matches!(t, Turn::Aside(_)) {
+                continue;
+            }
+            if size + len(t) > room && keep >= 2 {
                 break;
             }
-            size += len;
+            size += len(t);
             keep += 1;
+            from = i;
         }
-        let mut from = self.turns.len() - keep;
-        while from > 0 && matches!(self.turns[from], Turn::Result(..)) {
+        if keep == 0 {
+            return 0;
+        }
+        while from > 0 && matches!(self.turns[from], Turn::Result(..) | Turn::Aside(_)) {
+            from -= 1;
+        }
+        while from > 0 && matches!(self.turns[from - 1], Turn::Aside(_)) {
             from -= 1;
         }
         from
+    }
+
+    /// How many turns the old prompt can show: all but the asides.
+    fn real_turns(&self) -> usize {
+        self.turns.iter().filter(|t| !matches!(t, Turn::Aside(_))).count()
     }
 
     /// Whether the text of a loaded skill is still in the history the model is shown.
@@ -1356,21 +1423,11 @@ impl Agent {
         let total: usize = self.turns.iter().map(Agent::len_of).sum::<usize>() + self.summary.len();
         // Not again until a few more steps have been taken: older results are still trimmed
         // from the prompt meanwhile, so a summary is worth a call only now and then.
-        if total <= self.cfg.history_chars || self.turns.len() < 4 || self.turns.len() < self.since_summary + MIN_TURNS_BETWEEN_SUMMARIES {
+        let real = self.real_turns();
+        if total <= self.cfg.history_chars || real < 4 || real < self.since_summary + MIN_TURNS_BETWEEN_SUMMARIES {
             return None;
         }
-        let (mut keep, mut size) = (0, 0);
-        for t in self.turns.iter().rev() {
-            if size + Agent::len_of(t) > self.cfg.history_chars / 2 && keep >= 2 {
-                break;
-            }
-            size += Agent::len_of(t);
-            keep += 1;
-        }
-        let mut from = self.turns.len() - keep;
-        while from > 0 && matches!(self.turns[from], Turn::Result(..)) {
-            from -= 1;
-        }
+        let from = self.tail_start(self.cfg.history_chars / 2, Agent::len_of);
         (from > 0).then_some(from)
     }
 
@@ -1386,6 +1443,7 @@ impl Agent {
                 Turn::Model(m) => p.push_str(&format!("You: {m}\n")),
                 Turn::Result(r, pics) => p.push_str(&format!("Result: {}\n", with_lines(r, pics, false))),
                 Turn::Person(m) => p.push_str(&format!("Person: {m}\n")),
+                Turn::Aside(_) => {}
             }
         }
         p.push_str("\nWrite the new summary now.");
@@ -1394,7 +1452,7 @@ impl Agent {
         } else {
             "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only."
         };
-        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new() }
+        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), ..ModelRequest::default() }
     }
 
     fn finish(&mut self, stop: Stop, summary: String) -> Step {
@@ -2177,7 +2235,124 @@ impl Agent {
 
     fn request(&self) -> ModelRequest {
         let (prompt, pictures) = self.prompt();
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures }
+        let (messages, stable) = self.messages();
+        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable }
+    }
+
+    /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
+    fn save_talk(&self, v: &mut Value) {
+        let t = &self.talk;
+        if t.from > 0 || !t.cut_note.is_empty() {
+            v["talk"] = json!({"from": t.from, "note": t.cut_note});
+        }
+    }
+
+    fn load_talk(&mut self, t: &Value) {
+        self.talk.from = (t["from"].as_u64().unwrap_or(0) as usize).min(self.turns.len());
+        self.talk.cut_note = t["note"].as_str().unwrap_or("").to_owned();
+    }
+
+    /// The approved plan in words, after a first line.
+    fn plan_text(&self, first: &str) -> String {
+        let mut s = first.to_owned();
+        for (i, p) in self.plan.iter().enumerate() {
+            s.push_str(&format!("\n{}. {p}", i + 1));
+        }
+        s
+    }
+
+    /// The messages start at turn `from` now: what stands for the turns before it is fixed here,
+    /// and stays the same until the next cut.
+    #[allow(dead_code)] // used by History (step 6.4)
+    fn cut_at(&mut self, from: usize) {
+        let dropped = from > 0 || self.talk.from > 0 || !self.talk.cut_note.is_empty();
+        self.cut_after_drop(from, dropped);
+    }
+
+    /// Like [`Agent::cut_at`], saying whether turns were dropped from the front.
+    fn cut_after_drop(&mut self, from: usize, dropped: bool) {
+        let from = from.min(self.turns.len());
+        let chat = self.cfg.chat;
+        let mut note = String::new();
+        if !self.summary.is_empty() {
+            note = format!("Summary of the earlier {}:\n{}", if chat { "conversation" } else { "steps" }, self.summary);
+        } else if dropped {
+            note = (if chat { "(earlier part of the conversation left out)" } else { "(earlier steps left out)" }).to_owned();
+        }
+        let shown = |t: &Turn| matches!(t, Turn::Aside(a) if a.starts_with("The person approved the plan."));
+        if !chat && self.approved && !self.plan.is_empty() && !self.turns[from..].iter().any(shown) {
+            note.push_str(&self.plan_text("\n\nThe approved plan:"));
+        }
+        if chat && !self.turns[from..].iter().any(|t| matches!(t, Turn::Person(_))) && !self.task.is_empty() {
+            note.push_str(&format!("\n\nThe person's latest message, from before the steps below: {}", self.task));
+        }
+        self.talk.from = from;
+        self.talk.cut_note = note.trim().to_owned();
+    }
+
+    /// The fixed part of the messages after the instructions: the task, the context and the notes
+    /// (in a conversation, the notes only: the context goes with each message from the person).
+    fn head(&self) -> String {
+        let mut s = if self.cfg.chat { String::new() } else { format!("Task: {}\n", self.task) };
+        if !self.cfg.chat && !self.context.is_empty() {
+            s.push('\n');
+            s.push_str(&self.context);
+            s.push('\n');
+        }
+        if !self.memory.is_empty() {
+            s.push_str("\nRemembered from before (use it where it matters):\n");
+            let from = self.memory.len().saturating_sub(MAX_NOTES_SHOWN);
+            for n in &self.memory[from..] {
+                s.push_str(&format!("- {}\n", n.chars().take(MAX_NOTE_CHARS).collect::<String>()));
+            }
+        }
+        s.trim().to_owned()
+    }
+
+    /// The request as real messages, and how many of them are the stable part. Each picture still
+    /// carried is shown; the line that names it never changes.
+    fn messages(&self) -> (Vec<Message>, usize) {
+        if !self.cfg.messages {
+            return (Vec::new(), 0);
+        }
+        let mut out = vec![Message::new(Role::System, self.system())];
+        let head = self.head();
+        if !head.is_empty() || !self.attachments.is_empty() {
+            let mut m = Message::new(Role::User, if head.is_empty() { "Files that go with the task:".to_owned() } else { head });
+            m.content.extend(self.attachments.iter().cloned().map(Block::File));
+            out.push(m);
+        }
+        let stable = out.len();
+        if !self.talk.cut_note.is_empty() {
+            out.push(Message::new(Role::User, self.talk.cut_note.clone()));
+        }
+        for t in self.turns.iter().skip(self.talk.from) {
+            out.push(match t {
+                Turn::Model(m) => Message::new(Role::Assistant, m.clone()),
+                Turn::Person(m) | Turn::Aside(m) => Message::new(Role::User, m.clone()),
+                Turn::Result(r, pics) => {
+                    let mut content = Vec::new();
+                    let mut s = String::from("Result: ");
+                    let mut at = 0;
+                    for p in pics {
+                        let to = place(r, p.at, at);
+                        s.push_str(&r[at..to]);
+                        at = to;
+                        s.push_str(&picture_line(&p.file.name, true));
+                        if !p.file.data.is_empty() {
+                            content.push(Block::Text(std::mem::take(&mut s)));
+                            content.push(Block::File(p.file.clone()));
+                        }
+                    }
+                    s.push_str(&r[at..]);
+                    if !s.is_empty() {
+                        content.push(Block::Text(s));
+                    }
+                    Message { role: Role::User, content }
+                }
+            });
+        }
+        (out, stable)
     }
 
     fn system(&self) -> String {
@@ -2299,13 +2474,19 @@ impl Agent {
             }
         }
         let mut placed = Vec::new();
-        if from < self.turns.len() {
+        if self.turns[from..].iter().any(|t| !matches!(t, Turn::Aside(_))) {
             s.push('\n');
+            let mut first = true;
             for (ti, t) in self.turns.iter().enumerate().skip(from) {
-                if ti > from {
+                if matches!(t, Turn::Aside(_)) {
+                    continue;
+                }
+                if !first {
                     s.push('\n');
                 }
+                first = false;
                 match t {
+                    Turn::Aside(_) => {}
                     Turn::Model(m) => s.push_str(&format!("You: {m}")),
                     Turn::Person(m) => s.push_str(&format!("Person: {m}")),
                     Turn::Result(r, pics) => {
@@ -2365,6 +2546,7 @@ impl Agent {
                 Turn::Result(r, pics) if pics.is_empty() => json!(["r", r]),
                 Turn::Result(r, pics) => json!(["r", r, pics.iter().map(|p| json!([p.at, p.file.name, p.file.mime, data(&p.file.data)])).collect::<Vec<_>>()]),
                 Turn::Person(p) => json!(["p", p]),
+                Turn::Aside(a) => json!(["a", a]),
             })
             .collect();
         let (phase, call, outcome) = match &self.phase {
@@ -2393,6 +2575,7 @@ impl Agent {
             "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, data(&x.data)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "phase": phase, "call": call, "outcome": outcome,
         });
+        self.save_talk(&mut v);
         if self.has_ext() {
             let mut exts = serde_json::Map::new();
             for e in self.all_exts() {
@@ -2582,12 +2765,14 @@ impl Agent {
             a.turns.push(match t[0].as_str() {
                 Some("m") => Turn::Model(body),
                 Some("p") => Turn::Person(body),
+                Some("a") => Turn::Aside(body),
                 _ => Turn::Result(
                     body,
                     t[2].as_array().into_iter().flatten().map(|p| Kept { at: p[0].as_u64().unwrap_or(0) as usize, file: file_of(&p[1], &p[2], &p[3]) }).collect(),
                 ),
             });
         }
+        a.load_talk(&v["talk"]);
         if a.has_ext() {
             a.marks = gate::marks_from(&v["data"]["marks"]);
             a.seen = Seen::from_json(&v["data"]["addresses"]);
