@@ -10,3 +10,6 @@ categories = ["algorithms"]
 
 [dependencies]
 serde_json = "1"
+
+[workspace]
+members = ["crates/microagent-browser"]

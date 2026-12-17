@@ -1,0 +1,13 @@
+[package]
+name = "microagent-browser"
+description = "The browser for MicroAgent: its tools, and what each address, click and form would do, so the gate can decide"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/akarapolb/MicroAgent"
+keywords = ["agent", "browser", "safety", "sans-io"]
+categories = ["algorithms"]
+
+[dependencies]
+microagent = { path = "../.." }
+serde_json = "1"
