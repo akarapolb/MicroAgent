@@ -6,6 +6,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use crate::agent::Attachment;
+use crate::gate::{Judged, Marks};
+use crate::types::AgentId;
 
 /// How much a tool can hurt, from safest to riskiest. The [`Policy`] says which ones need a yes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +25,7 @@ pub enum Risk {
 }
 
 impl Risk {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Risk::Read => "read-only",
             Risk::Create => "makes new things",
@@ -129,6 +131,10 @@ pub struct Tool {
     pub args: Vec<Arg>,
     /// An example call, shown to the model. Made from the arguments when you give none.
     pub example: Option<Value>,
+    /// What its results contain, once an extension is installed (see [`Tool::reads`]).
+    pub(crate) reads: Option<Marks>,
+    /// Its arguments leave the app, as in a web search (see [`Tool::sends_out`]).
+    pub(crate) sends_out: bool,
     validator: Option<Validator>,
     summarizer: Option<Summarizer>,
 }
@@ -144,7 +150,7 @@ impl fmt::Debug for Tool {
 
 impl Tool {
     pub fn new(name: &str, help: &str) -> Tool {
-        Tool { name: name.to_owned(), help: help.to_owned(), risk: Risk::Read, args: Vec::new(), example: None, validator: None, summarizer: None }
+        Tool { name: name.to_owned(), help: help.to_owned(), risk: Risk::Read, args: Vec::new(), example: None, reads: None, sends_out: false, validator: None, summarizer: None }
     }
 
     pub fn risk(mut self, risk: Risk) -> Tool {
@@ -179,6 +185,21 @@ impl Tool {
         }
     }
 
+    /// What this tool's results contain. Once an extension is installed, text with no mark counts
+    /// as both outside and private, so marking honestly means fewer asks. A result's own
+    /// [`ToolOutput::marked`] wins over this.
+    pub fn reads(mut self, marks: Marks) -> Tool {
+        self.reads = Some(marks);
+        self
+    }
+
+    /// Its arguments leave the app, as in a web search. Once an extension is installed and private
+    /// text was read, a call to it asks, showing the arguments.
+    pub fn sends_out(mut self) -> Tool {
+        self.sends_out = true;
+        self
+    }
+
     pub fn example(mut self, example: Value) -> Tool {
         self.example = Some(example);
         self
@@ -194,6 +215,11 @@ impl Tool {
 
     /// The line the model reads about this tool.
     pub(crate) fn describe(&self) -> String {
+        self.describe_with(Some(self.risk.label()))
+    }
+
+    /// For an extension's tool, whose risk the kernel judges call by call: no label.
+    pub(crate) fn describe_with(&self, label: Option<&str>) -> String {
         let example = self.example.clone().unwrap_or_else(|| {
             let mut args = Map::new();
             for arg in self.args.iter().filter(|a| a.required) {
@@ -201,7 +227,10 @@ impl Tool {
             }
             json!({"tool": self.name, "args": Value::Object(args)})
         });
-        let mut s = format!("  {example}  {} [{}]", self.help, self.risk.label());
+        let mut s = match label {
+            Some(l) => format!("  {example}  {} [{l}]", self.help),
+            None => format!("  {example}  {}", self.help),
+        };
         for a in &self.args {
             s.push_str(&format!(
                 "\n      {}{}: {}. {}",
@@ -262,9 +291,11 @@ fn coerce(a: &Arg, v: &Value) -> Result<Value, String> {
 }
 
 /// A request from the model to run one tool. Your app runs it and gives back a [`ToolOutput`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToolCall {
-    /// Hand this back with the result.
+    /// Hand this back with the result. The number of this step: for an extension's call, each step
+    /// about it has a new one.
     pub id: u32,
     pub name: String,
     /// The arguments, already checked against the tool's declaration.
@@ -276,10 +307,31 @@ pub struct ToolCall {
     /// The call in words, for showing to a person: from [`Tool::summary`], else the name and the
     /// arguments.
     pub summary: String,
+    /// The same for every step about one call.
+    pub call: u32,
+    /// The agent that made the call: 0 is the lead.
+    pub agent: AgentId,
+    /// What was judged and allowed: always there for an extension's call, and for one of the
+    /// host's own tools when a guard or the data rule made it ask. The driver compares
+    /// `judged.inspected` with the thing just before acting.
+    pub judged: Option<Judged>,
+}
+
+impl ToolCall {
+    /// A call made by hand, as in a test.
+    pub fn new(name: &str, args: Value) -> ToolCall {
+        ToolCall { id: 0, name: name.to_owned(), args, risk: Risk::Read, ask: false, summary: String::new(), call: 0, agent: AgentId(0), judged: None }
+    }
+
+    /// Whether the call belongs to an extension, which the gate has already allowed.
+    pub fn from_extension(&self) -> bool {
+        self.judged.as_ref().is_some_and(|j| j.extension != "host")
+    }
 }
 
 /// What a tool gave back: text the model reads, and pictures for a model that can see them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ToolOutput {
     pub text: String,
     pub ok: bool,
@@ -289,21 +341,26 @@ pub struct ToolOutput {
     /// [`crate::Config::max_pictures`]; the words name each picture, so a model that cannot see them
     /// still knows one was there.
     pub pictures: Vec<Attachment>,
+    /// What the text contains, when the host knows (see [`Tool::reads`]).
+    pub marks: Option<Marks>,
+    /// The web addresses in the result. From the host's own tool they count as given by the
+    /// person, so only a search should list them; from an extension, as seen on that page.
+    pub addresses: Vec<String>,
 }
 
 impl ToolOutput {
     pub fn ok(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { text: text.into(), ok: true, pictures: Vec::new() }
+        ToolOutput { text: text.into(), ok: true, pictures: Vec::new(), marks: None, addresses: Vec::new() }
     }
 
     /// The tool could not do it. The model is told why and can try something else.
     pub fn error(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { text: text.into(), ok: false, pictures: Vec::new() }
+        ToolOutput { text: text.into(), ok: false, pictures: Vec::new(), marks: None, addresses: Vec::new() }
     }
 
     /// The person said no.
     pub fn declined() -> ToolOutput {
-        ToolOutput { text: "The person declined this action. Do not try it again; finish or choose another way.".into(), ok: false, pictures: Vec::new() }
+        ToolOutput { text: "The person declined this action. Do not try it again; finish or choose another way.".into(), ok: false, pictures: Vec::new(), marks: None, addresses: Vec::new() }
     }
 
     /// The same output with pictures that go with its text, for a model that can see them: a page
@@ -311,6 +368,18 @@ impl ToolOutput {
     /// (base64 for most). Give each a name the text can refer to, such as `page-3.png`.
     pub fn with_pictures(mut self, pictures: Vec<Attachment>) -> ToolOutput {
         self.pictures = pictures;
+        self
+    }
+
+    /// The same output, marked as containing this kind of text.
+    pub fn marked(mut self, marks: Marks) -> ToolOutput {
+        self.marks = Some(marks);
+        self
+    }
+
+    /// The same output with the web addresses it contains.
+    pub fn with_addresses(mut self, addresses: Vec<String>) -> ToolOutput {
+        self.addresses = addresses;
         self
     }
 

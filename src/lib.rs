@@ -43,12 +43,16 @@
 //! MicroAgent is MIT licensed and has one dependency, `serde_json`.
 
 mod agent;
+mod extension;
+mod gate;
 mod host;
+mod marks;
 mod recipe;
 mod schedule;
 mod skill;
 mod stream;
 mod tool;
+mod types;
 
 pub use agent::{Agent, Attachment, Config, Event, ModelRequest, Outcome, Part, Placed, Step, Stop, ASK_USER, DELEGATE, REMEMBER, USE_SKILL};
 pub use host::{run, say, Host};
@@ -56,4 +60,8 @@ pub use recipe::{Param, Recipe, Specialist};
 pub use schedule::Trigger;
 pub use skill::{Skill, MAX_SKILL_CHARS};
 pub use stream::FinalStream;
+pub use extension::{Context, Extension, Info, Proposed};
+pub use gate::{Answer, Effect, Ended, Fact, Grant, Judged, Judgement, Level, Marks, Origin, Private, Rules, Sends, Verdict};
+pub use marks::{normalize_address, site_of};
 pub use tool::{Arg, Kind, Policy, Risk, Tool, ToolCall, ToolOutput};
+pub use types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};

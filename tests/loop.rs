@@ -494,7 +494,7 @@ fn an_unknown_specialist_is_sent_back_and_children_have_a_call_limit() {
     }
     assert!(matches!(child.reply(r#"{"tool":"read","args":{"name":"a"}}"#), Step::Done(o) if o.stop == Stop::CallLimit));
     // Only a delegation can start a child.
-    assert!(agent.start_child(&ToolCall { id: 9, name: "read".into(), args: json!({}), risk: Risk::Read, ask: false, summary: String::new() }).is_err());
+    assert!(agent.start_child(&{ let mut c = ToolCall::new("read", json!({})); c.id = 9; c }).is_err());
 }
 
 #[test]

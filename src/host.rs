@@ -2,7 +2,10 @@
 //! clicks, or another language, skip this file and drive [`crate::Agent`] step by step.
 
 use crate::agent::{Agent, Event, ModelRequest, Outcome, Step, Stop, DELEGATE};
-use crate::tool::{ToolCall, ToolOutput};
+use crate::gate::{Answer, Ended};
+use crate::tool::{Risk, ToolCall, ToolOutput};
+use crate::types::{Approval, HandOver, Inspect};
+use serde_json::Value;
 
 /// Your app, as the agent sees it. Three things to write.
 pub trait Host {
@@ -24,8 +27,34 @@ pub trait Host {
         true
     }
 
-    /// A tool the policy says needs a yes. Return false to refuse. Defaults to yes.
-    fn approve_call(&mut self, _call: &ToolCall) -> bool {
+    /// A tool the policy says needs a yes. Return false to refuse. By default yes, except for
+    /// money, and except when a guard or the data rule made it ask (`call.judged` is set): those
+    /// are declined unless you show them to the person.
+    fn approve_call(&mut self, call: &ToolCall) -> bool {
+        call.risk != Risk::Money && call.judged.is_none()
+    }
+
+    /// Only with extensions: look at what a call is for, as it is now, and give the facts. By
+    /// default it cannot, and the call is not made.
+    fn inspect(&mut self, _step: &Inspect) -> Result<Value, String> {
+        Err("this app cannot look".into())
+    }
+
+    /// Only with extensions: show the approval to the person and return their answer, one of
+    /// `approval.offers`. By default no.
+    fn approve(&mut self, _approval: &Approval) -> Answer {
+        Answer::No
+    }
+
+    /// Only with extensions: let the person do this part themselves, and say what became of it.
+    /// By default it is not done.
+    fn hand_over(&mut self, _step: &HandOver) -> Ended {
+        Ended::NotDone
+    }
+
+    /// Only with extensions, just before an extension's call is carried out: whether the thing is
+    /// still as `call.judged.inspected` describes it. If not, it is judged again. Defaults to yes.
+    fn still_same(&mut self, _call: &ToolCall) -> bool {
         true
     }
 
@@ -94,9 +123,29 @@ fn drive(agent: &mut Agent, host: &mut impl Host, first: Step, already: usize) -
                 };
                 agent.result(call.id, out)
             }
+            Step::Run(call) if call.from_extension() => {
+                if host.still_same(&call) {
+                    let out = host.run_tool(&call);
+                    agent.result(call.id, out)
+                } else {
+                    agent.changed(call.id).unwrap_or_else(|_| agent.unsupported())
+                }
+            }
             Step::Run(call) => {
                 let out = if call.ask && !host.approve_call(&call) { ToolOutput::declined() } else { host.run_tool(&call) };
                 agent.result(call.id, out)
+            }
+            Step::Inspect(s) => {
+                let facts = host.inspect(&s);
+                agent.facts(s.id, facts).unwrap_or_else(|_| agent.unsupported())
+            }
+            Step::Approve(a) => {
+                let answer = host.approve(&a);
+                agent.decide(a.id, answer).unwrap_or_else(|_| agent.decide(a.id, Answer::No).unwrap_or_else(|_| agent.unsupported()))
+            }
+            Step::HandOver(h) => {
+                let ended = host.hand_over(&h);
+                agent.handed(h.id, ended).unwrap_or_else(|_| agent.unsupported())
             }
             Step::Done(outcome) => {
                 for e in &agent.trace()[seen..] {
