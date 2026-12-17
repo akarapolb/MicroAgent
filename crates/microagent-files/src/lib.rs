@@ -39,6 +39,7 @@
 //! | `size` | Its size in bytes |
 
 mod path;
+mod secret;
 mod text;
 mod tools;
 
@@ -46,6 +47,7 @@ use microagent::{Context, Effect, Extension, Info, Judged, Judgement, Level, Mar
 use serde_json::Value;
 
 pub use path::{host_form, inside, locate, Folder, Located, MAX_PATH};
+pub use secret::{holds_secrets, SECRET_FOLDERS};
 pub use text::{apply_edit, fingerprint, parts, Part, PART_CHARS};
 pub use tools::{files_tools, LOOKS, MAX_DEPTH, MAX_SEARCH, MAX_WRITE, TOOLS};
 
@@ -54,6 +56,9 @@ pub const NAME: &str = "files";
 
 /// The largest file `files_read` reads, in bytes. A larger one is refused before it is opened.
 pub const MAX_READ: u64 = 20 * 1024 * 1024;
+
+/// What the person is told about a file that may hold secrets.
+pub const SECRET_FACT: &str = "it may hold passwords, keys or other secrets";
 
 /// The most characters of a text shown to the person in a fact; the rest is counted.
 pub const SHOW_CHARS: usize = 400;
@@ -142,6 +147,18 @@ impl Files {
         }
     }
 
+    /// Whether the file at a path may hold secrets: by the name the model gave, the name it really
+    /// has once links are followed, or the driver's word.
+    fn secret(&self, loc: &Located, facts: &Value) -> bool {
+        facts["secret"].as_bool() == Some(true)
+            || holds_secrets(&loc.shown)
+            || match self.real(facts) {
+                Real::Inside(r) => holds_secrets(&r.host),
+                Real::Outside(r) => holds_secrets(&r),
+                _ => false,
+            }
+    }
+
     /// Refuses a path that leads outside the folders, or a link nobody followed.
     fn check_real(&self, shown: &str, facts: &Value) -> Option<Verdict> {
         match self.real(facts) {
@@ -150,6 +167,29 @@ impl Files {
             _ => None,
         }
     }
+}
+
+/// A search's lines without those from files that may hold secrets, and a note when some were
+/// left out. Each line is `path:line: text`; a path never has `:` in it.
+fn without_secrets(found: &str) -> String {
+    let mut kept = Vec::new();
+    let mut left = 0;
+    for line in found.lines() {
+        let path = line.split(':').next().unwrap_or("");
+        if line.contains(':') && holds_secrets(path) {
+            left += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    let mut out = kept.join("\n");
+    if left > 0 {
+        if kept.is_empty() {
+            out = "Nothing found that may be shown.".into();
+        }
+        out.push_str(&format!("\n({left} line{} found in files that may hold secrets were left out. Reading such a file is asked every time.)", if left == 1 { "" } else { "s" }));
+    }
+    out
 }
 
 /// Where a path leads once links are followed, as the driver reported.
@@ -226,6 +266,9 @@ impl Extension for Files {
                 effects.push(Effect::Overwrite);
             }
             let mut j = describe(Judgement::new(&format!("Move \"{}\" to \"{}\"", from.shown, to.shown), &place, &effects), "From", &from, facts).fact("To", &to.shown);
+            if self.secret(&from, facts) || self.secret(&to, there) {
+                j = j.fact("Secrets", SECRET_FACT);
+            }
             j = self.lead(&from, facts, j, "From");
             j = self.lead(&to, there, j, "To");
             if there["exists"].as_bool() == Some(true) {
@@ -273,6 +316,7 @@ impl Extension for Files {
             }
             _ => return Judgement::unclear(),
         };
+        let j = if self.secret(&loc, facts) && !matches!(call.tool.as_str(), "files_list" | "files_search") { j.fact("Secrets", SECRET_FACT) } else { j };
         self.lead(&loc, facts, j, "It")
     }
 
@@ -291,6 +335,10 @@ impl Extension for Files {
             if let Some(v) = self.check_real(&fact("To"), &f["to"]) {
                 return v;
             }
+        }
+        if call.judgement.facts.iter().any(|x| x.name == "Secrets") {
+            let what = if call.tool == "files_read" { "Reading it" } else { "It touches it" };
+            return Verdict::new(Level::EveryTime, &format!("{first} may hold passwords, keys or other secrets. {what} is asked every time."));
         }
         if call.tool == "files_read" {
             if f["size"].as_u64().is_some_and(|n| n > MAX_READ) {
@@ -346,7 +394,9 @@ impl Extension for Files {
                 }
                 _ => {}
             }
-            if call.name != "files_read" {
+            if call.name == "files_search" {
+                out.text = without_secrets(&body);
+            } else if call.name != "files_read" {
                 out.text = body;
             }
         } else if matches!(call.name.as_str(), "files_write" | "files_edit") {
