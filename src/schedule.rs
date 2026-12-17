@@ -32,6 +32,22 @@ impl Trigger {
         }
     }
 
+    /// When it last became due at or before `now_ms`, if it is due: for `Every`, the moment the
+    /// interval ran out after `last_run_ms`; for a daily or weekly time, the latest such time. A
+    /// host compares this with `now_ms` to tell a run that is late (the computer was off at the
+    /// time) from one that is on time. `None` when it is not due, or has never run.
+    pub fn due_since(&self, last_run_ms: Option<u64>, now_ms: u64, utc_offset_minutes: i32) -> Option<u64> {
+        let last = last_run_ms?;
+        if !self.due(Some(last), now_ms, utc_offset_minutes) {
+            return None;
+        }
+        Some(match *self {
+            Trigger::Every { minutes } => last.saturating_add(u64::from(minutes.max(1)) * MINUTE),
+            Trigger::Daily { hour, minute } => latest_slot(now_ms, utc_offset_minutes, None, hour, minute),
+            Trigger::Weekly { day, hour, minute } => latest_slot(now_ms, utc_offset_minutes, Some(day % 7), hour, minute),
+        })
+    }
+
     /// A short phrase for showing it: `every 30 minutes`, `daily at 09:00`, `Mondays at 09:00`.
     pub fn describe(&self) -> String {
         match *self {
@@ -91,4 +107,23 @@ fn latest_slot(now_ms: u64, offset_min: i32, day: Option<u8>, hour: u8, minute: 
         }
     }
     (slot - offset).max(0) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn due_since_names_the_time_it_became_due() {
+        let h = 60 * MINUTE;
+        // Made at 10:00 UTC on day 1; a daily 09:00 is due from 09:00 on day 2.
+        let made = DAY + 10 * h;
+        let daily = Trigger::Daily { hour: 9, minute: 0 };
+        assert_eq!(daily.due_since(Some(made), 2 * DAY + 8 * h, 0), None);
+        assert_eq!(daily.due_since(Some(made), 2 * DAY + 15 * h, 0), Some(2 * DAY + 9 * h));
+        // Off for three days: the latest time counts, not the first missed one.
+        assert_eq!(daily.due_since(Some(made), 5 * DAY + 15 * h, 0), Some(5 * DAY + 9 * h));
+        assert_eq!(Trigger::Every { minutes: 30 }.due_since(Some(made), made + 5 * h, 0), Some(made + 30 * MINUTE));
+        assert_eq!(daily.due_since(None, made, 0), None);
+    }
 }
