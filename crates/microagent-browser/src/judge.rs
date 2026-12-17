@@ -3,6 +3,7 @@
 use microagent::{normalize_address, site_of, Context, Effect, Judgement, Origin, Proposed, Sends};
 use serde_json::Value;
 
+use crate::address::{resolve, Target};
 use crate::fields;
 use crate::tools::LOOKS;
 use crate::words::{says, Says};
@@ -56,7 +57,7 @@ pub(crate) fn judge(call: &Proposed, facts: &Value, ctx: &Context, last_site: &s
             let url = a["url"].as_str().unwrap_or("");
             open(url, format!("Open {}", normalize_address(url)), &page, ctx)
         }
-        "browser_back" => page.new("Go back", &[Effect::Act]).fact("Page", &page.url),
+        "browser_back" => back(&page),
         "browser_key" => {
             let key = a["key"].as_str().unwrap_or("");
             page.new(&format!("Press {key}"), &[Effect::Act]).fact("Key", key)
@@ -94,6 +95,32 @@ pub(crate) fn open(url: &str, title: String, page: &Page, ctx: &Context) -> Judg
     }
 }
 
+/// Following a link or a button that leads somewhere: as opening that address, for a web page.
+fn follow(href: &str, title: String, page: &Page, ctx: &Context) -> Judgement {
+    match resolve(href, &page.url) {
+        Target::Web(url) => open(&url, title, page, ctx),
+        // A mail, a call or a message carries something out of the browser.
+        Target::Other { scheme, address } if matches!(scheme.as_str(), "mailto" | "tel" | "sms" | "callto" | "whatsapp" | "line") => {
+            Judgement::new(&title, &format!("{scheme}:"), &[Effect::Send]).fact("Opens", &address).sends(Sends::Text(address))
+        }
+        // A script, a file or anything else: nobody can say what it does.
+        Target::Other { address, .. } => page.new(&title, &[Effect::Unclear]).fact("Opens", &address),
+        Target::Nothing => page.new(&title, &[Effect::Unclear]),
+    }
+}
+
+/// Going back: to the page before, which the task already went through, unless going back sends
+/// a form again.
+fn back(page: &Page) -> Judgement {
+    if flag(page.facts, "resubmits") {
+        return page.new("Go back and send the form again", &[Effect::Send]).fact("Page", &page.url).sends(Sends::NotKnown);
+    }
+    match resolve(text(page.facts, "back"), &page.url) {
+        Target::Web(url) => Judgement::new(&format!("Go back to {url}"), &site_of(&url), &[Effect::Act]).fact("Address", &url),
+        _ => page.new("Go back", &[Effect::Act]).fact("Page", &page.url),
+    }
+}
+
 /// Whether clicking the element sends its form.
 fn submits(el: &Value) -> bool {
     flag(el, "submits") || matches!(text(el, "type").to_ascii_lowercase().as_str(), "submit" | "image")
@@ -114,10 +141,14 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
     let label = text(el, "label");
     let role = el["role"].as_str().unwrap_or("element");
     let title = format!("Click {role} \"{label}\"");
-    let href = text(el, "href");
+    let href = match text(el, "href") {
+        "" => text(el, "opens"),
+        h => h,
+    };
     let why = reasons(el);
     let form_sends = submits(el);
     let shown = if href.is_empty() || form_sends { "Button" } else { "Link" };
+    let new_window = text(el, "target").eq_ignore_ascii_case("_blank") || flag(el, "newWindow");
     let with = |j: Judgement| {
         let mut j = j.fact(shown, label);
         if !why.is_empty() {
@@ -132,8 +163,15 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         if !href.is_empty() {
             j = j.fact("Goes to", href);
         }
+        if new_window {
+            j = j.fact("Opens in", "a new window");
+        }
         j
     };
+    if el.get("download").is_some_and(|d| d.as_bool() != Some(false)) {
+        // A download is not part of this release: it asks, and says so.
+        return with(page.new(&title, &[Effect::Unclear])).fact("Downloads", "a file");
+    }
     if label.is_empty() && href.is_empty() {
         // Nothing to show the person: nobody can say what it does.
         return page.new(&title, &[Effect::Unclear]).fact("Element", text(el, "id"));
@@ -165,7 +203,10 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         // A form that sends, or one the driver warns of, with no words to say more: a send.
         _ if form_sends || !why.is_empty() => with(page.new(&title, &[Effect::Send])).sends(Sends::NotKnown),
         // A link: where it leads decides, as for opening that address.
-        _ if !href.is_empty() => open(href, title, page, ctx).fact("Link", label),
+        _ if !href.is_empty() => {
+            let j = follow(href, title, page, ctx).fact("Link", label);
+            if new_window { j.fact("Opens in", "a new window") } else { j }
+        }
         _ => with(page.new(&title, &[Effect::Act])),
     }
 }

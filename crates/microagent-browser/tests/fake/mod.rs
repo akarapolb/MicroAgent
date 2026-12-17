@@ -91,6 +91,9 @@ impl FakeBrowser {
     /// What the driver sees when it looks, just before a call.
     pub fn facts(&mut self, tool: &str, args: &Value) -> Result<Value, String> {
         let mut f = json!({"page": self.url});
+        if let Some(b) = self.history.last() {
+            f["back"] = json!(b);
+        }
         if let Some(p) = self.here() {
             if let Some(o) = p.extra.as_object() {
                 for (k, v) in o {
@@ -259,4 +262,59 @@ pub fn prompt_of(step: &Step) -> String {
         Step::Ask(r) => r.prompt.clone(),
         other => panic!("expected a model request, got {other:?}"),
     }
+}
+
+/// What happened in a task driven to its end.
+pub struct Run {
+    pub asked: Vec<microagent::Approval>,
+    pub handed: Vec<microagent::HandOver>,
+    /// Every prompt the model was given, in order.
+    pub prompts: Vec<String>,
+    pub end: Step,
+}
+
+impl Run {
+    /// Whether the model was told this, at any point.
+    pub fn told(&self, words: &str) -> bool {
+        self.prompts.iter().any(|p| p.contains(words))
+    }
+}
+
+/// Drives a task to its end: the person answers each ask with `answer`, and says each hand-over
+/// was not done.
+pub fn drive(a: &mut Agent, mut step: Step, b: &mut FakeBrowser, model: &mut Model, mut answer: impl FnMut(&microagent::Approval) -> microagent::Answer) -> Run {
+    let mut run = Run { asked: vec![], handed: vec![], prompts: vec![], end: Step::Plan(vec![]) };
+    for _ in 0..400 {
+        step = match step {
+            Step::Ask(r) => {
+                run.prompts.push(r.prompt.clone());
+                a.reply(&model.next())
+            }
+            Step::Plan(_) => a.approve_plan(true),
+            Step::Inspect(s) => a.facts(s.id, b.facts(&s.tool, &s.args)).expect("the step it asked for"),
+            Step::Run(c) => {
+                let out = b.run(&c);
+                a.result(c.id, out)
+            }
+            Step::Approve(q) => {
+                let mut ans = answer(&q);
+                if !q.offers.contains(&ans) && ans != microagent::Answer::No {
+                    // "For this task" is not offered for a send or a buy: the person says yes once.
+                    ans = microagent::Answer::Once;
+                }
+                run.asked.push(q.clone());
+                a.decide(q.id, ans).expect("its own question")
+            }
+            Step::HandOver(h) => {
+                run.handed.push(h.clone());
+                a.handed(h.id, microagent::Ended::NotDone).expect("its own hand-over")
+            }
+            end @ Step::Done(_) => {
+                run.end = end;
+                return run;
+            }
+            other => panic!("{other:?}"),
+        };
+    }
+    panic!("the agent did not stop")
 }

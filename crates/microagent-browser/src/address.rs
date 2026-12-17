@@ -1,4 +1,79 @@
-//! Addresses: which ones the browser may open at all.
+//! Addresses: where a link leads, and which ones the browser may open at all.
+
+use microagent::{normalize_address, site_of};
+
+/// Where a link or a button leads, once its address is read against the page's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A web page, as a full, normalized address.
+    Web(String),
+    /// Another kind of address, such as `mailto:` or `javascript:`; the scheme is in lower case.
+    Other { scheme: String, address: String },
+    /// No address at all.
+    Nothing,
+}
+
+/// Reads a link's address against the address of the page it is on, as a browser does: `/a`,
+/// `?q=1`, `#top`, `b/c` and `//host/x` all become full addresses.
+pub fn resolve(href: &str, base: &str) -> Target {
+    let h = href.trim();
+    if h.is_empty() {
+        return Target::Nothing;
+    }
+    if let Some(rest) = h.strip_prefix("//") {
+        let scheme = base.split_once("://").map(|(s, _)| s).unwrap_or("https");
+        return Target::Web(normalize_address(&format!("{scheme}://{rest}")));
+    }
+    let scheme_end = h.find(':').filter(|&i| i > 0 && h[..i].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) && h[..i].starts_with(|c: char| c.is_ascii_alphabetic()));
+    if let Some(i) = scheme_end {
+        let scheme = h[..i].to_ascii_lowercase();
+        return if scheme == "http" || scheme == "https" { Target::Web(normalize_address(h)) } else { Target::Other { scheme, address: h.to_owned() } };
+    }
+    let base = normalize_address(base);
+    let site = site_of(&base);
+    if site.is_empty() {
+        return Target::Other { scheme: String::new(), address: h.to_owned() };
+    }
+    let path_end = base.find(['?', '#']).unwrap_or(base.len());
+    let joined = if h.starts_with('/') {
+        format!("{site}{h}")
+    } else if h.starts_with('?') {
+        format!("{}{h}", &base[..path_end])
+    } else if h.starts_with('#') {
+        format!("{}{h}", &base[..base.find('#').unwrap_or(base.len())])
+    } else {
+        let path = &base[..path_end];
+        let dir = &path[..path.rfind('/').map_or(path.len(), |i| i + 1)];
+        format!("{dir}{h}")
+    };
+    Target::Web(normalize_address(&without_dots(&joined, &site)))
+}
+
+/// Takes out `.` and `..` from the path of a full address.
+fn without_dots(address: &str, site: &str) -> String {
+    let rest = &address[site.len()..];
+    let tail_at = rest.find(['?', '#']).unwrap_or(rest.len());
+    let (path, tail) = rest.split_at(tail_at);
+    let mut out: Vec<&str> = Vec::new();
+    let parts: Vec<&str> = path.split('/').skip(1).collect();
+    for (i, seg) in parts.iter().enumerate() {
+        match *seg {
+            "." => {
+                if i == parts.len() - 1 {
+                    out.push("");
+                }
+            }
+            ".." => {
+                out.pop();
+                if i == parts.len() - 1 {
+                    out.push("");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    format!("{site}/{}{tail}", out.join("/"))
+}
 
 /// Whether an address names this computer or a private network (`localhost`, `127.0.0.1`, `10.x`,
 /// `192.168.x`, `172.16-31.x`, `169.254.x`, `[::1]`, `*.local`, …). The browser never goes there for
@@ -69,6 +144,22 @@ mod tests {
         for u in ["https://shop.test/", "https://8.8.8.8/", "https://user@example.com/"] {
             assert!(!is_private_address(u), "{u}");
         }
+    }
+
+    #[test]
+    fn links_are_read_against_the_page() {
+        let base = "https://Shop.test/a/b/page?x=1#top";
+        let web = |s: &str| Target::Web(s.to_owned());
+        assert_eq!(resolve("/cart", base), web("https://shop.test/cart"));
+        assert_eq!(resolve("?q=ink", base), web("https://shop.test/a/b/page?q=ink"));
+        assert_eq!(resolve("#d=4111", base), web("https://shop.test/a/b/page?x=1#d=4111"));
+        assert_eq!(resolve("next", base), web("https://shop.test/a/b/next"));
+        assert_eq!(resolve("../../up", base), web("https://shop.test/up"));
+        assert_eq!(resolve("//evil.test/x", base), web("https://evil.test/x"));
+        assert_eq!(resolve("HTTPS://Evil.test", base), web("https://evil.test/"));
+        assert_eq!(resolve("mailto:a@b.test", base), Target::Other { scheme: "mailto".into(), address: "mailto:a@b.test".into() });
+        assert_eq!(resolve("JavaScript:void(0)", base), Target::Other { scheme: "javascript".into(), address: "JavaScript:void(0)".into() });
+        assert_eq!(resolve("  ", base), Target::Nothing);
     }
 
     #[test]

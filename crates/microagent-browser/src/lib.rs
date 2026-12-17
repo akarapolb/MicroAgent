@@ -28,6 +28,8 @@
 //! | `page` | The full address of the page open now (after any redirect); empty or missing when none is |
 //! | `element` | For `browser_click` and `browser_type`: the element the call is for, see below |
 //! | `elements` | For `browser_fill`: one per field, in the order of `args.fields` |
+//! | `back` | For `browser_back`: the address of the page before |
+//! | `resubmits` | For `browser_back`: `true` when going back sends a form again |
 //!
 //! An element is an object:
 //!
@@ -36,7 +38,10 @@
 //! | `id` | Its id in the snapshot, like `e12` |
 //! | `role` | `button`, `link`, `textbox`, `searchbox`, `checkbox`, … |
 //! | `label` | Its words, as the person sees them |
-//! | `href` | Where a link leads |
+//! | `href` | Where a link leads, as the page writes it: `/cart` is read against `page` |
+//! | `opens` | Where a button leads, when the driver knows (a script that opens an address) |
+//! | `target` | `_blank` when it opens a new window (or `newWindow: true`) |
+//! | `download` | Present when it downloads a file |
 //! | `type` | The input's type: `submit`, `password`, `email`, `search`, … |
 //! | `submits` | `true` when clicking it sends its form |
 //! | `inForm` | `true` when it is in a form |
@@ -46,7 +51,11 @@
 //! | `total` | The amount next to a button that buys (also allowed on the page) |
 //! | `sensitive` | `password`, `payment`, `bank` or `code`: a box only the person fills in |
 //!
-//! Every field is optional. What is missing is not taken to be harmless: a click on an element with
+//! Every field is optional.
+//!
+//! A result that moves the browser should start with the address it ended on, as its first line:
+//! `Address: https://…`. Then a redirect to another site is seen at once: what comes back is
+//! marked as that site's, and the model is told that it moved. What is missing is not taken to be harmless: a click on an element with
 //! no facts is unclear, and asks.
 
 mod address;
@@ -55,10 +64,10 @@ mod judge;
 mod tools;
 mod words;
 
-use microagent::{site_of, Context, Extension, Info, Judged, Judgement, Level, Marks, Proposed, Tool, ToolCall, ToolOutput, Verdict};
+use microagent::{normalize_address, site_of, Context, Extension, Info, Judged, Judgement, Level, Marks, Proposed, Tool, ToolCall, ToolOutput, Verdict};
 use serde_json::{json, Value};
 
-pub use address::{has_placeholder, is_private_address};
+pub use address::{has_placeholder, is_private_address, resolve, Target};
 pub use fields::secret as secret_field;
 pub use tools::{browser_tools, LOOKS, MAX_FILL, MAX_TEXT, MAX_WAIT, TOOLS};
 pub use words::{has_word, says, Says};
@@ -103,6 +112,17 @@ impl Browser {
     }
 }
 
+/// The address a result says the browser is at now, from its first line: `Address: https://…`.
+fn landed(out: &ToolOutput) -> Option<String> {
+    if !out.ok {
+        return None;
+    }
+    let first = out.text.lines().next()?.trim();
+    let url = first.strip_prefix("Address:").or_else(|| first.strip_prefix("URL:"))?.trim();
+    let url = normalize_address(url);
+    (!site_of(&url).is_empty()).then_some(url)
+}
+
 /// The item a judgement puts in the cart, if it does.
 fn cart_item(j: &Judged) -> Option<&str> {
     if j.tool != "browser_click" {
@@ -137,6 +157,11 @@ impl Extension for Browser {
         if call.extension != NAME {
             return Verdict::free();
         }
+        if let Some(a) = call.judgement.facts.iter().find(|f| f.name == "Address") {
+            if is_private_address(&a.value) {
+                return Verdict::new(Level::Refuse, "that address is on this computer or a private network; the browser only opens pages on the web");
+            }
+        }
         if let Some(item) = cart_item(call) {
             let n = self.in_cart(&call.judgement.place, item);
             if n >= self.cart_limit {
@@ -147,7 +172,7 @@ impl Extension for Browser {
         Verdict::free()
     }
 
-    fn absorb(&mut self, call: &ToolCall, out: ToolOutput) -> ToolOutput {
+    fn absorb(&mut self, call: &ToolCall, mut out: ToolOutput) -> ToolOutput {
         let Some(j) = &call.judged else { return out };
         if out.ok {
             if let Some(item) = cart_item(j) {
@@ -159,12 +184,32 @@ impl Extension for Browser {
             }
         }
         // Opening a page, or following a link, moves the browser to the call's place.
-        if out.ok && j.judgement.facts.iter().any(|f| f.name == "Address") {
-            self.site = j.judgement.place.clone();
+        let expected = if out.ok && j.judgement.facts.iter().any(|f| f.name == "Address") {
+            Some(j.judgement.place.clone())
+        } else {
+            None
+        };
+        if let Some(e) = &expected {
+            self.site = e.clone();
         } else if let Some(page) = j.inspected["page"].as_str() {
             if !page.is_empty() {
                 self.site = site_of(page);
             }
+        }
+        // Where the browser really is now, as the driver's result says: a redirect, or a button
+        // that led elsewhere.
+        let here = landed(&out).or_else(|| j.judgement.facts.iter().find(|f| f.name == "Address" && expected.is_some()).map(|f| f.value.clone())).or_else(|| j.inspected["page"].as_str().map(normalize_address)).unwrap_or_default();
+        // The page's links, as full addresses, so the kernel knows where each was seen.
+        out.addresses = out.addresses.iter().filter_map(|a| match resolve(a, &here) {
+            Target::Web(u) => Some(u),
+            _ => None,
+        }).collect();
+        if let Some(landed) = landed(&out) {
+            let site = site_of(&landed);
+            if site != self.site && !self.site.is_empty() && expected.is_some() {
+                out.text.push_str(&format!("\n\n(Note from the browser: the page moved on to another site, {landed}. It can be read; anything done there is asked first.)"));
+            }
+            self.site = site;
         }
         // What a page shows is from outside, and private to its site: the person may be signed in.
         let marks = out.marks.clone().unwrap_or_else(|| if self.site.is_empty() { Marks::both() } else { Marks::private_to(&self.site) });
