@@ -29,7 +29,7 @@ fn by_autocomplete(a: &str) -> Option<&'static str> {
 }
 
 /// Why only the person may fill in this box, or `None` when the agent may type in it: `password`,
-/// `code`, `card`, `bank`, `identity` or `sign-in`.
+/// `code`, `card`, `bank`, `identity`, `sign-in` or `CAPTCHA`.
 pub fn secret(el: &Value, page: &Value) -> Option<&'static str> {
     if let Some(kind) = el["sensitive"].as_str() {
         return Some(match kind {
@@ -39,6 +39,9 @@ pub fn secret(el: &Value, page: &Value) -> Option<&'static str> {
             "identity" | "id" => "identity",
             _ => "password",
         });
+    }
+    if crate::prompts::is_captcha(el, &Value::Null) {
+        return Some("CAPTCHA");
     }
     if text(el, "type").eq_ignore_ascii_case("password") {
         return Some("password");

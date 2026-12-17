@@ -17,6 +17,7 @@ fn shop() -> FakeBrowser {
                     el("e1", json!({"role": "link", "label": "Ink", "href": "https://shop.test/ink"}), Does::Go("https://shop.test/ink".into())),
                     el("e2", json!({"role": "textbox", "label": "Name"}), Does::Nothing),
                     el("e3", json!({"role": "textbox", "label": "City"}), Does::Nothing),
+                    el("e4", json!({"role": "button", "label": "Show tip"}), Does::Dialog(json!({"kind": "alert", "text": "Ink ships free."}))),
                 ],
             ),
         )
@@ -34,6 +35,8 @@ fn a_fake_browser_runs_every_tool() {
         call("browser_key", json!({"key": "Tab"})),
         call("browser_type", json!({"element": "e2", "text": "Dana"})),
         call("browser_fill", json!({"fields": [{"element": "e2", "text": "Dana"}, {"element": "e3", "text": "Bangkok"}]})),
+        call("browser_click", json!({"element": "e4"})),
+        call("browser_dialog", json!({"answer": "accept"})),
         call("browser_click", json!({"element": "e1"})),
         call("browser_back", json!({})),
         call("browser_screenshot", json!({})),
@@ -43,6 +46,7 @@ fn a_fake_browser_runs_every_tool() {
     let mut model = Model::new(&script);
     let mut b = shop();
     let mut a = agent();
+    a.set_max_calls(20);
     let mut step = a.start("Look around https://shop.test", "");
     let mut asked = Vec::new();
     let outcome = loop {
@@ -60,8 +64,10 @@ fn a_fake_browser_runs_every_tool() {
     ran.sort();
     let mut all = TOOLS.to_vec();
     all.sort();
-    assert_eq!(ran, all, "every tool ran once");
-    assert_eq!(b.inspected.len(), TOOLS.len(), "each call was judged on the page as it was");
+    ran.dedup();
+    assert_eq!(ran, all, "every tool ran");
+    assert_eq!(b.inspected.len(), TOOLS.len() + 1, "each call was judged on the page as it was");
+    assert_eq!(b.answers, vec!["accept"]);
     assert_eq!(b.typed.len(), 3);
     assert!(b.url.is_empty(), "closed");
     // Looking never asks; opening the site the person named asks once, for the task.

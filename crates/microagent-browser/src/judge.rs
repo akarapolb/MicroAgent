@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::address::{resolve, Target};
 use crate::fields;
+use crate::prompts;
 use crate::tools::LOOKS;
 use crate::words::{says, Says};
 
@@ -52,7 +53,12 @@ pub(crate) fn judge(call: &Proposed, facts: &Value, ctx: &Context, last_site: &s
         };
         return page.new(what, &[Effect::Look]).fact("Page", &page.url);
     }
+    // A page that stops to check for a person: only the person may go on there.
+    if flag(facts, "captcha") && matches!(tool, "browser_click" | "browser_type" | "browser_fill" | "browser_key") {
+        return prompts::captcha("Answer the CAPTCHA", &page);
+    }
     match tool {
+        "browser_dialog" => prompts::answer(a, &page),
         "browser_open" => {
             let url = a["url"].as_str().unwrap_or("");
             open(url, format!("Open {}", normalize_address(url)), &page, ctx)
@@ -176,6 +182,13 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         // Nothing to show the person: nobody can say what it does.
         return page.new(&title, &[Effect::Unclear]).fact("Element", text(el, "id"));
     }
+    if prompts::is_captcha(el, page.facts) {
+        return prompts::captcha(&title, page);
+    }
+    if let Some(effect) = prompts::banner(el) {
+        let j = page.new(&title, &[effect]).fact("Button", label).fact("Banner", text(el, "banner"));
+        return if effect == Effect::Sign { j.sends(Sends::NotKnown) } else { j };
+    }
     if fields::signs_in(el, page.facts) {
         // Signing in sends what the person typed: they do it themselves.
         return page.new(&title, &[Effect::Secret]).fact("Button", label).fact("Kind", "sign-in").secret(&[label]);
@@ -218,6 +231,9 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
 fn type_in(el: &Value, a: &Value, page: &Page) -> Judgement {
     let label = text(el, "label");
     let typed = a["text"].as_str().unwrap_or("");
+    if prompts::is_captcha(el, page.facts) {
+        return prompts::captcha(&format!("Fill in \"{label}\""), page);
+    }
     if let Some(kind) = fields::secret(el, page.facts) {
         return page.new(&format!("Fill in \"{label}\""), &[Effect::Secret]).fact("Field", label).fact("Kind", kind).secret(&[label]);
     }

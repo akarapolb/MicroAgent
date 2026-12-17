@@ -20,6 +20,8 @@ pub enum Does {
     Submit,
     /// Places the order.
     Order,
+    /// Opens a dialog of the page: `{"kind": …, "text": …}`.
+    Dialog(Value),
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +64,11 @@ pub struct FakeBrowser {
     pub shots: u32,
     /// How each call's facts were given: the tool and the facts.
     pub inspected: Vec<(String, Value)>,
+    /// A dialog of the page that is open, and the browser's request for a permission.
+    pub dialog: Option<Value>,
+    pub permission: Option<Value>,
+    /// How each dialog or request was answered.
+    pub answers: Vec<String>,
 }
 
 impl FakeBrowser {
@@ -100,6 +107,12 @@ impl FakeBrowser {
                     f[k] = v.clone();
                 }
             }
+        }
+        if let Some(d) = &self.dialog {
+            f["dialog"] = d.clone();
+        }
+        if let Some(p) = &self.permission {
+            f["permission"] = p.clone();
         }
         match tool {
             "browser_click" | "browser_type" => {
@@ -166,6 +179,7 @@ impl FakeBrowser {
                     Does::Cart(item) => self.cart.push(item),
                     Does::Submit => self.submitted += 1,
                     Does::Order => self.ordered = true,
+                    Does::Dialog(d) => self.dialog = Some(d),
                     Does::Nothing => {}
                 }
                 self.snapshot()
@@ -192,6 +206,14 @@ impl FakeBrowser {
                     Some(u) => self.url = u,
                     None => return ToolOutput::error("there is no page before"),
                 }
+                self.snapshot()
+            }
+            "browser_dialog" => {
+                let answer = a["answer"].as_str().unwrap_or("").to_owned();
+                if self.dialog.take().is_none() && self.permission.take().is_none() {
+                    return ToolOutput::error("no dialog is open");
+                }
+                self.answers.push(answer);
                 self.snapshot()
             }
             "browser_screenshot" => {

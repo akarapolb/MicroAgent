@@ -13,7 +13,7 @@ pub const MAX_TEXT: usize = 500;
 pub const MAX_WAIT: u64 = 10;
 
 /// Every tool's name, in the order they are given to the model.
-pub const TOOLS: &[&str] = &["browser_open", "browser_read", "browser_click", "browser_type", "browser_fill", "browser_scroll", "browser_key", "browser_back", "browser_wait", "browser_screenshot", "browser_close"];
+pub const TOOLS: &[&str] = &["browser_open", "browser_read", "browser_click", "browser_type", "browser_fill", "browser_scroll", "browser_key", "browser_back", "browser_wait", "browser_dialog", "browser_screenshot", "browser_close"];
 
 /// The tools that only look: they change nothing on the page.
 pub const LOOKS: &[&str] = &["browser_read", "browser_scroll", "browser_wait", "browser_screenshot", "browser_close"];
@@ -178,6 +178,24 @@ pub fn browser_tools() -> Vec<Tool> {
                 }
                 Ok(if words.is_empty() { json!({"seconds": seconds}) } else { json!({"seconds": seconds, "for": words}) })
             }),
+        Tool::new("browser_dialog", &format!("Answers what the page or the browser asks by itself: a dialog of the page (an alert, a question to confirm, a box to type in, or \"leave this page?\"), or the browser's request for a permission such as location or notifications. Accepting a question that buys, deletes or sends, or allowing a permission, is shown to the person first; when unsure, dismiss. Gives back the snapshot. {DATA}"))
+            .arg("answer", Kind::Text, "accept or dismiss")
+            .opt("text", Kind::Text, "For a dialog with a box: what to type in it")
+            .example(json!({"tool": "browser_dialog", "args": {"answer": "dismiss"}}))
+            .summary(|a| format!("{} the browser's dialog", if a["answer"] == "accept" { "Accept" } else { "Dismiss" }))
+            .risk(Risk::Outside)
+            .validate(|a| {
+                let answer = a.get("answer").and_then(Value::as_str).map(str::trim).unwrap_or("").to_ascii_lowercase();
+                if answer != "accept" && answer != "dismiss" {
+                    return Err("args.answer must be accept or dismiss".into());
+                }
+                let text = a.get("text").and_then(Value::as_str).unwrap_or("");
+                if text.is_empty() {
+                    return Ok(json!({"answer": answer}));
+                }
+                one_line(text, "args.text")?;
+                Ok(json!({"answer": answer, "text": text}))
+            }),
         Tool::new("browser_screenshot", "Takes a picture of the browser window and shows it to the person in the task panel, for when the look of the page matters.")
             .summary(|_| "Take a picture of the browser".into())
             .risk(Risk::Outside)
@@ -218,5 +236,7 @@ mod tests {
         assert_eq!(check("browser_wait", json!({})).unwrap(), json!({"seconds": 3}));
         assert_eq!(check("browser_wait", json!({"seconds": 2.5, "for": "Results"})).unwrap(), json!({"seconds": 3, "for": "Results"}));
         assert!(check("browser_wait", json!({"seconds": 60})).is_err());
+        assert_eq!(check("browser_dialog", json!({"answer": "Dismiss"})).unwrap(), json!({"answer": "dismiss"}));
+        assert!(check("browser_dialog", json!({"answer": "yes"})).is_err());
     }
 }
