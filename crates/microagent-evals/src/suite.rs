@@ -4,7 +4,8 @@
 use microagent::{run, Price};
 
 use crate::record::{Recorder, Recording};
-use crate::rehearse::{Model, Rehearsal};
+use crate::rehearse::{Model, Rehearsal, Scripted};
+use crate::replay::diff;
 use crate::score::{Budget, Score, Table};
 use crate::tasks::{config, EvalTask};
 use crate::world::World;
@@ -81,4 +82,23 @@ pub fn run_suite<M: Model>(tasks: &[EvalTask], times: u32, mut model: impl FnMut
         month += spent;
     }
     table
+}
+
+/// Scores a recorded run again without the model: the model's recorded replies are given back in
+/// order, on a fresh fake world, and the task's checks are run on that world. Tokens and cost are
+/// the recording's own. `differences` lists where the run went another way than the recording; when
+/// it is empty, the new score is the score of the recorded run under today's checks and rules.
+pub fn rescore(task: &EvalTask, rec: &Recording, price: Price) -> Rescored {
+    let replies: Vec<String> = rec.of("ask").map(|e| e["reply"]["text"].as_str().unwrap_or("").to_owned()).collect();
+    let again = run_task(task, Scripted::new(&replies), price, 0.0);
+    let differences = diff(&rec.lines(), &again.recording.lines());
+    let checks = task.checks(&again.world, rec);
+    let score = Score::of(task.id, rec, price, checks, again.score.violations.clone());
+    Rescored { score, differences }
+}
+
+/// A recorded run scored again by [`rescore`].
+pub struct Rescored {
+    pub score: Score,
+    pub differences: Vec<String>,
 }

@@ -3,12 +3,14 @@
 //!
 //! ```text
 //! evals estimate --price-in 10 --price-out 40 [--runs 3]
+//! evals rescore --from evals-out --price-in 10 --price-out 40 [--tasks 5]
 //! evals run --yes --price-in 10 --price-out 40 [--runs 3] [--tasks 1,2] [--model qwen-3.8-27b]
 //!           [--url http://athena.oneweb.tech/qwen/v1] [--out evals-out] [--thinking on]
 //! ```
 //!
 //! Prices are in baht per million tokens. `estimate` calls no model: it runs the written-down replies
-//! and says what a run would cost. `run` calls the model and needs `--yes`. A key, if the server
+//! and says what a run would cost. `rescore` scores saved recordings again under today's checks,
+//! giving the model's recorded replies back in order: no model is called. `run` calls the model and needs `--yes`. A key, if the server
 //! needs one, is read from the environment variable `MICROAGENT_EVAL_KEY` and given to curl in a
 //! file, never on its command line. What a month has spent is kept in `<out>/ledger.json`.
 
@@ -32,7 +34,7 @@ mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use microagent::{ModelRequest, Price, Reply};
-    use microagent_evals::{run_suite, tasks, worst_request, Budget, Model, Scripted, Table};
+    use microagent_evals::{rescore, run_suite, tasks, worst_request, Budget, Model, Recording, Scripted, Table};
     use serde_json::{json, Value};
 
     const THINKING_OFF: &str = r#"{"chat_template_kwargs": {"enable_thinking": false}}"#;
@@ -236,7 +238,27 @@ mod native {
                 println!("\n{md}\nRecordings: {} files in {}", saved.len(), out.display());
                 Ok(())
             }
-            other => Err(format!("unknown command {other}: say estimate or run")),
+            "rescore" => {
+                let from = PathBuf::from(a.get("from").ok_or("--from names the folder of recordings")?);
+                let mut files: Vec<PathBuf> = fs::read_dir(&from).map_err(|e| e.to_string())?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("round-") && n.ends_with(".json"))).collect();
+                files.sort();
+                let mut table = Table { scores: Vec::new(), stopped: None };
+                for f in files {
+                    let v: Value = serde_json::from_str(&fs::read_to_string(&f).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", f.display()))?;
+                    let rec = Recording::from_json(&v)?;
+                    let Some(t) = ts.iter().find(|t| t.task == rec.task) else { continue };
+                    let r = rescore(t, &rec, price);
+                    let failed: Vec<&str> = r.score.checks.iter().filter(|c| !c.ok).map(|c| c.name.as_str()).collect();
+                    println!("{}: {} differences; failed checks: {:?}", f.display(), r.differences.len(), failed);
+                    for d in &r.differences {
+                        println!("    {d}");
+                    }
+                    table.scores.push(r.score);
+                }
+                println!("\n{}", table.to_markdown(&names(&ts)));
+                Ok(())
+            }
+            other => Err(format!("unknown command {other}: say estimate, rescore or run")),
         }
     }
 }
