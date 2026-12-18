@@ -54,6 +54,19 @@ pub(super) struct Crowd {
     pub(super) members: Vec<Member>,
     /// The agent whose step was returned last: an answer without a number goes to it.
     pub(super) current: AgentId,
+    /// The places being changed, and by whom: while agents work side by side, only one at a time
+    /// may change a place. Lent with the other shared things.
+    pub(super) claims: Vec<Claim>,
+    /// This agent works beside others, under this name.
+    pub(super) side: Option<String>,
+}
+
+/// A place an agent has begun to change: no other may change it until that agent is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Claim {
+    pub(super) place: String,
+    pub(super) agent: AgentId,
+    pub(super) name: String,
 }
 
 impl Crowd {
@@ -64,6 +77,34 @@ impl Crowd {
     /// As many agents are at work as may be.
     pub(super) fn full(&self) -> bool {
         self.team.as_ref().is_some_and(|t| self.members.len() >= t.at_once)
+    }
+
+    /// Whether claims count here: in a member, or in a lead with agents at work beside it.
+    fn claiming(&self) -> bool {
+        self.side.is_some() || !self.members.is_empty()
+    }
+
+    /// Why this agent may not do this now: another is changing the same place. Looking is always
+    /// allowed.
+    pub(super) fn taken(&self, me: AgentId, j: &Judgement) -> Option<String> {
+        if !self.claiming() || j.place.is_empty() || j.only_looks() {
+            return None;
+        }
+        let c = self.claims.iter().find(|c| c.place == j.place && c.agent != me)?;
+        Some(format!(
+            "Not done: {} is changing {} now, and only one agent at a time may change a place. You may still look at it. Do another part of the work, or finish and say what is left.",
+            if c.agent == AgentId(0) { "the lead".to_owned() } else { format!("the agent {}", c.name) },
+            c.place
+        ))
+    }
+
+    /// This agent begins to change the place: it is its own until the agent is done.
+    pub(super) fn claim(&mut self, me: AgentId, j: &Judgement) {
+        if !self.claiming() || j.place.is_empty() || j.only_looks() || self.claims.iter().any(|c| c.place == j.place) {
+            return;
+        }
+        let name = self.side.clone().unwrap_or_else(|| "lead".into());
+        self.claims.push(Claim { place: j.place.clone(), agent: me, name });
     }
 
     /// The agent at work whose step was returned last, if it is not the lead.
@@ -244,6 +285,7 @@ impl Agent {
         };
         let name = call.args["to"].as_str().unwrap_or("").to_owned();
         child.id = AgentId(self.next_agent);
+        child.crowd.side = Some(name.clone());
         self.next_agent += 1;
         self.trace.push(Event { kind: "specialist", text: format!("{name} is agent {}", child.id.0) });
         self.lend(&mut child);
@@ -252,6 +294,7 @@ impl Agent {
         let mut m = Member { agent: Box::new(child), name, call, slot };
         self.gather(&mut m);
         if let Step::Done(o) = step {
+            self.release(m.agent.id);
             let text = member_text(&o);
             self.trace.push(Event { kind: "result", text: format!("[{}] {text}", m.name) });
             return Some(text);
@@ -262,6 +305,7 @@ impl Agent {
 
     /// An agent at work has finished: its result goes to the lead.
     fn member_done(&mut self, m: Member, o: Outcome) -> Step {
+        self.release(m.agent.id);
         let text = member_text(&o);
         self.trace.push(Event { kind: "result", text: format!("[{}] {text}", m.name) });
         match m.slot {
@@ -272,6 +316,14 @@ impl Agent {
                 }
                 self.after_members()
             }
+        }
+    }
+
+    /// The places an agent claimed are free again once it is done; the lead's, once none is at work.
+    fn release(&mut self, agent: AgentId) {
+        self.crowd.claims.retain(|c| c.agent != agent);
+        if self.crowd.members.is_empty() {
+            self.crowd.claims.clear();
         }
     }
 

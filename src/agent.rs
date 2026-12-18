@@ -898,6 +898,7 @@ impl Agent {
         child.seen = std::mem::take(&mut self.seen);
         child.handed = std::mem::take(&mut self.handed);
         child.next_id = self.next_id;
+        child.crowd.claims = std::mem::take(&mut self.crowd.claims);
     }
 
     /// And takes them back, with everything the specialist read.
@@ -909,6 +910,7 @@ impl Agent {
         self.seen = std::mem::take(&mut child.seen);
         self.handed = std::mem::take(&mut child.handed);
         self.next_id = self.next_id.max(child.next_id);
+        self.crowd.claims = std::mem::take(&mut child.crowd.claims);
     }
 
     /// With extensions, a delegation is run here, not by the host.
@@ -1869,8 +1871,11 @@ impl Agent {
             self.turns.push(told(format!("That task ended: {}.", stop.label())));
         }
         let o = Outcome { stop, summary, calls: self.calls, data: std::mem::take(&mut self.final_data), unsettled: None };
-        self.grants.retain(|g| g.always);
-        self.kept.clear();
+        if !self.talk.helper {
+            // The task's permissions end with the task, not with a specialist's piece of it.
+            self.grants.retain(|g| g.always);
+            self.kept.clear();
+        }
         self.phase = Phase::Done(o.clone());
         Step::Done(o)
     }
@@ -2004,6 +2009,13 @@ impl Agent {
         if !self.approved && (judged.judgement.effects.is_empty() || !judged.judgement.effects.iter().all(|e| matches!(e, Effect::Look | Effect::Act))) {
             let text = "Not done: make a plan first; before it, only look.".to_owned();
             return self.end_open(text, false);
+        }
+        // Side by side, only one agent at a time may change a place.
+        if let Some(text) = self.crowd.taken(self.id, &judged.judgement) {
+            return self.end_open(text, true);
+        }
+        if verdict.level != Level::Refuse {
+            self.crowd.claim(self.id, &judged.judgement);
         }
         let asks = matches!(verdict.level, Level::Ask | Level::EveryTime);
         // A yes kept from before a restore: used up by the first call that is exactly the same.

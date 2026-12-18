@@ -254,3 +254,121 @@ fn ready_steps_and_answers_in_json() {
     let wrong = serde_json::json!({"do": "reply", "agent": 9, "text": "{}"}).to_string();
     assert!(agent.apply_json(&wrong).is_err());
 }
+
+// ---------------------------------------------------------------- 13.2: one place, one agent
+
+mod form {
+    use super::*;
+    use crate::common::shop::{Browser, Shop};
+    use microagent::{Answer, Level, Rules};
+
+    pub const CART: &str = "https://shop.test/cart";
+
+    pub fn agent(at_once: usize) -> Agent {
+        let fillers = vec![
+            Specialist::new("a", "Fills forms").tools(&["browser_open", "browser_read", "browser_type", "browser_click"]),
+            Specialist::new("b", "Fills forms").tools(&["browser_open", "browser_read", "browser_type", "browser_click"]),
+        ];
+        Agent::new(Config { require_plan: false, max_batch: 4, ..Config::default() }, vec![])
+            .with_specialists(fillers)
+            .with_extensions(vec![Box::new(Browser::new())], Rules::default().act(Level::Free), vec![])
+            .unwrap()
+            .with_team(Team::new(at_once))
+    }
+
+    pub fn both() -> String {
+        format!(r#"{{"tools":[{{"tool":"delegate","args":{{"to":"a","task":"Type 1 Road into the address at {CART}"}}}},{{"tool":"delegate","args":{{"to":"b","task":"Type 2 Road into the address at {CART}"}}}}]}}"#)
+    }
+
+    /// One step of one agent: the model's next line, the shop's answer, or the facts. Returns the
+    /// step that came back.
+    pub fn one(agent: &mut Agent, who: AgentId, shop: &mut Shop, script: &mut Vec<&str>) -> Step {
+        let step = agent.focus(who).expect("it has a ready step");
+        match step {
+            Step::Ask(_) => agent.reply(script.remove(0)),
+            Step::Run(call) => {
+                let out = shop.run(&call);
+                agent.result(call.id, out)
+            }
+            Step::Inspect(s) => agent.facts(s.id, shop.inspect(&s.args)).unwrap(),
+            Step::Approve(a) => agent.decide(a.id, Answer::Task).unwrap(),
+            other => other,
+        }
+    }
+
+    pub fn result_of(agent: &Agent, name: &str, starts: &str) -> bool {
+        agent.trace().iter().any(|e| e.text.starts_with(&format!("[{name}] {starts}")))
+    }
+}
+
+/// 13.2: two agents, one form. The first to change the page has it; the other may look but not
+/// type or open there, until the first is done.
+#[test]
+fn two_agents_one_form() {
+    use common::shop::Shop;
+    let mut shop = Shop::new();
+    let mut agent = form::agent(2);
+    let mut lead = vec![form::both().leak() as &str, r#"{"final":"done"}"#];
+    let open = r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#;
+    let mut a = vec![open, r#"{"tool":"browser_type","args":{"ref":"e3","text":"1 Road"}}"#, r#"{"final":"Typed 1 Road."}"#];
+    let mut b = vec![open, r#"{"tool":"browser_read","args":{}}"#, open, r#"{"final":"Opened it after a."}"#];
+    let Step::Ask(_) = agent.start("Fill the form at https://shop.test/cart", "") else { panic!() };
+    agent.reply(lead.remove(0));
+    let (ida, idb) = (AgentId(1), AgentId(2));
+    // a opens the cart (the person says yes for this task): it changes the page, so the shop is a's.
+    let ran = |agent: &mut Agent, who| matches!(agent.focus(who), Ok(Step::Run(_)));
+    while !ran(&mut agent, ida) {
+        form::one(&mut agent, ida, &mut shop, &mut a);
+    }
+    form::one(&mut agent, ida, &mut shop, &mut a);
+    // b tries to open the same place: refused before anyone is asked, and told why.
+    form::one(&mut agent, idb, &mut shop, &mut b);
+    assert!(form::result_of(&agent, "b", "Not done: the agent a is changing https://shop.test now"), "{:#?}", agent.trace());
+    // Looking is allowed.
+    form::one(&mut agent, idb, &mut shop, &mut b);
+    assert!(matches!(agent.focus(idb).unwrap(), Step::Run(ref c) if c.name == "browser_read"));
+    form::one(&mut agent, idb, &mut shop, &mut b);
+    // a types and finishes; the place is free again.
+    for _ in 0..8 {
+        if !agent.at_work().iter().any(|(id, _)| *id == ida) {
+            break;
+        }
+        form::one(&mut agent, ida, &mut shop, &mut a);
+    }
+    assert!(form::result_of(&agent, "a", "Typed 1 Road."), "{:#?}", agent.trace());
+    assert_eq!(shop.typed, vec![("e3".to_string(), "1 Road".to_string())], "only a typed");
+    form::one(&mut agent, idb, &mut shop, &mut b);
+    match agent.focus(idb).unwrap() {
+        Step::Run(c) => assert_eq!(c.name, "browser_open", "b may change the page now, under the yes for this task"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Without a team, a specialist and the lead are never at work together, so nothing is claimed.
+#[test]
+fn one_at_a_time_nothing_is_claimed() {
+    use common::shop::{Browser, Shop};
+    use microagent::{Level, Rules};
+    let mut shop = Shop::new();
+    let fillers = vec![Specialist::new("a", "Fills forms").tools(&["browser_open", "browser_read"])];
+    let mut agent = Agent::new(Config { require_plan: false, ..Config::default() }, vec![])
+        .with_specialists(fillers)
+        .with_extensions(vec![Box::new(Browser::new())], Rules::default().act(Level::Free), vec![])
+        .unwrap();
+    let mut model = common::shop::Model::new(&[
+        r#"{"tool":"delegate","args":{"to":"a","task":"Open https://shop.test/cart"}}"#,
+        r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#,
+        r#"{"final":"Opened."}"#,
+        r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#,
+        r#"{"final":"done"}"#,
+    ]);
+    let mut step = agent.start("Open https://shop.test/cart twice", "");
+    for _ in 0..4 {
+        step = match common::shop::go(&mut agent, step, &mut shop, &mut model) {
+            Step::Approve(q) => agent.decide(q.id, microagent::Answer::Task).unwrap(),
+            other => other,
+        };
+    }
+    assert!(matches!(step, Step::Done(_)), "{step:?}");
+    assert_eq!(shop.opened.len(), 2);
+}
