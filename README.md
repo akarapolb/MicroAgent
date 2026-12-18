@@ -312,6 +312,8 @@ product passes too.
 | `microagent-jobs` | Tasks that wait, repeat, or start when something happens |
 | `microagent-evals` | Record, replay and score runs |
 | `microagent-testkit` | The checks above |
+| `microagent-terminal` | One shell, in a folder the person picked |
+| `microagent-mail` | Reading, sending and deleting mail |
 
 Every crate compiles for WebAssembly. What changed since 0.5, and how to move, is in
 [`CHANGELOG.md`](CHANGELOG.md).

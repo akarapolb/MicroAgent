@@ -29,6 +29,13 @@ Browser use and plugins, natively, without the library doing any I/O. The design
   `Manifest::review` lists what the person agrees to at install and what an update adds;
   `Plugin::new` refuses a manifest that asks for more than the one agreed to. Every argument to a
   plugin counts as sent, and its results as outside and private.
+- **Several agents side by side** (off unless the host gives `Agent::with_team(Team)`).
+  `Agent::ready()` lists every step that is ready, and each answer finds its agent by its number.
+  The first agent to change a place claims it; the person sees one ask at a time, naming its
+  agent; stop ends them all. With `Team::helpers()` the model gets a `helper` tool; a helper gets
+  only tools the lead may use itself. `Team::most` caps how many agents a task starts (8), and the
+  task's token and money limits cover them all. `helper` is now a reserved tool name, like
+  `delegate`. A specialist that finishes no longer ends the task's "for this task" permissions.
 - **Saving:** snapshots are written as version 2 (version 1 is still read). `Agent::open` with
   `Reopen` brings back a task with extensions; a call that was handed to the host comes back as
   `Check`, never as a second `Run`. An unsealed snapshot loses its permissions.
@@ -48,6 +55,10 @@ Browser use and plugins, natively, without the library doing any I/O. The design
 - `microagent-jobs`: tasks that wait, repeat, or start when something happens, always with an end date.
 - `microagent-evals`: record, replay, rehearse and score runs, within a cost limit.
 - `microagent-testkit`: the contract's sequences and attacks, for a product to run on itself.
+- `microagent-terminal`: one shell in a picked folder; every command in a line is judged, hidden
+  ones included, and only commands that just look run without asking.
+- `microagent-mail`: reading counts as outside and private; sending, replying, forwarding and
+  deleting ask every time and show every recipient and file.
 
 ### Moving from 0.5
 
