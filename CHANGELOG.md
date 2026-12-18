@@ -1,6 +1,6 @@
 # Changes
 
-## 0.6.0 (not released yet)
+## 0.6.0 (ready, not released)
 
 Browser use and plugins, natively, without the library doing any I/O. The design is in
 [`docs/contract.md`](docs/contract.md).

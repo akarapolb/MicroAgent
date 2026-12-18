@@ -1267,7 +1267,7 @@ impl Agent {
     }
 
     /// Sets how tools are shown to the model and its replies read: [`TextProtocol`] (the default)
-    /// or [`NativeProtocol`], or your own. A native protocol also turns on [`Config::messages`].
+    /// or [`crate::NativeProtocol`], or your own. A native protocol also turns on [`Config::messages`].
     /// Not kept in a snapshot: set it again on a restored agent. Specialists use the same.
     pub fn with_protocol(mut self, protocol: impl Protocol + 'static) -> Agent {
         if protocol.native() {
