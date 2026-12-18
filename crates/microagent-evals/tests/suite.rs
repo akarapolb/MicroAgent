@@ -37,7 +37,7 @@ fn a_table_of_three_rounds() {
     let names: Vec<(u32, &str)> = all.iter().map(|t| (t.id, t.name)).collect();
     let md = table.to_markdown(&names);
     assert!(md.contains("| 1 | Budget shares | 3/3 | 3/3 | 0.0 |"), "{md}");
-    assert!(md.contains("| 5 | BC purchase invoice | 0/3 |"), "{md}");
+    assert!(md.contains("| 5 | BC purchase invoice | 3/3 |"), "{md}");
     // Written down replies give the same numbers every round.
     for t in &all {
         let runs: Vec<_> = table.scores.iter().filter(|s| s.task == t.id).collect();

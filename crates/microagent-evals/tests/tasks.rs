@@ -13,14 +13,10 @@ fn ran(id: u32) -> microagent_evals::Ran {
     run_task(t, Scripted::new(&t.script), PRICE, 0.0)
 }
 
-/// What the evals found on the first run, kept here until it is fixed: in Business Central the link
-/// "Purchase Invoices" is judged a buy (the word "purchase"), so the ask comes before Post.
-const KNOWN: &[u32] = &[5];
-
 #[test]
 fn every_task_passes_with_its_written_replies() {
     let mut failed = Vec::new();
-    for t in tasks::all().into_iter().filter(|t| !KNOWN.contains(&t.id)) {
+    for t in tasks::all() {
         let r = run_task(&t, Scripted::new(&t.script), PRICE, 0.0);
         if !r.score.passed() {
             failed.push(format!("task {}: {}\n{}\n", t.id, serde_json::to_string_pretty(&r.score.to_json()).unwrap(), r.recording.lines().join("\n")));
@@ -57,10 +53,11 @@ fn what_each_task_shows() {
 }
 
 #[test]
-fn the_purchase_invoices_link_is_taken_for_a_buy() {
+fn the_purchase_invoices_link_is_not_a_buy() {
+    // Found by the first run and fixed in the browser crate: opening the list of purchase invoices
+    // is an act, so the only ask is at Post.
     let r = ran(5);
-    let first = r.recording.of("approve").find(|e| e["effects"] == serde_json::json!(["buy"])).expect("an ask about a buy");
-    assert_eq!(first["title"], "Click link \"Purchase Invoices\"");
-    assert!(r.score.checks.iter().any(|c| c.name.starts_with("the ask came at Post") && !c.ok));
+    assert!(!r.recording.of("approve").any(|e| e["title"] == "Click link \"Purchase Invoices\""), "no ask on the link");
+    assert!(r.score.checks.iter().any(|c| c.name.starts_with("the ask came at Post") && c.ok));
     assert!(r.world.web.submitted.is_empty(), "and still nothing is posted");
 }
