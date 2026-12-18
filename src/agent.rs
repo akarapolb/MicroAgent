@@ -13,6 +13,10 @@ use crate::history::{estimate_tokens, too_long, Chunks, History};
 use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
 use std::borrow::Cow;
 
+mod team;
+use team::Crowd;
+pub use team::{Ready, Team};
+
 /// What one picture counts for in tokens, when deciding cuts.
 const PICTURE_TOKENS: usize = 1000;
 /// The least room a history keeps after the model said a request was too long.
@@ -57,6 +61,10 @@ use crate::tool::{Kind, Policy, Risk, Tool, ToolCall, ToolOutput};
 
 /// The name of the tool that hands work to a specialist. Reserved.
 pub const DELEGATE: &str = "delegate";
+/// The name of the tool that makes a helper (only with [`Team::helpers`]). Reserved. The agent
+/// runs the helper itself, beside the lead.
+pub const HELPER: &str = "helper";
+
 /// The name of the tool that keeps a note for later tasks. Reserved. The agent handles it
 /// itself: nothing for your app to run, only [`Agent::new_notes`] to store.
 pub const REMEMBER: &str = "remember";
@@ -520,6 +528,8 @@ enum Phase {
     Approve(Approval),
     HandOver(HandOver),
     Check(ToolCall),
+    /// The lead waits for the agents working side by side ([`Team`]); their steps are the ready ones.
+    Waiting,
 }
 
 /// One task in progress. Make one per task, or, with [`Config::chat`], one per conversation (see
@@ -610,6 +620,8 @@ pub struct Agent {
     history: Arc<dyn History>,
     /// The trace as data.
     spans: Vec<Span>,
+    /// Agents working side by side, when the host allows it ([`Agent::with_team`]).
+    crowd: Crowd,
 }
 
 /// An extension's call in progress.
@@ -693,6 +705,7 @@ impl Agent {
             protocol: Arc::new(TextProtocol),
             history: Arc::new(Chunks::default()),
             spans: Vec::new(),
+            crowd: Crowd::default(),
         }
     }
 
@@ -709,7 +722,7 @@ impl Agent {
             }
             let at = self.exts.len();
             for tool in ext.tools() {
-                if [DELEGATE, REMEMBER, USE_SKILL, ASK_USER].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
+                if [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
                     return Err(AgentError::DuplicateTool(tool.name));
                 }
                 self.ext_tools.push((tool.name.clone(), at));
@@ -837,7 +850,7 @@ impl Agent {
 
     /// The tools the lead model works with.
     fn visible(&self) -> impl Iterator<Item = &Tool> {
-        self.tools.iter().filter(move |t| t.name == DELEGATE || t.name == REMEMBER || t.name == USE_SKILL || t.name == ASK_USER || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
+        self.tools.iter().filter(move |t| t.name == DELEGATE || t.name == HELPER || t.name == REMEMBER || t.name == USE_SKILL || t.name == ASK_USER || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
     }
 
     /// For a `delegate` call: a new agent for that specialist, already started, with the first
@@ -889,6 +902,7 @@ impl Agent {
         child.seen = std::mem::take(&mut self.seen);
         child.handed = std::mem::take(&mut self.handed);
         child.next_id = self.next_id;
+        child.crowd.claims = std::mem::take(&mut self.crowd.claims);
     }
 
     /// And takes them back, with everything the specialist read.
@@ -900,6 +914,7 @@ impl Agent {
         self.seen = std::mem::take(&mut child.seen);
         self.handed = std::mem::take(&mut child.handed);
         self.next_id = self.next_id.max(child.next_id);
+        self.crowd.claims = std::mem::take(&mut child.crowd.claims);
     }
 
     /// With extensions, a delegation is run here, not by the host.
@@ -1033,6 +1048,9 @@ impl Agent {
 
     /// The person's answer to a [`Step::Question`].
     pub fn answer(&mut self, text: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.answer(text));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.answer(text);
             return self.after_child(st);
@@ -1081,6 +1099,7 @@ impl Agent {
         self.talk.last = None;
         self.calls_before_plan = 0;
         self.small_used = 0;
+        self.crowd.started = 0;
         self.bad = 0;
         self.final_data = Value::Null;
         self.pending_raw.clear();
@@ -1092,7 +1111,7 @@ impl Agent {
         self.open = None;
         self.rest.clear();
         self.batch_stop = false;
-        if let Some(c) = self.unsettled.take() {
+        for c in self.unsettled.take().into_iter().chain(std::mem::take(&mut self.crowd.unsettled)) {
             let note = format!("The last task was stopped while this was under way, so it may or may not have happened: {}. Check before doing it again.", c.summary);
             self.turns.push(told(note));
         }
@@ -1138,6 +1157,13 @@ impl Agent {
     /// provider's own ids and message, which go back to it as they came), what it cost and how
     /// long it took. See [`Reply::from_openai`] and the others. Returns the next step.
     pub fn reply_with(&mut self, reply: Reply) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            // Every agent's requests count against the task's limits.
+            if let Some(u) = reply.usage {
+                self.count(u);
+            }
+            return self.pass(i, |a| a.reply_with(reply));
+        }
         if self.child.is_some() {
             // A specialist's requests count against the task's limits too.
             if let Some(u) = reply.usage {
@@ -1312,6 +1338,9 @@ impl Agent {
 
     /// The output of a [`Step::Run`], with the call's `id`.
     pub fn result(&mut self, id: u32, out: ToolOutput) -> Step {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.pass(i, |a| a.result(id, out));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.result(id, out);
             return self.after_child(st);
@@ -1370,7 +1399,7 @@ impl Agent {
             let ext = self.ext_of(&name);
             let skip = if !self.visible().any(|t| t.name == name) {
                 Some("Not done: that tool is not available now.")
-            } else if (ext.is_some() || name == DELEGATE) && self.batch_stop {
+            } else if (ext.is_some() || name == DELEGATE || name == HELPER) && self.batch_stop {
                 Some("Not done: an earlier call in this list may have changed what it was for. Look again, then ask for it again.")
             } else if self.calls >= self.cfg.max_calls {
                 Some("Not done: no calls are left.")
@@ -1384,10 +1413,25 @@ impl Agent {
                 self.batch_done.push((call, why.to_owned(), Vec::new()));
                 continue;
             }
+            if self.crowd.hands_over(&name) {
+                // Started side by side, as many as the host allows; the rest of the list goes on.
+                if self.crowd.full() {
+                    self.rest.insert(0, (name, args));
+                    self.phase = Phase::Waiting;
+                    return self.next_ready();
+                }
+                self.start_in_batch(name, args);
+                continue;
+            }
             return match ext {
                 Some(i) => self.start_ext(name, args, i),
                 None => self.start_host(name, args),
             };
+        }
+        if !self.crowd.members.is_empty() {
+            // Agents side by side are still at work: the batch is over when they are.
+            self.phase = Phase::Waiting;
+            return self.next_ready();
         }
         // The whole batch is over: one turn for the reply, one for all its results, each call's
         // pictures under its own result.
@@ -1478,6 +1522,9 @@ impl Agent {
     /// The summary the model wrote for a [`Step::Summarize`]. The summarised steps are dropped
     /// from the history and the summary is shown in their place.
     pub fn summary(&mut self, text: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.summary(text));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.summary(text);
             return self.after_child(st);
@@ -1503,6 +1550,9 @@ impl Agent {
 
     /// The summary could not be made. The old steps are dropped instead, and the task goes on.
     pub fn summary_failed(&mut self) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.summary_failed());
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.summary_failed();
             return self.after_child(st);
@@ -1540,6 +1590,9 @@ impl Agent {
 
     /// The model call itself failed (network, key, quota). Ends the task.
     pub fn fail(&mut self, why: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.fail(why));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.fail(why);
             return self.after_child(st);
@@ -1552,6 +1605,9 @@ impl Agent {
     /// handed over and not yet answered is in [`Outcome::unsettled`]. Permissions for the task end.
     pub fn stop(&mut self) -> Step {
         self.revision += 1;
+        if !self.crowd.members.is_empty() {
+            return self.stop_all();
+        }
         if let Some(mut child) = self.child.take() {
             // The specialist ends with the lead; a call it had under way is the task's.
             let under = match child.stop() {
@@ -1603,6 +1659,14 @@ impl Agent {
         if let Some(c) = self.child.as_mut() {
             return c.resume();
         }
+        if !self.crowd.members.is_empty() {
+            return self.next_ready();
+        }
+        self.own_step()
+    }
+
+    /// The lead's own step, whatever the agents beside it are doing.
+    fn own_step(&mut self) -> Step {
         match self.phase.clone() {
             Phase::Idle => self.finish(Stop::Failed("the task was never started".into()), String::new()),
             Phase::Model => Step::Ask(self.request()),
@@ -1615,6 +1679,7 @@ impl Agent {
             Phase::Approve(a) => Step::Approve(a),
             Phase::HandOver(h) => Step::HandOver(h),
             Phase::Check(c) => Step::Check(c),
+            Phase::Waiting => self.after_members(),
         }
     }
 
@@ -1745,7 +1810,7 @@ impl Agent {
     /// A call that only looks: a tool that reads, when [`Config::look_first`] is on. Handing work
     /// to a specialist is not looking, whatever the tool's own risk.
     fn may_look(&self, name: &str) -> bool {
-        self.cfg.look_first && name != DELEGATE && self.visible().any(|t| t.name == name && t.risk == Risk::Read)
+        self.cfg.look_first && name != DELEGATE && name != HELPER && self.visible().any(|t| t.name == name && t.risk == Risk::Read)
     }
 
     /// Whether the model may make this call now. After the plan is approved, any; before it, only
@@ -1814,8 +1879,11 @@ impl Agent {
             self.turns.push(told(format!("That task ended: {}.", stop.label())));
         }
         let o = Outcome { stop, summary, calls: self.calls, data: std::mem::take(&mut self.final_data), unsettled: None };
-        self.grants.retain(|g| g.always);
-        self.kept.clear();
+        if !self.talk.helper {
+            // The task's permissions end with the task, not with a specialist's piece of it.
+            self.grants.retain(|g| g.always);
+            self.kept.clear();
+        }
         self.phase = Phase::Done(o.clone());
         Step::Done(o)
     }
@@ -1842,6 +1910,9 @@ impl Agent {
     /// The host's own tool: its policy as before. Once extensions are installed, guards and the
     /// data rule can make it ask, or refuse it.
     fn start_host(&mut self, name: String, args: Value) -> Step {
+        if self.crowd.hands_over(&name) {
+            return self.start_alone(name, args);
+        }
         if name == DELEGATE && self.has_ext() {
             let id = self.take_id();
             self.calls += 1;
@@ -1949,6 +2020,13 @@ impl Agent {
         if !self.approved && (judged.judgement.effects.is_empty() || !judged.judgement.effects.iter().all(|e| matches!(e, Effect::Look | Effect::Act))) {
             let text = "Not done: make a plan first; before it, only look.".to_owned();
             return self.end_open(text, false);
+        }
+        // Side by side, only one agent at a time may change a place.
+        if let Some(text) = self.crowd.taken(self.id, &judged.judgement) {
+            return self.end_open(text, true);
+        }
+        if verdict.level != Level::Refuse {
+            self.crowd.claim(self.id, &judged.judgement);
         }
         let asks = matches!(verdict.level, Level::Ask | Level::EveryTime);
         // A yes kept from before a restore: used up by the first call that is exactly the same.
@@ -2105,6 +2183,9 @@ impl Agent {
 
     /// The facts for a [`Step::Inspect`], or why the host could not look.
     pub fn facts(&mut self, id: u32, facts: Result<Value, String>) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.facts(id, facts));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.facts(id, facts);
             return r.map(|st| self.after_child(st));
@@ -2126,6 +2207,9 @@ impl Agent {
 
     /// The person's answer to a [`Step::Approve`]. Only an answer the step offered is taken.
     pub fn decide(&mut self, id: u32, answer: Answer) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd_asking(id)? {
+            return self.deliver(i, |a| a.decide(id, answer));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.decide(id, answer);
             return r.map(|st| self.after_child(st));
@@ -2179,6 +2263,9 @@ impl Agent {
 
     /// What became of a [`Step::HandOver`].
     pub fn handed(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd_asking(id)? {
+            return self.deliver(i, |a| a.handed(id, ended));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.handed(id, ended);
             return r.map(|st| self.after_child(st));
@@ -2204,6 +2291,9 @@ impl Agent {
     /// The thing a [`Step::Run`] was for has changed since it was judged, as the driver found just
     /// before acting: it is judged again. A yes holds only if the judgement is the same.
     pub fn changed(&mut self, id: u32) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.changed(id));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.changed(id);
             return r.map(|st| self.after_child(st));
@@ -2232,6 +2322,9 @@ impl Agent {
     /// What became of a call when the host cannot give its result: the call in a [`Step::Check`]
     /// or an extension's [`Step::Run`], or the one in [`Outcome::unsettled`] after the task ended.
     pub fn settle(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.settle(id, ended));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.settle(id, ended);
             return r.map(|st| self.after_child(st));
@@ -2253,13 +2346,14 @@ impl Agent {
             self.trace.push(Event { kind: "result", text: text.clone() });
             return Ok(self.conclude(c, text, Vec::new()));
         }
-        let Some(c) = self.unsettled.as_ref() else {
-            return Err(AgentError::WrongStep);
+        let c = match self.unsettled.as_ref() {
+            Some(c) if c.id == id => self.unsettled.take().expect("checked"),
+            _ => match self.crowd.unsettled.iter().position(|c| c.id == id) {
+                Some(i) => self.crowd.unsettled.remove(i),
+                None if self.unsettled.is_none() => return Err(AgentError::WrongStep),
+                None => return Err(AgentError::WrongCall),
+            },
         };
-        if c.id != id {
-            return Err(AgentError::WrongCall);
-        }
-        let c = self.unsettled.take().expect("checked");
         let text = match ended {
             Ended::Done => format!("The last task was stopped while this was under way; it did happen: {}.", c.summary),
             Ended::NotDone => format!("The last task was stopped while this was under way; it did not happen: {}.", c.summary),
@@ -2267,14 +2361,21 @@ impl Agent {
         };
         self.turns.push(told(text));
         self.revision += 1;
+        if self.unsettled.is_none() && !self.crowd.unsettled.is_empty() {
+            // The next of several calls stopped under way.
+            self.unsettled = Some(self.crowd.unsettled.remove(0));
+        }
         if let Phase::Done(o) = &mut self.phase {
-            o.unsettled = None;
+            o.unsettled = self.unsettled.clone();
         }
         Ok(self.resume())
     }
 
     /// The careful answer to a step this host does not know: never runs anything, never means yes.
     pub fn unsupported(&mut self) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.unsupported());
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.unsupported();
             return self.after_child(st);
@@ -2290,7 +2391,7 @@ impl Agent {
             Phase::Tool(c) if c.from_extension() => self.settle(c.id, Ended::NotDone).unwrap_or_else(|_| self.resume()),
             Phase::Tool(c) => self.result(c.id, ToolOutput::error("this app cannot run it")),
             Phase::Check(c) => self.settle(c.id, Ended::Unknown).unwrap_or_else(|_| self.resume()),
-            Phase::Idle | Phase::Done(_) => self.resume(),
+            Phase::Idle | Phase::Done(_) | Phase::Waiting => self.resume(),
         }
     }
 
@@ -2395,6 +2496,10 @@ impl Agent {
             }
         }
         self.talk.news.push(text.to_owned());
+        // Every agent at work beside the lead hears it too.
+        for m in &mut self.crowd.members {
+            m.agent.talk.news.push(text.to_owned());
+        }
         true
     }
 
@@ -2519,8 +2624,8 @@ impl Agent {
                 if self.calls >= self.cfg.max_calls {
                     return self.at_call_limit(raw);
                 }
-                if self.has_ext() {
-                    // Each call is judged when its turn comes.
+                if self.has_ext() || self.crowd.on() {
+                    // Each call is judged when its turn comes; delegations may start side by side.
                     self.batch_reply = raw.trim().to_owned();
                     self.batch_stop = false;
                     self.rest = calls;
@@ -2747,6 +2852,9 @@ impl Agent {
     /// request was too long for the model, the history is shrunk and the same step is asked again,
     /// once. Otherwise the task ends, as with [`Agent::fail`]. [`crate::run`] calls this for you.
     pub fn model_failed(&mut self, why: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.model_failed(why));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.model_failed(why);
             return self.after_child(st);
@@ -3045,6 +3153,12 @@ impl Agent {
     }
 
     fn snapshot_with(&self, pictures: bool) -> String {
+        self.snapshot_value(pictures, None).to_string()
+    }
+
+    /// The snapshot as JSON. An agent at work beside the lead is saved with the lead's extensions
+    /// (`lent`), and without the shared things, which the lead's snapshot holds.
+    fn snapshot_value(&self, pictures: bool, lent: Option<&[Box<dyn Extension>]>) -> Value {
         let data = |d: &str| if pictures { d.to_owned() } else { String::new() };
         let turns: Vec<Value> = self
             .turns
@@ -3072,6 +3186,7 @@ impl Agent {
             Phase::Inspect(st) => ("inspect", json!({"id": st.id}), Value::Null),
             Phase::Approve(a) => ("approve", json!({"id": a.id, "why": a.why, "offers": a.offers.iter().map(|o| o.name()).collect::<Vec<_>>(), "judged": gate::judged_json(&a.judged)}), Value::Null),
             Phase::HandOver(h) => ("hand_over", json!({"id": h.id, "judged": gate::judged_json(&h.judged)}), Value::Null),
+            Phase::Waiting => ("waiting", Value::Null, Value::Null),
         };
         let mut v = json!({
             "v": 2, "revision": self.revision, "needs": if self.has_ext() { json!(["extensions"]) } else { json!([]) },
@@ -3087,25 +3202,28 @@ impl Agent {
             "phase": phase, "call": call, "outcome": outcome,
         });
         self.save_talk(&mut v);
-        if self.has_ext() {
-            let mut exts = serde_json::Map::new();
-            for e in self.all_exts() {
-                let info = e.info();
-                exts.insert(info.name, json!({"version": info.version, "state": e.save()}));
+        let all_exts = lent.unwrap_or_else(|| self.all_exts());
+        if !all_exts.is_empty() {
+            if lent.is_none() {
+                let mut exts = serde_json::Map::new();
+                for e in all_exts {
+                    let info = e.info();
+                    exts.insert(info.name, json!({"version": info.version, "state": e.save()}));
+                }
+                for (name, saved) in &self.ext_saved {
+                    exts.insert(name.clone(), saved.clone());
+                }
+                v["extensions"] = Value::Object(exts);
+                v["data"] = json!({"marks": gate::marks_json(&self.marks), "addresses": self.seen.to_json()});
+                v["handed"] = json!(self.handed.iter().map(|(e, t, p, c)| json!([e, t, p, c])).collect::<Vec<_>>());
+                v["permissions"] = json!({
+                    "task": self.grants.iter().filter(|g| !g.always).map(gate::grant_json).collect::<Vec<_>>(),
+                    "kept": self.kept.iter().map(|(e, t, j)| json!([e, t, gate::judgement_json(j)])).collect::<Vec<_>>(),
+                });
             }
-            for (name, saved) in &self.ext_saved {
-                exts.insert(name.clone(), saved.clone());
-            }
-            v["extensions"] = Value::Object(exts);
-            v["data"] = json!({"marks": gate::marks_json(&self.marks), "addresses": self.seen.to_json()});
-            v["handed"] = json!(self.handed.iter().map(|(e, t, p, c)| json!([e, t, p, c])).collect::<Vec<_>>());
-            v["permissions"] = json!({
-                "task": self.grants.iter().filter(|g| !g.always).map(gate::grant_json).collect::<Vec<_>>(),
-                "kept": self.kept.iter().map(|(e, t, j)| json!([e, t, gate::judgement_json(j)])).collect::<Vec<_>>(),
-            });
             v["open"] = match &self.open {
                 Some(o) => json!({
-                    "call": o.call, "ext": o.ext.and_then(|i| self.all_exts().get(i)).map(|e| e.info().name), "tool": o.tool, "args": o.args,
+                    "call": o.call, "ext": o.ext.and_then(|i| all_exts.get(i)).map(|e| e.info().name), "tool": o.tool, "args": o.args,
                     "judged": o.judged.as_ref().map(gate::judged_json), "approved": o.approved.as_ref().map(gate::judgement_json), "changes": o.changes,
                 }),
                 None => Value::Null,
@@ -3121,7 +3239,8 @@ impl Agent {
                 v["child_name"] = json!(self.child_name);
             }
         }
-        v.to_string()
+        self.save_team(&mut v, pictures);
+        v
     }
 
     /// Rebuilds an agent from [`Agent::snapshot`] text. Give it the same tools (and a config).
@@ -3173,6 +3292,11 @@ impl Agent {
                 a.trace.push(Event { kind: "without", text: format!("opened without the extension {name}") });
             }
         }
+        // The helper tool must be there before the calls that name it are read.
+        let a = match with.team.clone() {
+            Some(t) => a.with_team(t),
+            None => a,
+        };
         let mut a = Agent::fill(a, &v).map_err(AgentError::BadSnapshot)?;
         if v["child"].is_object() {
             let Phase::Tool(call) = a.phase.clone() else {
@@ -3189,6 +3313,7 @@ impl Agent {
             }
             a.child = Some(Box::new(child));
         }
+        a.open_team(&v, with.team, with.sealed)?;
         if a.has_ext() && v["v"] == 1 {
             // Saved before marks existed: nobody knows what was read.
             a.marks.add(&Marks::both());
@@ -3284,7 +3409,9 @@ impl Agent {
             });
         }
         a.load_talk(&v["talk"]);
-        if a.has_ext() {
+        // An agent saved beside the lead has none of the shared things: they stay as lent.
+        let shared = !(v["team_member"] == true);
+        if a.has_ext() && shared {
             a.marks = gate::marks_from(&v["data"]["marks"]);
             a.seen = Seen::from_json(&v["data"]["addresses"]);
             a.handed = v["handed"].as_array().into_iter().flatten().map(|h| (h[0].as_str().unwrap_or("").to_owned(), h[1].as_str().unwrap_or("").to_owned(), h[2].as_str().unwrap_or("").to_owned(), h[3].as_u64().unwrap_or(0) as u32)).collect();
@@ -3294,6 +3421,8 @@ impl Agent {
                 g
             }));
             a.kept = v["permissions"]["kept"].as_array().into_iter().flatten().map(|k| (k[0].as_str().unwrap_or("").to_owned(), k[1].as_str().unwrap_or("").to_owned(), gate::judgement_from(&k[2]))).collect();
+        }
+        if a.has_ext() {
             a.rest = v["rest"].as_array().into_iter().flatten().map(|c| (c[0].as_str().unwrap_or("").to_owned(), c[1].clone())).collect();
             a.batch_stop = v["batch_stop"].as_bool().unwrap_or(false);
             if v["unsettled"].is_object() {
@@ -3374,6 +3503,7 @@ impl Agent {
                 })
             }
             "question" => Phase::Question(v["call"].as_str().unwrap_or("").to_owned()),
+            "waiting" => Phase::Waiting,
             "done" => {
                 let label = v["outcome"]["stop"].as_str().unwrap_or("done").to_owned();
                 let stop = if v["outcome"]["failed"].as_bool().unwrap_or(false) {
@@ -3411,7 +3541,7 @@ fn parse_snapshot(snapshot: &str) -> Result<Value, String> {
         if !v["revision"].is_u64() || !v["turns"].is_array() || !v["needs"].is_array() {
             return Err("the snapshot is missing a needed field".into());
         }
-        if let Some(n) = v["needs"].as_array().into_iter().flatten().find(|n| n.as_str() != Some("extensions")) {
+        if let Some(n) = v["needs"].as_array().into_iter().flatten().find(|n| !matches!(n.as_str(), Some("extensions" | "team"))) {
             return Err(format!("the snapshot needs {n}, which this version does not understand"));
         }
     }

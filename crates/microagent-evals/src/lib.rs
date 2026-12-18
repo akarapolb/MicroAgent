@@ -13,12 +13,15 @@
 //! - **Starting numbers** from the owner's ten tasks ([`tasks::all`]), each run three times within
 //!   the cost limits, as a [`Table`] (8.5). The runner for a real model is the native binary
 //!   `evals`; nothing here does any I/O, so the library compiles for WebAssembly.
+//! - **Side by side**: [`run_side_by_side`] carries out every ready step at once, as a host with
+//!   agents side by side does, and counts the [`Rounds`], to compare several agents with one (13.6).
 
 mod record;
 mod redact;
 mod rehearse;
 mod replay;
 mod score;
+mod side;
 mod suite;
 pub mod tasks;
 pub mod world;
@@ -28,5 +31,6 @@ pub use redact::{Redactor, LEFT_OUT};
 pub use rehearse::{estimated, Model, Person, Rehearsal, Scripted, NEVER};
 pub use replay::{diff, replay, Player, Replayed};
 pub use score::{check, cost, round2, Budget, Check, Score, Table};
+pub use side::{replay_side_by_side, run_side_by_side, Rounds};
 pub use suite::{rescore, run_suite, run_task, worst_request, Ran, Rescored};
 pub use world::World;

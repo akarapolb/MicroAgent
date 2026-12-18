@@ -7,7 +7,7 @@ use crate::agent::{Agent, Attachment, Step, Stop};
 use crate::model::{Block, Job, Message, Reply, Usage};
 use crate::gate::{self, Answer, Ended};
 use crate::tool::{ToolCall, ToolOutput};
-use crate::types::{AgentError, Input};
+use crate::types::{AgentError, AgentId, Input};
 
 /// The number of this JSON form. New fields may be added to it; changing or removing one makes a
 /// new number.
@@ -191,10 +191,33 @@ impl Agent {
         m.to_string()
     }
 
+    /// Every step that is ready ([`Agent::ready`]), as a JSON list of step messages, each with
+    /// `agent` and `name`.
+    pub fn ready_json(&mut self) -> String {
+        let list: Vec<Value> = self
+            .ready()
+            .iter()
+            .map(|r| {
+                let mut m: Value = serde_json::from_str(&self.step_json(&r.step)).unwrap_or(Value::Null);
+                m["agent"] = json!(r.agent.0);
+                m["name"] = json!(r.name);
+                m
+            })
+            .collect();
+        Value::Array(list).to_string()
+    }
+
     /// An answer as one JSON message, with `do`, and `id` where the step had one. An answer it
     /// does not know, or one with a field missing, is refused, and nothing changes.
     pub fn apply_json(&mut self, answer: &str) -> Result<Step, AgentError> {
         let v: Value = serde_json::from_str(answer).map_err(|_| AgentError::BadAnswer("not JSON".into()))?;
+        // With agents side by side, an answer without a number names its agent.
+        if let (Some(agent), true) = (v["agent"].as_u64(), v["id"].is_null()) {
+            if !matches!(v["do"].as_str(), Some("begin" | "say" | "stop" | "steer")) {
+                let agent = u32::try_from(agent).map_err(|_| AgentError::BadAnswer("agent is too large".into()))?;
+                self.focus(AgentId(agent))?;
+            }
+        }
         let text = |k: &str| -> Result<String, AgentError> { v[k].as_str().map(str::to_owned).ok_or_else(|| AgentError::BadAnswer(format!("{k} is missing"))) };
         let opt = |k: &str| v[k].as_str().unwrap_or("").to_owned();
         let id = || -> Result<u32, AgentError> { v["id"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| AgentError::BadAnswer("id is missing or too large".into())) };
