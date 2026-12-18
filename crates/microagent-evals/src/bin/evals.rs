@@ -246,7 +246,12 @@ mod native {
                 for f in files {
                     let v: Value = serde_json::from_str(&fs::read_to_string(&f).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", f.display()))?;
                     let rec = Recording::from_json(&v)?;
-                    let Some(t) = ts.iter().find(|t| t.task == rec.task) else { continue };
+                    // By the task's words, or, for a task reworded since, by the number in the file name.
+                    let id = f.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit("task-").next()).and_then(|n| n.trim_end_matches(".json").parse::<u32>().ok());
+                    let Some(t) = ts.iter().find(|t| t.task == rec.task).or_else(|| ts.iter().find(|t| Some(t.id) == id)) else { continue };
+                    if t.task != rec.task {
+                        println!("{}: recorded under older words for task {}", f.display(), t.id);
+                    }
                     let r = rescore(t, &rec, price);
                     let failed: Vec<&str> = r.score.checks.iter().filter(|c| !c.ok).map(|c| c.name.as_str()).collect();
                     println!("{}: {} differences; failed checks: {:?}", f.display(), r.differences.len(), failed);
