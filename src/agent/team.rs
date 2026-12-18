@@ -59,6 +59,8 @@ pub(super) struct Crowd {
     pub(super) claims: Vec<Claim>,
     /// This agent works beside others, under this name.
     pub(super) side: Option<String>,
+    /// The agent whose ask the person is being shown: asks come one at a time.
+    pub(super) asking: Option<AgentId>,
 }
 
 /// A place an agent has begun to change: no other may change it until that agent is done.
@@ -157,12 +159,49 @@ impl Agent {
         let mut members = std::mem::take(&mut self.crowd.members);
         for m in &mut members {
             self.lend(&mut m.agent);
-            let step = m.agent.resume();
+            let step = match m.agent.resume() {
+                // The step itself does not say whose question it is.
+                Step::Question(q) => Step::Question(format!("{} asks: {q}", m.name)),
+                other => other,
+            };
             self.take_back(&mut m.agent);
             all.push(Ready { agent: m.agent.id, name: m.name.clone(), step });
         }
         self.crowd.members = members;
+        if all.len() > 1 {
+            // The person is asked one thing at a time: the ask already shown, until it is answered;
+            // then the next, in order.
+            let shown = self.crowd.asking.filter(|a| all.iter().any(|r| r.agent == *a && asks_person(&r.step)));
+            let shown = shown.or_else(|| all.iter().find(|r| asks_person(&r.step)).map(|r| r.agent));
+            self.crowd.asking = shown;
+            all.retain(|r| !asks_person(&r.step) || Some(r.agent) == shown);
+        }
         all
+    }
+
+    /// The name of an agent of this task: `lead`, or the specialist's while it is at work.
+    pub fn agent_name(&self, agent: AgentId) -> Option<&str> {
+        if agent == self.id {
+            return Some("lead");
+        }
+        if self.child.as_ref().is_some_and(|c| c.id == agent) {
+            return Some(self.child_name.as_str());
+        }
+        self.crowd.members.iter().find(|m| m.agent.id == agent).map(|m| m.name.as_str())
+    }
+
+    /// For an answer to the person's ask: the agent at work it is for, or an error if that ask is
+    /// not the one being shown.
+    pub(super) fn crowd_asking(&self, id: u32) -> Result<Option<usize>, AgentError> {
+        let shown = |agent: AgentId| self.crowd.members.is_empty() || self.crowd.asking.is_none_or(|a| a == agent);
+        let Some(i) = self.crowd.member_with(id) else {
+            // The lead's own ask waits its turn too.
+            return if shown(self.id) { Ok(None) } else { Err(AgentError::WrongStep) };
+        };
+        if !shown(self.crowd.members[i].agent.id) {
+            return Err(AgentError::WrongStep);
+        }
+        Ok(Some(i))
     }
 
     /// Makes this agent's step the current one, so the next answer without a number (a reply, an
@@ -340,6 +379,15 @@ impl Agent {
             return self.ask();
         }
         self.next_ready()
+    }
+}
+
+/// A step that needs the person: these reach them one at a time.
+fn asks_person(step: &Step) -> bool {
+    match step {
+        Step::Approve(_) | Step::HandOver(_) | Step::Question(_) | Step::Plan(_) => true,
+        Step::Run(c) => c.ask,
+        _ => false,
     }
 }
 

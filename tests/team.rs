@@ -372,3 +372,65 @@ fn one_at_a_time_nothing_is_claimed() {
     assert!(matches!(step, Step::Done(_)), "{step:?}");
     assert_eq!(shop.opened.len(), 2);
 }
+
+// ---------------------------------------------------------------- 13.3: asks one at a time
+
+/// 13.3: two asks at once. The person sees one, naming its agent; the other waits until it is
+/// answered, and cannot be answered before.
+#[test]
+fn two_asks_at_once_come_one_at_a_time() {
+    use common::shop::Shop;
+    use microagent::Answer;
+    let mut shop = Shop::new();
+    let mut agent = form::agent(2);
+    let Step::Ask(_) = agent.start("Fill the form at https://shop.test/cart and https://books.test/", "") else { panic!() };
+    agent.reply(r#"{"tools":[{"tool":"delegate","args":{"to":"a","task":"Open https://shop.test/cart"}},{"tool":"delegate","args":{"to":"b","task":"Open https://books.test/"}}]}"#);
+    // Both models ask to open their page; each open needs a yes.
+    agent.focus(AgentId(1)).unwrap();
+    agent.reply(r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#);
+    agent.focus(AgentId(2)).unwrap();
+    let step = agent.reply(r#"{"tool":"browser_open","args":{"url":"https://books.test/"}}"#);
+    let first = match step {
+        Step::Approve(q) => q,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(first.agent, AgentId(1), "the ask shown first stays shown");
+    assert_eq!(agent.agent_name(first.agent), Some("a"));
+    let list = agent.ready();
+    let asks: Vec<&Ready> = list.iter().filter(|r| matches!(r.step, Step::Approve(_))).collect();
+    assert_eq!(asks.len(), 1, "one ask at a time: {list:?}");
+    assert_eq!((asks[0].agent, asks[0].name.as_str()), (AgentId(1), "a"));
+    assert!(agent.focus(AgentId(2)).is_err(), "b's ask waits");
+    // The waiting ask cannot be answered by its number.
+    let snap: serde_json::Value = serde_json::from_str(&agent.ready_json()).unwrap();
+    assert_eq!(snap.as_array().unwrap().len(), 1);
+    let second_id = first.id + 2;
+    assert!(agent.decide(second_id, Answer::Once).is_err());
+    // Once a's is answered, b's comes, with its name.
+    let step = agent.decide(first.id, Answer::Once).unwrap();
+    assert!(matches!(step, Step::Run(ref c) if c.agent == AgentId(1)), "{step:?}");
+    let list = agent.ready();
+    let next = list.iter().find_map(|r| if let Step::Approve(q) = &r.step { Some((q.clone(), r.name.clone())) } else { None }).expect("b's ask is shown now");
+    assert_eq!((next.0.agent, next.1.as_str()), (AgentId(2), "b"));
+    assert_eq!(next.0.id, second_id);
+    assert!(next.0.judged.judgement.title.contains("books.test"));
+    let Step::Run(open) = agent.focus(AgentId(1)).unwrap() else { panic!("a opens its page") };
+    let out = shop.run(&open);
+    agent.result(open.id, out);
+    assert!(agent.decide(next.0.id, Answer::No).is_ok());
+}
+
+/// A question from an agent at work says whose it is.
+#[test]
+fn a_question_names_its_agent() {
+    let askers = vec![Specialist::new("a", "Supplier A").tools(&["lookup", "ask_user"]), Specialist::new("b", "Supplier B").tools(&["lookup", "ask_user"])];
+    let mut agent = Agent::new(cfg(), tools()).with_questions().with_specialists(askers).with_team(Team::new(2));
+    let Step::Ask(_) = agent.start("Compare the two suppliers", "") else { panic!() };
+    agent.reply(SPLIT);
+    agent.focus(AgentId(2)).unwrap();
+    let step = agent.reply(r#"{"tool":"ask_user","args":{"question":"Which size?"}}"#);
+    assert_eq!(step, Step::Question("b asks: Which size?".into()));
+    let step = agent.answer("Large");
+    assert!(matches!(step, Step::Ask(_)));
+    assert_eq!(agent.agent_name(AgentId(2)), Some("b"));
+}

@@ -2196,7 +2196,7 @@ impl Agent {
 
     /// The person's answer to a [`Step::Approve`]. Only an answer the step offered is taken.
     pub fn decide(&mut self, id: u32, answer: Answer) -> Result<Step, AgentError> {
-        if let Some(i) = self.crowd.member_with(id) {
+        if let Some(i) = self.crowd_asking(id)? {
             return self.deliver(i, |a| a.decide(id, answer));
         }
         if let Some(c) = self.child.as_mut() {
@@ -2252,7 +2252,7 @@ impl Agent {
 
     /// What became of a [`Step::HandOver`].
     pub fn handed(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
-        if let Some(i) = self.crowd.member_with(id) {
+        if let Some(i) = self.crowd_asking(id)? {
             return self.deliver(i, |a| a.handed(id, ended));
         }
         if let Some(c) = self.child.as_mut() {
