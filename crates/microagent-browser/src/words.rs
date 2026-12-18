@@ -23,6 +23,17 @@ pub const CART: &[&str] = &[
     "เพิ่มลงตะกร้า", "เพิ่มลงในตะกร้า", "เพิ่มในตะกร้า", "เพิ่มไปยังตะกร้า", "ใส่ตะกร้า", "หยิบใส่ตะกร้า", "ใส่รถเข็น", "เพิ่มลงรถเข็น", "เพิ่มในรถเข็น",
 ];
 
+/// Names of records and lists, where a buy word is a noun, not an action: "Purchase Invoices" opens
+/// a list, "Payment history" a page. Taken out of the label before the buy words are looked for,
+/// so a buy word that is left ("Pay purchase invoice") still buys, and "Post purchase invoice" is
+/// still a send.
+pub const RECORDS: &[&str] = &[
+    "purchase invoices", "purchase invoice", "purchase orders", "purchase credit memos", "purchase credit memo", "purchase receipts", "purchase receipt",
+    "purchase return orders", "purchase quotes", "purchase requisitions", "purchase requisition", "purchase journals", "purchase journal",
+    "purchase history", "purchase lines", "payment history", "payment journals", "payment journal", "payment terms", "payment methods",
+    "order history", "booking history",
+];
+
 /// Buys or pays: checkout, pay and place order are a buy.
 pub const BUY: &[&str] = &[
     "buy", "buy now", "pay", "pay now", "payment", "purchase", "checkout", "check out", "place order", "order now", "confirm order", "complete order", "submit order", "confirm and pay", "donate", "transfer", "book", "book now", "reserve", "rent",
@@ -55,6 +66,21 @@ fn contains_word(l: &str, w: &str) -> bool {
     })
 }
 
+/// `l` with each whole-word `w` replaced by a space.
+fn remove_word(l: &str, w: &str) -> String {
+    let mut out = String::with_capacity(l.len());
+    let mut rest = l;
+    while let Some(i) = rest.find(w) {
+        let before = rest[..i].chars().last().or_else(|| out.chars().last()).is_none_or(|c| !c.is_alphanumeric());
+        let after = rest[i + w.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        out.push_str(&rest[..i]);
+        out.push_str(if before && after { " " } else { w });
+        rest = &rest[i + w.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// What the words of a label say it does, the strictest first. `None` when they say nothing.
 pub fn says(label: &str) -> Option<Says> {
     let mut l = label.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -64,7 +90,11 @@ pub fn says(label: &str) -> Option<Says> {
             l = l.replace(w, " ");
         }
     }
-    if has_word(&l, BUY) {
+    let mut buy = l.clone();
+    for w in RECORDS {
+        buy = remove_word(&buy, w);
+    }
+    if has_word(&buy, BUY) {
         Some(Says::Buy)
     } else if cart {
         Some(Says::Cart)
@@ -109,6 +139,15 @@ mod tests {
             ("Search", Some(Says::Search)),
             ("ค้นหา", Some(Says::Search)),
             ("Next page", None),
+            ("Purchase Invoices", None),
+            ("Purchase Orders", None),
+            ("Payment history", None),
+            ("Purchase", Some(Says::Buy)),
+            ("Purchase now", Some(Says::Buy)),
+            ("Pay purchase invoice", Some(Says::Buy)),
+            ("Purchase invoice and pay", Some(Says::Buy)),
+            ("Post purchase invoice", Some(Says::Send)),
+            ("Repurchase invoices", None),
         ];
         for (label, want) in cases {
             assert_eq!(says(label), want, "{label}");
