@@ -1,0 +1,32 @@
+//! # MicroAgent's evals
+//!
+//! Know whether a change makes the agent better or worse (build plan, Part 8).
+//!
+//! - **Record** a run with secrets left out: [`Recorder`] stands between the agent and any host
+//!   and writes a [`Recording`] (8.1).
+//! - **Replay** it without a model: [`replay`] answers the agent from the recording, and a changed
+//!   rule shows up as [`Replayed::differences`] (8.2).
+//! - **Rehearse** with a real model and fake drivers: [`Rehearsal`] runs on the fake [`World`], and
+//!   its wall stops anything that would send, buy, post, sign or delete (8.3).
+//! - **Score** a run: finished or not, asks, calls, tokens and cost, read from the recording alone
+//!   ([`Score`], 8.4).
+//! - **Starting numbers** from the owner's ten tasks ([`tasks::all`]), each run three times within
+//!   the cost limits, as a [`Table`] (8.5). The runner for a real model is the native binary
+//!   `evals`; nothing here does any I/O, so the library compiles for WebAssembly.
+
+mod record;
+mod redact;
+mod rehearse;
+mod replay;
+mod score;
+mod suite;
+pub mod tasks;
+pub mod world;
+
+pub use record::{judged_json, level_name, marks_from, marks_json, output_from, output_json, reply_from, reply_json, stop_name, Recorder, Recording, RECORDING};
+pub use redact::{Redactor, LEFT_OUT};
+pub use rehearse::{estimated, Model, Person, Rehearsal, Scripted, NEVER};
+pub use replay::{diff, replay, Player, Replayed};
+pub use score::{check, cost, round2, Budget, Check, Score, Table};
+pub use suite::{rescore, run_suite, run_task, worst_request, Ran, Rescored};
+pub use world::World;
