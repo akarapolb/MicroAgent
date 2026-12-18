@@ -2,8 +2,8 @@
 //! cost limits, and a table of the starting numbers. Native only: it calls the model through `curl`.
 //!
 //! ```text
-//! evals estimate --price-in 20 --price-out 60 [--runs 3]
-//! evals run --yes --price-in 20 --price-out 60 [--runs 3] [--tasks 1,2] [--model qwen-3.8-27b]
+//! evals estimate --price-in 10 --price-out 40 [--runs 3]
+//! evals run --yes --price-in 10 --price-out 40 [--runs 3] [--tasks 1,2] [--model qwen-3.8-35b]
 //!           [--url http://athena.oneweb.tech/qwen/v1] [--out evals-out] [--thinking on]
 //! ```
 //!
@@ -206,7 +206,7 @@ mod native {
                 if a.get("yes").is_none() {
                     return Err("this calls the model and costs money: add --yes once the owner has agreed".into());
                 }
-                let model = a.get("model").unwrap_or("qwen-3.8-27b").to_owned();
+                let model = a.get("model").unwrap_or("qwen-3.8-35b").to_owned();
                 let url = a.get("url").unwrap_or("http://athena.oneweb.tech/qwen/v1").trim_end_matches('/').trim_end_matches("/chat/completions").to_owned();
                 let extra: Value = match (a.get("extra"), a.get("thinking")) {
                     (Some(e), _) => serde_json::from_str(e).map_err(|_| "--extra must be a JSON object")?,
