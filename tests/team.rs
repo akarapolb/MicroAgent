@@ -681,3 +681,56 @@ fn a_helper_at_work_is_saved_and_opened() {
     let Step::Ask(req) = step else { panic!("{step:?}") };
     assert!(req.system.contains("\"lookup\"") && !req.system.contains("\"note\""));
 }
+
+// ---------------------------------------------------------------- 13.6: limits
+
+/// 13.6: no more agents in one task than the host allows; a further one is refused, and the count
+/// is kept in the snapshot.
+#[test]
+fn no_more_agents_than_the_most() {
+    let mut agent = Agent::new(cfg(), tools()).with_team(Team::new(2).helpers().most(2));
+    let Step::Ask(_) = agent.start("Compare", "") else { panic!() };
+    agent.reply(r#"{"tools":[{"tool":"helper","args":{"task":"Price at supplier A","tools":["lookup"]}},{"tool":"helper","args":{"task":"Price at supplier B","tools":["lookup"]}}]}"#);
+    for id in 1..=2 {
+        agent.focus(AgentId(id)).unwrap();
+        agent.reply(r#"{"final":"done"}"#);
+    }
+    let snap = agent.snapshot();
+    let mut agent = Agent::open(cfg(), tools(), &snap, microagent::Reopen::new(vec![]).sealed(true).team(Team::new(2).helpers().most(2))).unwrap();
+    let step = agent.reply(r#"{"tool":"helper","args":{"task":"Price at supplier C","tools":["lookup"]}}"#);
+    let Step::Ask(req) = step else { panic!("{step:?}") };
+    assert!(req.prompt.contains("Not done: this task may start at most 2 agents"), "{}", req.prompt);
+    assert!(agent.at_work().is_empty());
+}
+
+/// 13.6: the task's money limit holds for every agent together. Once the helpers' requests reach
+/// it, none asks the model again, and the task ends at the limit.
+#[test]
+fn the_cost_limit_holds_for_every_agent_together() {
+    use microagent::{Price, Reply, Usage};
+    let price = Price { input: 1_000_000.0, cached: 0.0, output: 0.0 };
+    // Each request costs 1.00; the task may spend 4.00.
+    let config = Config { price, cost_limit: 4.0, ..cfg() };
+    let mut agent = Agent::new(config, tools()).with_team(Team::new(3).helpers());
+    let paid = |text: &str| Reply::text(text).usage(Usage { input: 1, cached: 0, output: 0 });
+    let Step::Ask(_) = agent.start("Compare", "") else { panic!() };
+    agent.reply_with(paid(r#"{"tools":[{"tool":"helper","args":{"task":"Price at supplier A","tools":["lookup"]}},{"tool":"helper","args":{"task":"Price at supplier B","tools":["lookup"]}},{"tool":"helper","args":{"task":"Price at supplier C","tools":["lookup"]}}]}"#));
+    // Each helper alone is far under the limit; together they reach it.
+    for id in 1..=3 {
+        agent.focus(AgentId(id)).unwrap();
+        agent.reply_with(paid(r#"{"tool":"lookup","args":{"q":"x"}}"#));
+    }
+    assert_eq!(agent.spent().1, 4.0);
+    let runs: Vec<ToolCall> = agent.ready().into_iter().filter_map(|r| if let Step::Run(c) = r.step { Some(c) } else { None }).collect();
+    assert_eq!(runs.len(), 3, "calls under way finish");
+    let mut step = Step::Question(String::new());
+    for c in &runs {
+        step = agent.result(c.id, ToolOutput::ok("x: 1"));
+    }
+    match step {
+        Step::Done(o) => assert_eq!(o.stop, Stop::Limit("cost".into())),
+        other => panic!("{other:?}"),
+    }
+    let ended: Vec<&str> = agent.trace().iter().filter(|e| e.kind == "stop").map(|e| e.text.as_str()).collect();
+    assert_eq!(ended.iter().filter(|t| t.contains("stopped at the cost limit")).count(), 4, "three helpers and the lead: {ended:?}");
+}

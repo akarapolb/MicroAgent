@@ -1099,6 +1099,7 @@ impl Agent {
         self.talk.last = None;
         self.calls_before_plan = 0;
         self.small_used = 0;
+        self.crowd.started = 0;
         self.bad = 0;
         self.final_data = Value::Null;
         self.pending_raw.clear();

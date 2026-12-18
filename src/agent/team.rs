@@ -21,12 +21,23 @@ pub struct Team {
     /// The model may make helpers: agents for a piece of the work, with some of the lead's own
     /// tools and never more. Off by default.
     pub helpers: bool,
+    /// The most agents one task may start beside the lead, specialists and helpers together. A
+    /// further one is refused. 8 by default. Every agent's requests count against the task's own
+    /// limits ([`Config::token_limit`], [`Config::cost_limit`]): at a limit, no agent asks the model
+    /// again.
+    pub most: u32,
 }
 
 impl Team {
     /// `at_once` agents at a time (at least one).
     pub fn new(at_once: usize) -> Team {
-        Team { at_once: at_once.max(1), helpers: false }
+        Team { at_once: at_once.max(1), helpers: false, most: 8 }
+    }
+
+    /// At most `n` agents in one task (at least one).
+    pub fn most(mut self, n: u32) -> Team {
+        self.most = n.max(1);
+        self
     }
 
     /// Lets the model make helpers (the `helper` tool).
@@ -79,6 +90,8 @@ pub(super) struct Crowd {
     pub(super) asking: Option<AgentId>,
     /// After a stop: the calls beyond the first ([`Outcome::unsettled`]) that may have happened.
     pub(super) unsettled: Vec<ToolCall>,
+    /// How many agents this task has started beside the lead.
+    pub(super) started: u32,
 }
 
 /// A place an agent has begun to change: no other may change it until that agent is done.
@@ -295,6 +308,15 @@ impl Agent {
         };
         self.revision += 1;
         self.crowd.current = m.agent.id;
+        // The task's limits hold for every agent: at one, none asks the model again.
+        let step = match (step, self.over()) {
+            (Step::Ask(_) | Step::Summarize(_), Some(stop)) => {
+                let st = m.agent.finish(stop, String::new());
+                self.gather(&mut m);
+                st
+            }
+            (step, _) => step,
+        };
         if let Step::Done(o) = step {
             return Ok(self.member_done(m, o));
         }
@@ -348,6 +370,12 @@ impl Agent {
     /// Starts an agent for this call. `None` when it is at work; otherwise the text the lead's model
     /// is told, as when it could not start, or ended at once.
     fn start_member(&mut self, call: ToolCall, slot: Option<usize>) -> Option<String> {
+        let most = self.crowd.team.as_ref().map_or(u32::MAX, |t| t.most);
+        if self.crowd.started >= most {
+            let text = format!("Not done: this task may start at most {most} agents, and it has. Do the rest yourself, or finish and say what is left.");
+            self.trace.push(Event { kind: "refused", text: text.clone() });
+            return Some(text);
+        }
         let made = if call.name == HELPER { self.make_helper(&call).map_err(|why| ("refused", format!("Not done: {why}"))) } else { self.make_child(&call).map_err(|why| ("result", format!("Error: {why}"))) };
         let mut child = match made {
             Ok(c) => c,
@@ -357,6 +385,7 @@ impl Agent {
             }
         };
         let name = member_name(&call, self.next_agent);
+        self.crowd.started += 1;
         child.id = AgentId(self.next_agent);
         child.crowd.side = Some(name.clone());
         self.next_agent += 1;
@@ -480,6 +509,9 @@ impl Agent {
             v["current"] = json!(self.crowd.current.0);
             v["asking"] = json!(self.crowd.asking.map(|a| a.0));
         }
+        if self.crowd.started > 0 {
+            v["started"] = json!(self.crowd.started);
+        }
         if !self.crowd.claims.is_empty() {
             v["claims"] = json!(self.crowd.claims.iter().map(|c| json!([c.place, c.agent.0, c.name])).collect::<Vec<_>>());
         }
@@ -514,6 +546,7 @@ impl Agent {
             self.crowd.members.push(Member { agent: Box::new(child), name, call, slot: t["slot"].as_u64().map(|n| n as usize) });
         }
         self.crowd.current = AgentId(v["current"].as_u64().unwrap_or(0) as u32);
+        self.crowd.started = v["started"].as_u64().map_or(list.len() as u32, |n| n as u32);
         self.crowd.asking = v["asking"].as_u64().map(|a| AgentId(a as u32));
         self.crowd.claims = v["claims"].as_array().into_iter().flatten().map(|c| Claim { place: c[0].as_str().unwrap_or("").to_owned(), agent: AgentId(c[1].as_u64().unwrap_or(0) as u32), name: c[2].as_str().unwrap_or("").to_owned() }).collect();
         self.crowd.unsettled = v["unsettled_more"].as_array().into_iter().flatten().map(|c| self.call_from(c)).collect();
