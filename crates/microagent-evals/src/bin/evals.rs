@@ -248,8 +248,10 @@ mod native {
                     let rec = Recording::from_json(&v)?;
                     // By the task's words, or, for a task reworded since, by the number in the file name.
                     let id = f.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit("task-").next()).and_then(|n| n.trim_end_matches(".json").parse::<u32>().ok());
-                    let Some(t) = ts.iter().find(|t| t.task == rec.task).or_else(|| ts.iter().find(|t| Some(t.id) == id)) else { continue };
-                    if t.task != rec.task {
+                    // A recording keeps the task's words with secrets left out.
+                    let same = |t: &&tasks::EvalTask| t.redactor().text(&t.task) == rec.task;
+                    let Some(t) = ts.iter().find(same).or_else(|| ts.iter().find(|t| Some(t.id) == id)) else { continue };
+                    if !same(&t) {
                         println!("{}: recorded under older words for task {}", f.display(), t.id);
                     }
                     let r = rescore(t, &rec, price);
