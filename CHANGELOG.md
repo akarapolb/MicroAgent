@@ -1,0 +1,67 @@
+# Changes
+
+## 0.6.0 (not released yet)
+
+Browser use and plugins, natively, without the library doing any I/O. The design is in
+[`docs/contract.md`](docs/contract.md).
+
+### The kernel, `microagent` 0.6.0
+
+- **Extensions and the gate.** An `Extension` says what each of its calls would do (`Judgement`:
+  effects, place, facts, what it sends); a fixed gate in the library decides. Effects are look,
+  act, make, change, send, buy, delete, overwrite, sign, secret and unclear. Levels go from
+  `Free` to `Ask`, `EveryTime`, `HandOver` and `Refuse`, and the strictest rule wins. Buying,
+  sending, deleting, overwriting and signing ask every time; only the person types into a password,
+  card or bank field. Guards can only make a verdict stricter.
+- **New steps:** `Step::Inspect` (look at the thing now), `Step::Approve` (ask the person),
+  `Step::HandOver` (let the person do it) and `Step::Check` (after a restore, find out what became
+  of a call). Each has its own number, so an old or repeated answer is refused.
+- **Marks and the data rule.** Results say whether they are from outside and private
+  (`ToolOutput::marked`). After private text was read, anything that carries text out asks every
+  time (`Rules::after_private`); typing on a place asks once, and a yes for the task covers that
+  place (`Rules::typing`, never looser than `Ask`). An address the person never gave counts as
+  sending.
+- **Permissions:** once, for the task (one extension, one exact place, one kind of effect), and
+  always (acting only), which the host stores and passes back. `revoke` takes one back.
+- **Plugins.** A `Manifest` (JSON) describes a plugin's tools, their effects and places, its
+  skills and what it needs. A `Plugin` is an extension named `plugin:<name>`, so it cannot pass
+  for the browser or use its permissions. The host sets a `Ceiling` of effects it allows.
+  `Manifest::review` lists what the person agrees to at install and what an update adds;
+  `Plugin::new` refuses a manifest that asks for more than the one agreed to. Every argument to a
+  plugin counts as sent, and its results as outside and private.
+- **Saving:** snapshots are written as version 2 (version 1 is still read). `Agent::open` with
+  `Reopen` brings back a task with extensions; a call that was handed to the host comes back as
+  `Check`, never as a second `Run`. An unsealed snapshot loses its permissions.
+- **The model layer.** `Protocol` (`TextProtocol`, `NativeProtocol` for a provider's own tool
+  calls) and `History` (`Window`, `Chunks`) can be swapped. `Agent::model_failed` shrinks the
+  history and retries once when the context is too long. `Config::cost_limit` with `Price` stops
+  a task near the limit the host allows; it can go over by up to two requests, so keep a margin. Spans (`Agent::spans`) trace each request
+  and call, without secrets.
+- **Other languages:** `Agent::step_json` and `Agent::apply_json` carry every step and answer as
+  JSON (`WIRE` is its version).
+
+### New crates, each 0.1.0
+
+- `microagent-browser`: the browser's tools and rules, judged from what the page shows.
+- `microagent-files`: work in the folders the person picked; overwrite and delete ask every time.
+- `microagent-computer`: apps with no browser, judged from their own controls where they can be read.
+- `microagent-jobs`: tasks that wait, repeat, or start when something happens, always with an end date.
+- `microagent-evals`: record, replay, rehearse and score runs, within a cost limit.
+- `microagent-testkit`: the contract's sequences and attacks, for a product to run on itself.
+
+### Moving from 0.5
+
+Without extensions, almost nothing changes:
+
+- A `match` on `Step` needs a last arm: `_ => agent.unsupported()`. It answers any step your host
+  does not know carefully: no facts, no, not done.
+- Make a `ToolCall` with `ToolCall::new`, since the type can now grow.
+- The built-in runner (`run`) without `approve_call` now declines a call that moves money, and any
+  ask that a guard or the data rule raised. In 0.5 it said yes to everything.
+- `Host` has new methods for the new steps, each with a careful default.
+- Snapshots are written as version 2. Going back to 0.5 loses open tasks.
+- Two tools with one name: the first is used, as before, and the trace notes it.
+
+To use the browser, files or plugins, install extensions with `Agent::with_extensions`, answer the
+new steps, and save with `snapshot()` before you carry out an extension's call. Run
+`microagent_testkit::run_all` on your product in its tests.
