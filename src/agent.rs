@@ -61,6 +61,10 @@ use crate::tool::{Kind, Policy, Risk, Tool, ToolCall, ToolOutput};
 
 /// The name of the tool that hands work to a specialist. Reserved.
 pub const DELEGATE: &str = "delegate";
+/// The name of the tool that makes a helper (only with [`Team::helpers`]). Reserved. The agent
+/// runs the helper itself, beside the lead.
+pub const HELPER: &str = "helper";
+
 /// The name of the tool that keeps a note for later tasks. Reserved. The agent handles it
 /// itself: nothing for your app to run, only [`Agent::new_notes`] to store.
 pub const REMEMBER: &str = "remember";
@@ -718,7 +722,7 @@ impl Agent {
             }
             let at = self.exts.len();
             for tool in ext.tools() {
-                if [DELEGATE, REMEMBER, USE_SKILL, ASK_USER].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
+                if [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
                     return Err(AgentError::DuplicateTool(tool.name));
                 }
                 self.ext_tools.push((tool.name.clone(), at));
@@ -846,7 +850,7 @@ impl Agent {
 
     /// The tools the lead model works with.
     fn visible(&self) -> impl Iterator<Item = &Tool> {
-        self.tools.iter().filter(move |t| t.name == DELEGATE || t.name == REMEMBER || t.name == USE_SKILL || t.name == ASK_USER || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
+        self.tools.iter().filter(move |t| t.name == DELEGATE || t.name == HELPER || t.name == REMEMBER || t.name == USE_SKILL || t.name == ASK_USER || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
     }
 
     /// For a `delegate` call: a new agent for that specialist, already started, with the first
@@ -1394,7 +1398,7 @@ impl Agent {
             let ext = self.ext_of(&name);
             let skip = if !self.visible().any(|t| t.name == name) {
                 Some("Not done: that tool is not available now.")
-            } else if (ext.is_some() || name == DELEGATE) && self.batch_stop {
+            } else if (ext.is_some() || name == DELEGATE || name == HELPER) && self.batch_stop {
                 Some("Not done: an earlier call in this list may have changed what it was for. Look again, then ask for it again.")
             } else if self.calls >= self.cfg.max_calls {
                 Some("Not done: no calls are left.")
@@ -1408,7 +1412,7 @@ impl Agent {
                 self.batch_done.push((call, why.to_owned(), Vec::new()));
                 continue;
             }
-            if name == DELEGATE && self.crowd.on() {
+            if self.crowd.hands_over(&name) {
                 // Started side by side, as many as the host allows; the rest of the list goes on.
                 if self.crowd.full() {
                     self.rest.insert(0, (name, args));
@@ -1805,7 +1809,7 @@ impl Agent {
     /// A call that only looks: a tool that reads, when [`Config::look_first`] is on. Handing work
     /// to a specialist is not looking, whatever the tool's own risk.
     fn may_look(&self, name: &str) -> bool {
-        self.cfg.look_first && name != DELEGATE && self.visible().any(|t| t.name == name && t.risk == Risk::Read)
+        self.cfg.look_first && name != DELEGATE && name != HELPER && self.visible().any(|t| t.name == name && t.risk == Risk::Read)
     }
 
     /// Whether the model may make this call now. After the plan is approved, any; before it, only
@@ -1905,7 +1909,7 @@ impl Agent {
     /// The host's own tool: its policy as before. Once extensions are installed, guards and the
     /// data rule can make it ask, or refuse it.
     fn start_host(&mut self, name: String, args: Value) -> Step {
-        if name == DELEGATE && self.crowd.on() {
+        if self.crowd.hands_over(&name) {
             return self.start_alone(name, args);
         }
         if name == DELEGATE && self.has_ext() {
@@ -3284,6 +3288,11 @@ impl Agent {
                 a.trace.push(Event { kind: "without", text: format!("opened without the extension {name}") });
             }
         }
+        // The helper tool must be there before the calls that name it are read.
+        let a = match with.team.clone() {
+            Some(t) => a.with_team(t),
+            None => a,
+        };
         let mut a = Agent::fill(a, &v).map_err(AgentError::BadSnapshot)?;
         if v["child"].is_object() {
             let Phase::Tool(call) = a.phase.clone() else {

@@ -18,14 +18,30 @@ pub struct Team {
     /// How many agents may work at once, besides the lead. Further delegations in the same list
     /// wait for one of them to finish.
     pub at_once: usize,
+    /// The model may make helpers: agents for a piece of the work, with some of the lead's own
+    /// tools and never more. Off by default.
+    pub helpers: bool,
 }
 
 impl Team {
     /// `at_once` agents at a time (at least one).
     pub fn new(at_once: usize) -> Team {
-        Team { at_once: at_once.max(1) }
+        Team { at_once: at_once.max(1), helpers: false }
+    }
+
+    /// Lets the model make helpers (the `helper` tool).
+    pub fn helpers(mut self) -> Team {
+        self.helpers = true;
+        self
     }
 }
+
+/// The longest result a helper gives back: its long reading stays out of the lead's history.
+const MAX_HELPER_RESULT: usize = 1500;
+
+/// Tools a helper never has: it cannot hand work on, nor keep notes for the person's later tasks,
+/// nor load the lead's skills.
+const NOT_FOR_HELPERS: [&str; 4] = [DELEGATE, HELPER, REMEMBER, USE_SKILL];
 
 /// A step that is ready, and the agent it belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +94,11 @@ impl Crowd {
         self.team.is_some()
     }
 
+    /// A call that starts an agent beside the lead.
+    pub(super) fn hands_over(&self, name: &str) -> bool {
+        self.on() && (name == DELEGATE || (name == HELPER && self.team.as_ref().is_some_and(|t| t.helpers)))
+    }
+
     /// As many agents are at work as may be.
     pub(super) fn full(&self) -> bool {
         self.team.as_ref().is_some_and(|t| self.members.len() >= t.at_once)
@@ -127,6 +148,17 @@ impl Agent {
     /// [`Config::max_batch`]) start together, up to `team.at_once`, and [`Agent::ready`] lists
     /// every step that is ready. Without it, specialists work one at a time, as before.
     pub fn with_team(mut self, team: Team) -> Agent {
+        self.tools.retain(|t| t.name != HELPER);
+        if team.helpers {
+            self.tools.push(
+                Tool::new(HELPER, "Make a helper for a piece of the work that can be done apart, such as one for each of several suppliers. It does the piece with the tools you give it, which must be your own, and reports back briefly. Several helpers in one list of calls work at the same time.")
+                    .arg("task", Kind::Text, "What to do, in full: the helper sees only this and the context")
+                    .arg("tools", Kind::List, "The names of the tools it needs, from your own")
+                    .opt("name", Kind::Text, "A short name for it, shown to the person")
+                    .opt("context", Kind::Text, "Anything it needs to know")
+                    .risk(Risk::Read),
+            );
+        }
         self.crowd.team = Some(team);
         self
     }
@@ -316,19 +348,20 @@ impl Agent {
     /// Starts an agent for this call. `None` when it is at work; otherwise the text the lead's model
     /// is told, as when it could not start, or ended at once.
     fn start_member(&mut self, call: ToolCall, slot: Option<usize>) -> Option<String> {
-        let mut child = match self.make_child(&call) {
+        let made = if call.name == HELPER { self.make_helper(&call).map_err(|why| ("refused", format!("Not done: {why}"))) } else { self.make_child(&call).map_err(|why| ("result", format!("Error: {why}"))) };
+        let mut child = match made {
             Ok(c) => c,
-            Err(why) => {
-                let text = format!("Error: {why}");
-                self.trace.push(Event { kind: "result", text: text.clone() });
+            Err((kind, text)) => {
+                self.trace.push(Event { kind, text: text.clone() });
                 return Some(text);
             }
         };
-        let name = call.args["to"].as_str().unwrap_or("").to_owned();
+        let name = member_name(&call, self.next_agent);
         child.id = AgentId(self.next_agent);
         child.crowd.side = Some(name.clone());
         self.next_agent += 1;
-        self.trace.push(Event { kind: "specialist", text: format!("{name} is agent {}", child.id.0) });
+        let kind = if call.name == HELPER { "helper" } else { "specialist" };
+        self.trace.push(Event { kind, text: format!("{name} is agent {}", child.id.0) });
         self.lend(&mut child);
         let step = child.start(call.args["task"].as_str().unwrap_or(""), call.args["context"].as_str().unwrap_or(""));
         self.take_back(&mut child);
@@ -336,7 +369,7 @@ impl Agent {
         self.gather(&mut m);
         if let Step::Done(o) = step {
             self.release(m.agent.id);
-            let text = member_text(&o);
+            let text = member_text(&m.call, &o);
             self.trace.push(Event { kind: "result", text: format!("[{}] {text}", m.name) });
             return Some(text);
         }
@@ -347,7 +380,7 @@ impl Agent {
     /// An agent at work has finished: its result goes to the lead.
     fn member_done(&mut self, m: Member, o: Outcome) -> Step {
         self.release(m.agent.id);
-        let text = member_text(&o);
+        let text = member_text(&m.call, &o);
         self.trace.push(Event { kind: "result", text: format!("[{}] {text}", m.name) });
         match m.slot {
             None => self.conclude(m.call, text, Vec::new()),
@@ -467,7 +500,8 @@ impl Agent {
         }
         for t in &list {
             let call = self.call_from(&t["call"]);
-            let mut child = self.make_child(&call).map_err(AgentError::BadSnapshot)?;
+            let made = if call.name == HELPER { self.make_helper(&call) } else { self.make_child(&call) };
+            let mut child = made.map_err(AgentError::BadSnapshot)?;
             let name = t["name"].as_str().unwrap_or("").to_owned();
             child.id = AgentId(t["id"].as_u64().unwrap_or(0) as u32);
             child.crowd.side = Some(name.clone());
@@ -499,10 +533,53 @@ fn asks_person(step: &Step) -> bool {
     }
 }
 
-/// What the lead's model is told when an agent it handed work to ends.
-fn member_text(o: &Outcome) -> String {
+impl Agent {
+    /// A helper for this call: the task the model wrote, the host's general instructions, and the
+    /// tools it asked for, each one the lead's own. Asking for any other is refused.
+    pub(super) fn make_helper(&self, call: &ToolCall) -> Result<Agent, String> {
+        let wanted: Vec<String> = match &call.args["tools"] {
+            Value::Array(list) => list.iter().map(|t| t.as_str().map(str::to_owned).ok_or_else(|| "tools must be a list of names".to_string())).collect::<Result<_, _>>()?,
+            Value::Null => Vec::new(),
+            _ => return Err("tools must be a list of names".into()),
+        };
+        let own: Vec<&Tool> = self.visible().filter(|t| !NOT_FOR_HELPERS.contains(&t.name.as_str())).collect();
+        if let Some(more) = wanted.iter().find(|w| !own.iter().any(|t| &t.name == *w)) {
+            let names: Vec<&str> = own.iter().map(|t| t.name.as_str()).collect();
+            return Err(format!("a helper may have only the lead's own tools, never more, and {more} is not one it may have. It may have: {}", names.join(", ")));
+        }
+        let tools: Vec<Tool> = own.into_iter().filter(|t| wanted.contains(&t.name)).cloned().collect();
+        // The lead's policy and limits, never looser; one piece of work, with nothing to plan.
+        let mut cfg = self.cfg.clone();
+        cfg.require_plan = false;
+        cfg.check_plan_before_final = false;
+        cfg.chat = false;
+        cfg.look_first = false;
+        cfg.small_edits = 0;
+        cfg.max_calls = self.cfg.delegate_calls;
+        let mut child = Agent::new(cfg, tools);
+        child.questions_on = wanted.iter().any(|w| w == ASK_USER);
+        child.talk.helper = true;
+        child.protocol = self.protocol.clone();
+        child.history = self.history.clone();
+        Ok(child)
+    }
+}
+
+/// The name an agent beside the lead is shown by: the specialist's, or the helper's.
+fn member_name(call: &ToolCall, number: u32) -> String {
+    if call.name == HELPER {
+        let given: String = call.args["name"].as_str().unwrap_or("").trim().chars().take(40).collect();
+        return if given.is_empty() { format!("helper {number}") } else { given };
+    }
+    call.args["to"].as_str().unwrap_or("").to_owned()
+}
+
+/// What the lead's model is told when an agent it handed work to ends. A helper's result is short.
+fn member_text(call: &ToolCall, o: &Outcome) -> String {
+    let who = if call.name == HELPER { "helper" } else { "specialist" };
     match &o.stop {
+        Stop::Done if call.name == HELPER && o.summary.chars().count() > MAX_HELPER_RESULT => format!("{} (cut here)", o.summary.chars().take(MAX_HELPER_RESULT).collect::<String>()),
         Stop::Done => o.summary.clone(),
-        other => format!("Error: the specialist {}", other.label()),
+        other => format!("Error: the {who} {}", other.label()),
     }
 }

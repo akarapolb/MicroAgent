@@ -567,3 +567,117 @@ fn the_persons_words_reach_every_agent_at_work() {
     assert_eq!(asks.len(), 3);
     assert!(asks.iter().all(|p| p.contains("Only the first page")), "{asks:?}");
 }
+
+// ---------------------------------------------------------------- 13.5: helpers the model makes
+
+fn with_helpers(at_once: usize) -> Agent {
+    Agent::new(Config { delegate_calls: 4, ..cfg() }, tools()).with_team(Team::new(at_once).helpers())
+}
+
+/// 13.5: the model makes two helpers, one for each supplier, each with the lookup tool only. They
+/// work side by side and report back.
+#[test]
+fn the_model_makes_helpers_with_some_of_its_own_tools() {
+    let mut agent = with_helpers(2);
+    let Step::Ask(req) = agent.start("Compare the two suppliers", "") else { panic!() };
+    assert!(req.system.contains("\"helper\""), "the lead may make helpers");
+    agent.reply(r#"{"tools":[{"tool":"helper","args":{"task":"Price at supplier A","tools":["lookup"],"name":"A"}},{"tool":"helper","args":{"task":"Price at supplier B","tools":["lookup"]}}]}"#);
+    assert_eq!(agent.at_work(), vec![(AgentId(1), "A"), (AgentId(2), "helper 2")]);
+    let list = agent.ready();
+    let Step::Ask(req) = &list[0].step else { panic!() };
+    assert_eq!(req.job, microagent::Job::Helper);
+    assert!(req.system.contains("\"lookup\""), "it has the tool it asked for");
+    assert!(!req.system.contains("\"note\""), "and none it did not");
+    assert!(!req.system.contains("\"helper\""), "a helper cannot make helpers");
+    // A helper cannot call a tool it was not given.
+    agent.focus(AgentId(1)).unwrap();
+    let step = agent.reply(r#"{"tool":"note","args":{"text":"x"}}"#);
+    assert!(matches!(step, Step::Ask(ref r) if r.prompt.contains("there is no tool called note")), "{step:?}");
+    agent.focus(AgentId(1)).unwrap();
+    agent.reply(r#"{"final":"A costs 10."}"#);
+    agent.focus(AgentId(2)).unwrap();
+    let step = agent.reply(r#"{"final":"B costs 12."}"#);
+    let Step::Ask(req) = step else { panic!("{step:?}") };
+    assert!(req.prompt.contains("A costs 10.") && req.prompt.contains("B costs 12."));
+    assert!(agent.trace().iter().any(|e| e.kind == "helper" && e.text == "A is agent 1"));
+}
+
+/// 13.5: a helper that asks for more than the lead has is refused, and the model is told what it
+/// may have. So is one that asks to hand work on or to make helpers itself.
+#[test]
+fn a_helper_that_asks_for_more_is_refused() {
+    for more in ["send_money", "delegate", "helper", "remember"] {
+        let mut agent = with_helpers(2).with_memory(vec![]);
+        let Step::Ask(_) = agent.start("Compare the two suppliers", "") else { panic!() };
+        let ask = format!(r#"{{"tool":"helper","args":{{"task":"Price at supplier A","tools":["lookup","{more}"]}}}}"#);
+        let step = agent.reply(&ask);
+        let Step::Ask(req) = step else { panic!("{step:?}") };
+        assert!(req.prompt.contains(&format!("Not done: a helper may have only the lead's own tools, never more, and {more} is not one it may have. It may have: lookup, note")), "{more}: {}", req.prompt);
+        assert!(agent.at_work().is_empty());
+        assert!(agent.trace().iter().any(|e| e.kind == "refused"), "{more}");
+    }
+}
+
+/// A tool the lead model may not use is not the lead's own: a helper cannot have it either.
+#[test]
+fn a_helper_gets_nothing_the_lead_model_may_not_use() {
+    let mut agent = with_helpers(2).lead_tools(&["lookup"]);
+    let Step::Ask(_) = agent.start("Compare", "") else { panic!() };
+    let step = agent.reply(r#"{"tool":"helper","args":{"task":"Write it down","tools":["note"]}}"#);
+    let Step::Ask(req) = step else { panic!("{step:?}") };
+    assert!(req.prompt.contains("note is not one it may have. It may have: lookup"), "{}", req.prompt);
+}
+
+/// A helper works under the lead's policy: a change still needs the person's yes.
+#[test]
+fn a_helper_has_the_leads_policy_never_looser() {
+    let mut agent = Agent::new(Config { policy: Policy::default(), ..cfg() }, tools()).with_team(Team::new(1).helpers());
+    let Step::Ask(_) = agent.start("Note the prices", "") else { panic!() };
+    agent.reply(r#"{"tool":"helper","args":{"task":"Write a note","tools":["note"]}}"#);
+    let step = agent.reply(r#"{"tool":"note","args":{"text":"A is cheaper"}}"#);
+    match step {
+        Step::Run(c) => assert!(c.ask, "the lead's policy asks before writing"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Without helpers turned on there is no helper tool.
+#[test]
+fn helpers_are_off_unless_the_host_turns_them_on() {
+    let mut agent = team(2);
+    let Step::Ask(req) = agent.start("Compare", "") else { panic!() };
+    assert!(!req.system.contains("\"helper\""));
+    let step = agent.reply(r#"{"tool":"helper","args":{"task":"x","tools":[]}}"#);
+    assert!(matches!(step, Step::Ask(ref r) if r.prompt.contains("there is no tool called helper")));
+}
+
+/// A helper's result is short: its long reading stays out of the lead's history.
+#[test]
+fn a_helpers_result_is_short() {
+    let mut agent = with_helpers(1);
+    let Step::Ask(_) = agent.start("Compare", "") else { panic!() };
+    agent.reply(r#"{"tool":"helper","args":{"task":"Read everything","tools":["lookup"]}}"#);
+    let long = "x".repeat(5000);
+    let step = agent.reply(&format!(r#"{{"final":"{long}"}}"#));
+    let Step::Ask(req) = step else { panic!("{step:?}") };
+    assert!(req.prompt.contains("(cut here)"));
+    assert!(!req.prompt.contains(&"x".repeat(1600)));
+}
+
+/// A helper at work is saved and opened with the task, with the same tools.
+#[test]
+fn a_helper_at_work_is_saved_and_opened() {
+    let mut agent = with_helpers(2);
+    let Step::Ask(_) = agent.start("Compare", "") else { panic!() };
+    agent.reply(r#"{"tool":"helper","args":{"task":"Price at supplier A","tools":["lookup"],"name":"A"}}"#);
+    let Step::Run(call) = agent.reply(r#"{"tool":"lookup","args":{"q":"A"}}"#) else { panic!() };
+    let snap = agent.snapshot();
+    let mut b = Agent::open(Config { delegate_calls: 4, ..cfg() }, tools(), &snap, microagent::Reopen::new(vec![]).sealed(true).team(Team::new(2).helpers())).expect("opens");
+    assert_eq!(b.at_work(), vec![(AgentId(1), "A")]);
+    // Without extensions a host tool's call is run as before (it was never an extension's).
+    let step = b.resume();
+    assert!(matches!(step, Step::Run(ref c) if c.id == call.id), "{step:?}");
+    let step = b.result(call.id, ToolOutput::ok("A: 10 baht"));
+    let Step::Ask(req) = step else { panic!("{step:?}") };
+    assert!(req.system.contains("\"lookup\"") && !req.system.contains("\"note\""));
+}
