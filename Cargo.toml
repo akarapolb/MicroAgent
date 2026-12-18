@@ -1,10 +1,10 @@
 [workspace]
-members = ["crates/microagent-browser", "crates/microagent-files", "crates/microagent-computer", "crates/microagent-jobs", "crates/microagent-evals"]
+members = ["crates/microagent-browser", "crates/microagent-files", "crates/microagent-computer", "crates/microagent-jobs", "crates/microagent-evals", "crates/microagent-testkit"]
 
 [package]
 name = "microagent"
 description = "A tiny agent loop you can embed in any app: you bring the model and the tools, it brings the plan, the approvals, the limits and a snapshot you can resume from"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/akarapolb/MicroAgent"

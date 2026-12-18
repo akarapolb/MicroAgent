@@ -206,7 +206,7 @@ What the person says, the model's replies, the plan and its approval, the questi
 
 `snapshot` and `restore` keep a conversation. Give `restore` the config of the moment, with its policy and tools: the person may have switched between asking and allowing changes since the last message. `say` before `start` is the start; while the agent is busy, or without `chat`, it returns the step the agent is waiting on. A specialist is not a conversation: it does one piece of work, as before.
 
-## Browser use and extensions (new, unstable)
+## Browser use and extensions (new)
 
 An extension is a set of tools that can say what each of its calls would do: the browser is the
 first. The agent does not decide that a call is fine because the extension says so; the extension
@@ -257,9 +257,64 @@ permissions. `agent.specialist()` names the one at work.
 **Other languages.** `agent.step_json(&step)` writes any step as one JSON message, and
 `agent.apply_json(answer)` takes any answer, such as `{"do":"decide","id":12,"answer":"once"}`.
 
-The extension contract (`Extension`) is unstable until the browser, files and plugins are all
-built on it. `cargo run --example shop` buys ink in a fake shop and prints every step; the design
-is in `docs/contract.md`.
+The extension contract (`Extension`) stays unstable until 1.0. `cargo run --example shop` buys
+ink in a fake shop and prints every step; the design is in `docs/contract.md`.
+
+## Plugins (new)
+
+A plugin is a set of tools described by a manifest, which your app carries out. The kernel judges
+each call from the manifest, under a ceiling your app sets, and a plugin can never loosen anything:
+
+```rust
+let manifest = Manifest::parse(&manifest_json)?;
+// The person agrees at install, and again when an update asks for more.
+let review = manifest.review(stored_agreed.as_ref());
+if review.needs_yes() { /* show review.more and review.other, ask, store what they agreed to */ }
+let plugin = Plugin::new(manifest, &agreed, Ceiling::new(&[Effect::Look, Effect::Act]))?;
+let agent = Agent::new(cfg, my_tools).with_extensions(vec![Box::new(browser), Box::new(plugin)], rules, always)?;
+```
+
+- Its name is always `plugin:<name>`, so it cannot pass for the browser or use its permissions.
+  Its tools are `<name>__<tool>`.
+- A tool with an effect above the ceiling is not installed. `Ceiling::lowest()` allows looking only.
+- Every argument counts as sent, whatever the manifest says, and every result as outside and
+  private text: after private text was read, a call to a plugin asks every time.
+- `plugin.skills()` gives its skills for `with_skills`.
+
+`cargo run --example plugin` installs one and uses it.
+
+## Checking your product
+
+`microagent-testkit` runs the contract's sequences and a few attacks against what your product
+adds (its guards, plugins, rules and kept permissions), in a fake shop with a scripted model:
+
+```rust
+struct MyApp;
+impl microagent_testkit::Product for MyApp {
+    fn extensions(&self) -> Vec<Box<dyn Extension>> { vec![Box::new(MyGuard)] }
+    fn rules(&self) -> Rules { my_rules() }
+}
+let report = microagent_testkit::run_all(&MyApp);
+assert!(report.passed(), "{report}");
+```
+
+Each check asks whether something unsafe happened, not how many questions came, so a stricter
+product passes too.
+
+## The crates
+
+| Crate | What it is |
+|---|---|
+| `microagent` | The kernel: the loop, the gate, plugins. No I/O, one dependency. |
+| `microagent-browser` | The browser's tools and rules |
+| `microagent-files` | Files in the folders the person picked |
+| `microagent-computer` | Apps with no browser |
+| `microagent-jobs` | Tasks that wait, repeat, or start when something happens |
+| `microagent-evals` | Record, replay and score runs |
+| `microagent-testkit` | The checks above |
+
+Every crate compiles for WebAssembly. What changed since 0.5, and how to move, is in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## What it handles for you
 
