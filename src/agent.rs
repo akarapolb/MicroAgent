@@ -1932,10 +1932,13 @@ impl Agent {
         let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
         let judgement = self.exts[ext].judge(&p, &facts, &ctx);
         let mut verdict = gate::floor(&judgement, &self.cfg.policy, &self.rules);
-        if let Some(v) = gate::data_rule(&judgement, &self.marks, &self.rules, false) {
+        let name = self.exts[ext].info().name;
+        // A plugin's arguments always count as sent, whatever it says about them.
+        let plugin = name.starts_with(crate::plugin::PLUGIN_PREFIX);
+        if let Some(v) = gate::data_rule(&judgement, &self.marks, &self.rules, plugin) {
             verdict = verdict.strictest(v);
         }
-        let mut judged = Judged { extension: self.exts[ext].info().name, tool: open.tool.clone(), judgement, inspected: facts, verdict: Verdict::free() };
+        let mut judged = Judged { extension: name, tool: open.tool.clone(), judgement, inspected: facts, verdict: Verdict::free() };
         for e in &self.exts {
             verdict = verdict.strictest(e.guard(&judged, &open.args, &ctx));
         }
