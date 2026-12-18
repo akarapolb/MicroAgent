@@ -434,3 +434,136 @@ fn a_question_names_its_agent() {
     assert!(matches!(step, Step::Ask(_)));
     assert_eq!(agent.agent_name(AgentId(2)), Some("b"));
 }
+
+// ---------------------------------------------------------------- 13.4: stop and saving
+
+mod three {
+    use super::*;
+    use crate::common::shop::Browser;
+    use microagent::{Level, Reopen, Rules};
+
+    pub fn readers() -> Vec<Specialist> {
+        ["a", "b", "c"].iter().map(|n| Specialist::new(n, "Reads the shop").tools(&["browser_open", "browser_read", "browser_click"])).collect()
+    }
+
+    pub fn agent() -> Agent {
+        Agent::new(Config { require_plan: false, max_batch: 4, ..Config::default() }, vec![])
+            .with_specialists(readers())
+            .with_extensions(vec![Box::new(Browser::new())], Rules::default().act(Level::Free), vec![])
+            .unwrap()
+            .with_team(Team::new(3))
+    }
+
+    pub fn reopen() -> Reopen {
+        Reopen::new(vec![Box::new(Browser::new())]).rules(Rules::default().act(Level::Free)).specialists(readers()).sealed(true)
+    }
+
+    /// The lead hands three pieces out, and each agent asks to read its page: three calls handed
+    /// to the host at once.
+    pub fn three_under_way() -> (Agent, Vec<ToolCall>) {
+        let mut agent = agent();
+        let Step::Ask(_) = agent.start("Read the shop three times", "") else { panic!() };
+        agent.reply(r#"{"tools":[{"tool":"delegate","args":{"to":"a","task":"Read the page"}},{"tool":"delegate","args":{"to":"b","task":"Read the page"}},{"tool":"delegate","args":{"to":"c","task":"Read the page"}}]}"#);
+        for id in 1..=3 {
+            agent.focus(AgentId(id)).unwrap();
+            agent.reply(r#"{"tool":"browser_read","args":{}}"#);
+        }
+        let runs: Vec<ToolCall> = agent.ready().into_iter().map(|r| if let Step::Run(c) = r.step { c } else { panic!("{:?}", r.step) }).collect();
+        assert_eq!(runs.len(), 3);
+        (agent, runs)
+    }
+}
+
+/// 13.4: Stop with three at work. Nothing more starts, the task ends at once, and every call that
+/// was handed over is listed as one that may have happened. A late result or yes does nothing.
+#[test]
+fn stop_with_three_at_work() {
+    use microagent::Ended;
+    let (mut agent, runs) = three::three_under_way();
+    let o = match agent.stop() {
+        Step::Done(o) => o,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(o.stop, Stop::Stopped);
+    assert!(agent.at_work().is_empty());
+    assert!(agent.ready().iter().all(|r| matches!(r.step, Step::Done(_))));
+    let all = agent.unsettled();
+    assert_eq!(all.iter().map(|c| c.id).collect::<Vec<_>>(), runs.iter().map(|c| c.id).collect::<Vec<_>>());
+    assert_eq!(o.unsettled.as_ref().map(|c| c.id), Some(runs[0].id));
+    // A late result is not taken as the task's: the task stays stopped.
+    let step = agent.result(runs[1].id, ToolOutput::ok("late"));
+    assert!(matches!(step, Step::Done(_)));
+    // Saved and opened, the three are still unsettled.
+    let snap = agent.snapshot();
+    let mut b = Agent::open(Config::default(), vec![], &snap, three::reopen().team(Team::new(3))).unwrap();
+    assert_eq!(b.unsettled().len(), 3);
+    // Each is settled by its number; the next comes into the outcome.
+    let step = b.settle(runs[0].id, Ended::Unknown).unwrap();
+    match step {
+        Step::Done(o) => assert_eq!(o.unsettled.map(|c| c.id), Some(runs[1].id)),
+        other => panic!("{other:?}"),
+    }
+    b.settle(runs[2].id, Ended::Done).unwrap();
+    b.settle(runs[1].id, Ended::NotDone).unwrap();
+    assert!(b.unsettled().is_empty());
+    assert!(b.settle(runs[1].id, Ended::Done).is_err());
+}
+
+/// 13.4: a task saved with three agents under way opens with all three, and their calls come back
+/// as checks, never as a second run. Then it finishes.
+#[test]
+fn opened_with_three_under_way() {
+    use microagent::Ended;
+    let (agent, runs) = three::three_under_way();
+    let snap = agent.snapshot();
+    let v: serde_json::Value = serde_json::from_str(&snap).unwrap();
+    assert_eq!(v["needs"], serde_json::json!(["extensions", "team"]));
+    assert_eq!(v["team"].as_array().unwrap().len(), 3);
+    assert!(v["team"][0]["agent"].get("data").is_none(), "the shared things are saved once, with the lead");
+    // A host that does not give the team settings cannot open it, nor can the old restore.
+    assert!(Agent::open(Config::default(), vec![], &snap, three::reopen()).is_err());
+    assert!(Agent::restore(Config::default(), vec![], &snap).is_err());
+    let mut b = Agent::open(Config::default(), vec![], &snap, three::reopen().team(Team::new(3))).expect("opens");
+    assert_eq!(b.at_work().iter().map(|(_, n)| *n).collect::<Vec<_>>(), vec!["a", "b", "c"]);
+    let checks: Vec<ToolCall> = b.ready().into_iter().map(|r| if let Step::Check(c) = r.step { c } else { panic!("{:?}", r.step) }).collect();
+    assert_eq!(checks.iter().map(|c| (c.id, c.agent)).collect::<Vec<_>>(), runs.iter().map(|c| (c.id, c.agent)).collect::<Vec<_>>());
+    for c in &checks {
+        b.settle(c.id, Ended::Done).unwrap();
+    }
+    for id in 1..=3 {
+        b.focus(AgentId(id)).unwrap();
+        b.reply(r#"{"final":"Read it."}"#);
+    }
+    let step = b.resume();
+    assert!(matches!(step, Step::Ask(_)), "the lead goes on once all three are done: {step:?}");
+    match b.reply(r#"{"final":"All three read."}"#) {
+        Step::Done(o) => assert_eq!(o.stop, Stop::Done),
+        other => panic!("{other:?}"),
+    }
+    // Opened again from the same snapshot, an old revision is refused.
+    assert!(Agent::open(Config::default(), vec![], &snap, three::reopen().team(Team::new(3)).latest(b.revision())).is_err());
+}
+
+/// An unbroken seal is not needed: opened without it, the agents at work are opened too, with
+/// every page counted as outside and private.
+#[test]
+fn opened_without_the_seal_the_agents_are_careful_too() {
+    let (agent, _) = three::three_under_way();
+    let snap = agent.snapshot();
+    let mut b = Agent::open(Config::default(), vec![], &snap, three::reopen().sealed(false).team(Team::new(3))).expect("opens");
+    assert_eq!(b.at_work().len(), 3);
+    assert!(b.ready().iter().all(|r| matches!(r.step, Step::Check(_))));
+}
+
+/// What the person says while agents work reaches each of them.
+#[test]
+fn the_persons_words_reach_every_agent_at_work() {
+    let (mut agent, runs) = three::three_under_way();
+    assert!(agent.steer("Only the first page"));
+    for c in &runs {
+        agent.result(c.id, ToolOutput::ok("A page."));
+    }
+    let asks: Vec<String> = agent.ready().into_iter().filter_map(|r| if let Step::Ask(req) = r.step { Some(req.prompt) } else { None }).collect();
+    assert_eq!(asks.len(), 3);
+    assert!(asks.iter().all(|p| p.contains("Only the first page")), "{asks:?}");
+}

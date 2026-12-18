@@ -1106,7 +1106,7 @@ impl Agent {
         self.open = None;
         self.rest.clear();
         self.batch_stop = false;
-        if let Some(c) = self.unsettled.take() {
+        for c in self.unsettled.take().into_iter().chain(std::mem::take(&mut self.crowd.unsettled)) {
             let note = format!("The last task was stopped while this was under way, so it may or may not have happened: {}. Check before doing it again.", c.summary);
             self.turns.push(told(note));
         }
@@ -1600,6 +1600,9 @@ impl Agent {
     /// handed over and not yet answered is in [`Outcome::unsettled`]. Permissions for the task end.
     pub fn stop(&mut self) -> Step {
         self.revision += 1;
+        if !self.crowd.members.is_empty() {
+            return self.stop_all();
+        }
         if let Some(mut child) = self.child.take() {
             // The specialist ends with the lead; a call it had under way is the task's.
             let under = match child.stop() {
@@ -2335,13 +2338,14 @@ impl Agent {
             self.trace.push(Event { kind: "result", text: text.clone() });
             return Ok(self.conclude(c, text, Vec::new()));
         }
-        let Some(c) = self.unsettled.as_ref() else {
-            return Err(AgentError::WrongStep);
+        let c = match self.unsettled.as_ref() {
+            Some(c) if c.id == id => self.unsettled.take().expect("checked"),
+            _ => match self.crowd.unsettled.iter().position(|c| c.id == id) {
+                Some(i) => self.crowd.unsettled.remove(i),
+                None if self.unsettled.is_none() => return Err(AgentError::WrongStep),
+                None => return Err(AgentError::WrongCall),
+            },
         };
-        if c.id != id {
-            return Err(AgentError::WrongCall);
-        }
-        let c = self.unsettled.take().expect("checked");
         let text = match ended {
             Ended::Done => format!("The last task was stopped while this was under way; it did happen: {}.", c.summary),
             Ended::NotDone => format!("The last task was stopped while this was under way; it did not happen: {}.", c.summary),
@@ -2349,8 +2353,12 @@ impl Agent {
         };
         self.turns.push(told(text));
         self.revision += 1;
+        if self.unsettled.is_none() && !self.crowd.unsettled.is_empty() {
+            // The next of several calls stopped under way.
+            self.unsettled = Some(self.crowd.unsettled.remove(0));
+        }
         if let Phase::Done(o) = &mut self.phase {
-            o.unsettled = None;
+            o.unsettled = self.unsettled.clone();
         }
         Ok(self.resume())
     }
@@ -2480,6 +2488,10 @@ impl Agent {
             }
         }
         self.talk.news.push(text.to_owned());
+        // Every agent at work beside the lead hears it too.
+        for m in &mut self.crowd.members {
+            m.agent.talk.news.push(text.to_owned());
+        }
         true
     }
 
@@ -3133,6 +3145,12 @@ impl Agent {
     }
 
     fn snapshot_with(&self, pictures: bool) -> String {
+        self.snapshot_value(pictures, None).to_string()
+    }
+
+    /// The snapshot as JSON. An agent at work beside the lead is saved with the lead's extensions
+    /// (`lent`), and without the shared things, which the lead's snapshot holds.
+    fn snapshot_value(&self, pictures: bool, lent: Option<&[Box<dyn Extension>]>) -> Value {
         let data = |d: &str| if pictures { d.to_owned() } else { String::new() };
         let turns: Vec<Value> = self
             .turns
@@ -3176,25 +3194,28 @@ impl Agent {
             "phase": phase, "call": call, "outcome": outcome,
         });
         self.save_talk(&mut v);
-        if self.has_ext() {
-            let mut exts = serde_json::Map::new();
-            for e in self.all_exts() {
-                let info = e.info();
-                exts.insert(info.name, json!({"version": info.version, "state": e.save()}));
+        let all_exts = lent.unwrap_or_else(|| self.all_exts());
+        if !all_exts.is_empty() {
+            if lent.is_none() {
+                let mut exts = serde_json::Map::new();
+                for e in all_exts {
+                    let info = e.info();
+                    exts.insert(info.name, json!({"version": info.version, "state": e.save()}));
+                }
+                for (name, saved) in &self.ext_saved {
+                    exts.insert(name.clone(), saved.clone());
+                }
+                v["extensions"] = Value::Object(exts);
+                v["data"] = json!({"marks": gate::marks_json(&self.marks), "addresses": self.seen.to_json()});
+                v["handed"] = json!(self.handed.iter().map(|(e, t, p, c)| json!([e, t, p, c])).collect::<Vec<_>>());
+                v["permissions"] = json!({
+                    "task": self.grants.iter().filter(|g| !g.always).map(gate::grant_json).collect::<Vec<_>>(),
+                    "kept": self.kept.iter().map(|(e, t, j)| json!([e, t, gate::judgement_json(j)])).collect::<Vec<_>>(),
+                });
             }
-            for (name, saved) in &self.ext_saved {
-                exts.insert(name.clone(), saved.clone());
-            }
-            v["extensions"] = Value::Object(exts);
-            v["data"] = json!({"marks": gate::marks_json(&self.marks), "addresses": self.seen.to_json()});
-            v["handed"] = json!(self.handed.iter().map(|(e, t, p, c)| json!([e, t, p, c])).collect::<Vec<_>>());
-            v["permissions"] = json!({
-                "task": self.grants.iter().filter(|g| !g.always).map(gate::grant_json).collect::<Vec<_>>(),
-                "kept": self.kept.iter().map(|(e, t, j)| json!([e, t, gate::judgement_json(j)])).collect::<Vec<_>>(),
-            });
             v["open"] = match &self.open {
                 Some(o) => json!({
-                    "call": o.call, "ext": o.ext.and_then(|i| self.all_exts().get(i)).map(|e| e.info().name), "tool": o.tool, "args": o.args,
+                    "call": o.call, "ext": o.ext.and_then(|i| all_exts.get(i)).map(|e| e.info().name), "tool": o.tool, "args": o.args,
                     "judged": o.judged.as_ref().map(gate::judged_json), "approved": o.approved.as_ref().map(gate::judgement_json), "changes": o.changes,
                 }),
                 None => Value::Null,
@@ -3210,7 +3231,8 @@ impl Agent {
                 v["child_name"] = json!(self.child_name);
             }
         }
-        v.to_string()
+        self.save_team(&mut v, pictures);
+        v
     }
 
     /// Rebuilds an agent from [`Agent::snapshot`] text. Give it the same tools (and a config).
@@ -3278,6 +3300,7 @@ impl Agent {
             }
             a.child = Some(Box::new(child));
         }
+        a.open_team(&v, with.team, with.sealed)?;
         if a.has_ext() && v["v"] == 1 {
             // Saved before marks existed: nobody knows what was read.
             a.marks.add(&Marks::both());
@@ -3373,7 +3396,9 @@ impl Agent {
             });
         }
         a.load_talk(&v["talk"]);
-        if a.has_ext() {
+        // An agent saved beside the lead has none of the shared things: they stay as lent.
+        let shared = !(v["team_member"] == true);
+        if a.has_ext() && shared {
             a.marks = gate::marks_from(&v["data"]["marks"]);
             a.seen = Seen::from_json(&v["data"]["addresses"]);
             a.handed = v["handed"].as_array().into_iter().flatten().map(|h| (h[0].as_str().unwrap_or("").to_owned(), h[1].as_str().unwrap_or("").to_owned(), h[2].as_str().unwrap_or("").to_owned(), h[3].as_u64().unwrap_or(0) as u32)).collect();
@@ -3383,6 +3408,8 @@ impl Agent {
                 g
             }));
             a.kept = v["permissions"]["kept"].as_array().into_iter().flatten().map(|k| (k[0].as_str().unwrap_or("").to_owned(), k[1].as_str().unwrap_or("").to_owned(), gate::judgement_from(&k[2]))).collect();
+        }
+        if a.has_ext() {
             a.rest = v["rest"].as_array().into_iter().flatten().map(|c| (c[0].as_str().unwrap_or("").to_owned(), c[1].clone())).collect();
             a.batch_stop = v["batch_stop"].as_bool().unwrap_or(false);
             if v["unsettled"].is_object() {
@@ -3501,7 +3528,7 @@ fn parse_snapshot(snapshot: &str) -> Result<Value, String> {
         if !v["revision"].is_u64() || !v["turns"].is_array() || !v["needs"].is_array() {
             return Err("the snapshot is missing a needed field".into());
         }
-        if let Some(n) = v["needs"].as_array().into_iter().flatten().find(|n| n.as_str() != Some("extensions")) {
+        if let Some(n) = v["needs"].as_array().into_iter().flatten().find(|n| !matches!(n.as_str(), Some("extensions" | "team"))) {
             return Err(format!("the snapshot needs {n}, which this version does not understand"));
         }
     }

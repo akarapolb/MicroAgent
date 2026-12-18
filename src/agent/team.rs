@@ -61,6 +61,8 @@ pub(super) struct Crowd {
     pub(super) side: Option<String>,
     /// The agent whose ask the person is being shown: asks come one at a time.
     pub(super) asking: Option<AgentId>,
+    /// After a stop: the calls beyond the first ([`Outcome::unsettled`]) that may have happened.
+    pub(super) unsettled: Vec<ToolCall>,
 }
 
 /// A place an agent has begun to change: no other may change it until that agent is done.
@@ -379,6 +381,112 @@ impl Agent {
             return self.ask();
         }
         self.next_ready()
+    }
+}
+
+impl Agent {
+    /// Every call that may have happened when the task was stopped: the one in
+    /// [`Outcome::unsettled`] and, with agents side by side, the others. Settle each with
+    /// [`Agent::settle`].
+    pub fn unsettled(&self) -> Vec<ToolCall> {
+        self.unsettled.iter().chain(&self.crowd.unsettled).cloned().collect()
+    }
+
+    /// Stop with agents at work: none starts anything more. Each ends, and every call that was
+    /// under way is listed as one that may have happened.
+    pub(super) fn stop_all(&mut self) -> Step {
+        let mut under = Vec::new();
+        for mut m in std::mem::take(&mut self.crowd.members) {
+            self.lend(&mut m.agent);
+            let step = m.agent.stop();
+            self.take_back(&mut m.agent);
+            self.gather(&mut m);
+            if let Step::Done(o) = step {
+                under.extend(o.unsettled);
+            }
+        }
+        self.crowd.claims.clear();
+        self.crowd.asking = None;
+        self.crowd.current = self.id;
+        // The lead's own call, if one was under way, comes first.
+        let Step::Done(mut o) = self.stop() else {
+            return self.resume();
+        };
+        for c in under {
+            if o.unsettled.is_none() {
+                o.unsettled = Some(c.clone());
+                self.unsettled = Some(c);
+            } else {
+                self.crowd.unsettled.push(c);
+            }
+        }
+        if !self.crowd.unsettled.is_empty() {
+            self.trace.push(Event { kind: "unsettled", text: format!("{} calls may have happened", self.crowd.unsettled.len() + 1) });
+        }
+        self.phase = Phase::Done(o.clone());
+        Step::Done(o)
+    }
+
+    /// The agents at work, in the lead's snapshot: each whole, without the shared things.
+    pub(super) fn save_team(&self, v: &mut Value, pictures: bool) {
+        if !self.crowd.members.is_empty() {
+            if let Some(needs) = v["needs"].as_array_mut() {
+                needs.push(json!("team"));
+            }
+            let exts = self.all_exts();
+            v["team"] = json!(self
+                .crowd
+                .members
+                .iter()
+                .map(|m| {
+                    let mut agent = m.agent.snapshot_value(pictures, Some(exts));
+                    agent["team_member"] = json!(true);
+                    json!({"id": m.agent.id.0, "name": m.name, "call": call_json(&m.call), "slot": m.slot, "agent": agent})
+                })
+                .collect::<Vec<_>>());
+            v["current"] = json!(self.crowd.current.0);
+            v["asking"] = json!(self.crowd.asking.map(|a| a.0));
+        }
+        if !self.crowd.claims.is_empty() {
+            v["claims"] = json!(self.crowd.claims.iter().map(|c| json!([c.place, c.agent.0, c.name])).collect::<Vec<_>>());
+        }
+        if !self.crowd.unsettled.is_empty() {
+            v["unsettled_more"] = json!(self.crowd.unsettled.iter().map(call_json).collect::<Vec<_>>());
+        }
+    }
+
+    /// Brings back the agents that were at work, each with the shared things lent while it is
+    /// filled in. A call one had handed over comes back as [`Step::Check`].
+    pub(super) fn open_team(&mut self, v: &Value, team: Option<Team>, sealed: bool) -> Result<(), AgentError> {
+        if team.is_some() {
+            self.crowd.team = team;
+        }
+        let list = v["team"].as_array().cloned().unwrap_or_default();
+        if !list.is_empty() && self.crowd.team.is_none() {
+            return Err(AgentError::BadSnapshot("agents were at work side by side: open it with Reopen::team".into()));
+        }
+        for t in &list {
+            let call = self.call_from(&t["call"]);
+            let mut child = self.make_child(&call).map_err(AgentError::BadSnapshot)?;
+            let name = t["name"].as_str().unwrap_or("").to_owned();
+            child.id = AgentId(t["id"].as_u64().unwrap_or(0) as u32);
+            child.crowd.side = Some(name.clone());
+            self.lend(&mut child);
+            let mut child = Agent::fill(child, &t["agent"]).map_err(AgentError::BadSnapshot)?;
+            if !sealed {
+                child.unseal();
+            }
+            self.take_back(&mut child);
+            self.crowd.members.push(Member { agent: Box::new(child), name, call, slot: t["slot"].as_u64().map(|n| n as usize) });
+        }
+        self.crowd.current = AgentId(v["current"].as_u64().unwrap_or(0) as u32);
+        self.crowd.asking = v["asking"].as_u64().map(|a| AgentId(a as u32));
+        self.crowd.claims = v["claims"].as_array().into_iter().flatten().map(|c| Claim { place: c[0].as_str().unwrap_or("").to_owned(), agent: AgentId(c[1].as_u64().unwrap_or(0) as u32), name: c[2].as_str().unwrap_or("").to_owned() }).collect();
+        self.crowd.unsettled = v["unsettled_more"].as_array().into_iter().flatten().map(|c| self.call_from(c)).collect();
+        if matches!(self.phase, Phase::Waiting) && self.crowd.members.is_empty() && !self.in_batch() {
+            return Err(AgentError::BadSnapshot("the lead waits for agents that are not saved".into()));
+        }
+        Ok(())
     }
 }
 

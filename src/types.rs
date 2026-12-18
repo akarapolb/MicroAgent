@@ -145,11 +145,14 @@ pub struct Reopen {
     pub sealed: bool,
     /// The newest revision the host knows of. An older snapshot is refused.
     pub latest: Option<u64>,
+    /// How agents may work side by side, as given to [`crate::Agent::with_team`]. Needed to open a
+    /// task saved with agents at work beside the lead.
+    pub team: Option<crate::agent::Team>,
 }
 
 impl Reopen {
     pub fn new(extensions: Vec<Box<dyn Extension>>) -> Reopen {
-        Reopen { extensions, rules: Rules::default(), always: Vec::new(), specialists: Vec::new(), skills: Vec::new(), without: Vec::new(), sealed: false, latest: None }
+        Reopen { extensions, rules: Rules::default(), always: Vec::new(), specialists: Vec::new(), skills: Vec::new(), without: Vec::new(), sealed: false, latest: None, team: None }
     }
 
     pub fn rules(mut self, rules: Rules) -> Reopen {
@@ -184,6 +187,11 @@ impl Reopen {
 
     pub fn latest(mut self, revision: u64) -> Reopen {
         self.latest = Some(revision);
+        self
+    }
+
+    pub fn team(mut self, team: crate::agent::Team) -> Reopen {
+        self.team = Some(team);
         self
     }
 }
