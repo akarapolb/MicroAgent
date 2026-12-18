@@ -1,0 +1,300 @@
+//! Several agents side by side (build part 13). The lead hands work to specialists, and they work
+//! at the same time: [`Agent::ready`] lists every step that is ready, and the host carries them
+//! out together. A host that knows nothing of this still works: every method returns one ready
+//! step, and its answer goes to the agent that step belongs to.
+//!
+//! The things the agents share (extensions, permissions, kept yeses, marks, known addresses, the
+//! step counter) stay with the lead, and are lent to an agent only while it takes an answer, so
+//! every call passes the same gate as the lead's own.
+
+use super::*;
+use crate::types::{AgentError, AgentId};
+
+/// How agents may work side by side: given to the lead with [`Agent::with_team`]. Off unless the
+/// host gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Team {
+    /// How many agents may work at once, besides the lead. Further delegations in the same list
+    /// wait for one of them to finish.
+    pub at_once: usize,
+}
+
+impl Team {
+    /// `at_once` agents at a time (at least one).
+    pub fn new(at_once: usize) -> Team {
+        Team { at_once: at_once.max(1) }
+    }
+}
+
+/// A step that is ready, and the agent it belongs to.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Ready {
+    pub agent: AgentId,
+    /// The agent's name: `lead`, or the specialist's.
+    pub name: String,
+    pub step: Step,
+}
+
+/// An agent at work beside the lead.
+pub(super) struct Member {
+    pub(super) agent: Box<Agent>,
+    pub(super) name: String,
+    /// The lead's call it answers.
+    pub(super) call: ToolCall,
+    /// Its place among the results of the lead's list of calls; `None` for a delegation alone.
+    pub(super) slot: Option<usize>,
+}
+
+/// The lead's side-by-side work: the host's settings and the agents at work.
+#[derive(Default)]
+pub(super) struct Crowd {
+    pub(super) team: Option<Team>,
+    pub(super) members: Vec<Member>,
+    /// The agent whose step was returned last: an answer without a number goes to it.
+    pub(super) current: AgentId,
+}
+
+impl Crowd {
+    pub(super) fn on(&self) -> bool {
+        self.team.is_some()
+    }
+
+    /// As many agents are at work as may be.
+    pub(super) fn full(&self) -> bool {
+        self.team.as_ref().is_some_and(|t| self.members.len() >= t.at_once)
+    }
+
+    /// The agent at work whose step was returned last, if it is not the lead.
+    pub(super) fn member_now(&self) -> Option<usize> {
+        self.members.iter().position(|m| m.agent.id == self.current)
+    }
+
+    /// The agent at work whose open step has this number.
+    pub(super) fn member_with(&self, id: u32) -> Option<usize> {
+        self.members.iter().position(|m| m.agent.step_id() == Some(id) || m.agent.unsettled.as_ref().is_some_and(|c| c.id == id))
+    }
+}
+
+impl Agent {
+    /// Lets agents work side by side: the specialists of one list of calls (see
+    /// [`Config::max_batch`]) start together, up to `team.at_once`, and [`Agent::ready`] lists
+    /// every step that is ready. Without it, specialists work one at a time, as before.
+    pub fn with_team(mut self, team: Team) -> Agent {
+        self.crowd.team = Some(team);
+        self
+    }
+
+    /// The host's settings for agents side by side, if it gave them.
+    pub fn team(&self) -> Option<&Team> {
+        self.crowd.team.as_ref()
+    }
+
+    /// The agents at work beside the lead: number and name.
+    pub fn at_work(&self) -> Vec<(AgentId, &str)> {
+        self.crowd.members.iter().map(|m| (m.agent.id, m.name.as_str())).collect()
+    }
+
+    /// Every step that is ready now, each with its agent: the lead's own, unless it is waiting for
+    /// the others, and one for each agent at work. Carry them out at the same time, each once.
+    /// Answer a step that has a number ([`Step::Run`], [`Step::Approve`], ...) with the usual
+    /// method; it finds its agent by the number. For a step without one ([`Step::Ask`],
+    /// [`Step::Question`], [`Step::Summarize`]), call [`Agent::focus`] with its agent first. A step
+    /// stays in the list until it is answered.
+    pub fn ready(&mut self) -> Vec<Ready> {
+        if let Some(c) = self.child.as_mut() {
+            // A specialist one at a time, as before.
+            let step = c.resume();
+            return vec![Ready { agent: c.id, name: self.child_name.clone(), step }];
+        }
+        let mut all = Vec::new();
+        if self.crowd.members.is_empty() || !matches!(self.phase, Phase::Waiting) {
+            let step = self.own_step();
+            all.push(Ready { agent: self.id, name: "lead".into(), step });
+        }
+        let mut members = std::mem::take(&mut self.crowd.members);
+        for m in &mut members {
+            self.lend(&mut m.agent);
+            let step = m.agent.resume();
+            self.take_back(&mut m.agent);
+            all.push(Ready { agent: m.agent.id, name: m.name.clone(), step });
+        }
+        self.crowd.members = members;
+        all
+    }
+
+    /// Makes this agent's step the current one, so the next answer without a number (a reply, an
+    /// answer to a question) goes to it. Returns its step. An error if it has no ready step.
+    pub fn focus(&mut self, agent: AgentId) -> Result<Step, AgentError> {
+        let r = self.ready().into_iter().find(|r| r.agent == agent).ok_or(AgentError::WrongStep)?;
+        self.crowd.current = agent;
+        Ok(r.step)
+    }
+
+    /// The number of the step this agent waits on, if it has one.
+    pub(super) fn step_id(&self) -> Option<u32> {
+        match &self.phase {
+            Phase::Tool(c) | Phase::Check(c) => Some(c.id),
+            Phase::Inspect(s) => Some(s.id),
+            Phase::Approve(a) => Some(a.id),
+            Phase::HandOver(h) => Some(h.id),
+            _ => None,
+        }
+    }
+
+    /// One ready step: the current agent's if it has one, else the first.
+    pub(super) fn next_ready(&mut self) -> Step {
+        let list = self.ready();
+        let at = list.iter().position(|r| r.agent == self.crowd.current).unwrap_or(0);
+        match list.into_iter().nth(at) {
+            Some(r) => {
+                self.crowd.current = r.agent;
+                r.step
+            }
+            None => self.own_step(),
+        }
+    }
+
+    /// An answer that cannot be refused, for the agent at work at `i`.
+    pub(super) fn pass(&mut self, i: usize, f: impl FnOnce(&mut Agent) -> Step) -> Step {
+        match self.deliver(i, |a| Ok(f(a))) {
+            Ok(step) => step,
+            Err(_) => self.resume(),
+        }
+    }
+
+    /// Gives an answer to the agent at work at `i`, with the shared things lent to it. Returns a
+    /// ready step: its next one, if it can be shown now. A refused answer changes nothing.
+    pub(super) fn deliver(&mut self, i: usize, f: impl FnOnce(&mut Agent) -> Result<Step, AgentError>) -> Result<Step, AgentError> {
+        let mut m = self.crowd.members.remove(i);
+        self.lend(&mut m.agent);
+        let r = f(&mut m.agent);
+        self.take_back(&mut m.agent);
+        self.gather(&mut m);
+        let step = match r {
+            Ok(s) => s,
+            Err(e) => {
+                self.crowd.members.insert(i, m);
+                return Err(e);
+            }
+        };
+        self.revision += 1;
+        self.crowd.current = m.agent.id;
+        if let Step::Done(o) = step {
+            return Ok(self.member_done(m, o));
+        }
+        self.crowd.members.insert(i, m);
+        Ok(self.next_ready())
+    }
+
+    /// The agent's trace and spans become the task's as they happen, each line with its name.
+    fn gather(&mut self, m: &mut Member) {
+        for e in m.agent.trace.drain(..) {
+            self.trace.push(Event { kind: e.kind, text: format!("[{}] {}", m.name, e.text) });
+        }
+        self.spans.append(&mut m.agent.spans);
+    }
+
+    /// The lead's call that hands work over: it counts once, like any call.
+    fn handing(&mut self, name: String, args: Value) -> ToolCall {
+        let id = self.take_id();
+        self.calls += 1;
+        let mut call = ToolCall::new(&name, args);
+        call.id = id;
+        call.call = id;
+        call.agent = self.id;
+        call.summary = self.summary_for(&name, &call.args);
+        self.trace.push(Event { kind: "call", text: format!("{} {}", call.name, call.args) });
+        call
+    }
+
+    /// A delegation alone: the lead waits for it.
+    pub(super) fn start_alone(&mut self, name: String, args: Value) -> Step {
+        let call = self.handing(name, args);
+        match self.start_member(call.clone(), None) {
+            None => {
+                self.phase = Phase::Waiting;
+                self.next_ready()
+            }
+            Some(text) => self.conclude(call, text, Vec::new()),
+        }
+    }
+
+    /// A delegation in a list of calls: it starts now, and its result keeps its place in the list.
+    pub(super) fn start_in_batch(&mut self, name: String, args: Value) {
+        let call = self.handing(name, args);
+        let slot = self.batch_done.len();
+        self.batch_done.push((call.clone(), String::new(), Vec::new()));
+        if let Some(text) = self.start_member(call, Some(slot)) {
+            self.batch_done[slot].1 = text;
+        }
+    }
+
+    /// Starts an agent for this call. `None` when it is at work; otherwise the text the lead's model
+    /// is told, as when it could not start, or ended at once.
+    fn start_member(&mut self, call: ToolCall, slot: Option<usize>) -> Option<String> {
+        let mut child = match self.make_child(&call) {
+            Ok(c) => c,
+            Err(why) => {
+                let text = format!("Error: {why}");
+                self.trace.push(Event { kind: "result", text: text.clone() });
+                return Some(text);
+            }
+        };
+        let name = call.args["to"].as_str().unwrap_or("").to_owned();
+        child.id = AgentId(self.next_agent);
+        self.next_agent += 1;
+        self.trace.push(Event { kind: "specialist", text: format!("{name} is agent {}", child.id.0) });
+        self.lend(&mut child);
+        let step = child.start(call.args["task"].as_str().unwrap_or(""), call.args["context"].as_str().unwrap_or(""));
+        self.take_back(&mut child);
+        let mut m = Member { agent: Box::new(child), name, call, slot };
+        self.gather(&mut m);
+        if let Step::Done(o) = step {
+            let text = member_text(&o);
+            self.trace.push(Event { kind: "result", text: format!("[{}] {text}", m.name) });
+            return Some(text);
+        }
+        self.crowd.members.push(m);
+        None
+    }
+
+    /// An agent at work has finished: its result goes to the lead.
+    fn member_done(&mut self, m: Member, o: Outcome) -> Step {
+        let text = member_text(&o);
+        self.trace.push(Event { kind: "result", text: format!("[{}] {text}", m.name) });
+        match m.slot {
+            None => self.conclude(m.call, text, Vec::new()),
+            Some(at) => {
+                if let Some(done) = self.batch_done.get_mut(at) {
+                    done.1 = text;
+                }
+                self.after_members()
+            }
+        }
+    }
+
+    /// The lead goes on, if it was waiting: more of its list, or the model once all are done.
+    pub(super) fn after_members(&mut self) -> Step {
+        if !matches!(self.phase, Phase::Waiting) {
+            return self.next_ready();
+        }
+        if self.in_batch() {
+            return self.next_in_batch();
+        }
+        if self.crowd.members.is_empty() {
+            // Nothing left to wait for.
+            return self.ask();
+        }
+        self.next_ready()
+    }
+}
+
+/// What the lead's model is told when an agent it handed work to ends.
+fn member_text(o: &Outcome) -> String {
+    match &o.stop {
+        Stop::Done => o.summary.clone(),
+        other => format!("Error: the specialist {}", other.label()),
+    }
+}

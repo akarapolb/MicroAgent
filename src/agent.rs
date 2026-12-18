@@ -13,6 +13,10 @@ use crate::history::{estimate_tokens, too_long, Chunks, History};
 use crate::protocol::{calls_json, Form, Move, Protocol, TextProtocol};
 use std::borrow::Cow;
 
+mod team;
+use team::Crowd;
+pub use team::{Ready, Team};
+
 /// What one picture counts for in tokens, when deciding cuts.
 const PICTURE_TOKENS: usize = 1000;
 /// The least room a history keeps after the model said a request was too long.
@@ -520,6 +524,8 @@ enum Phase {
     Approve(Approval),
     HandOver(HandOver),
     Check(ToolCall),
+    /// The lead waits for the agents working side by side ([`Team`]); their steps are the ready ones.
+    Waiting,
 }
 
 /// One task in progress. Make one per task, or, with [`Config::chat`], one per conversation (see
@@ -610,6 +616,8 @@ pub struct Agent {
     history: Arc<dyn History>,
     /// The trace as data.
     spans: Vec<Span>,
+    /// Agents working side by side, when the host allows it ([`Agent::with_team`]).
+    crowd: Crowd,
 }
 
 /// An extension's call in progress.
@@ -693,6 +701,7 @@ impl Agent {
             protocol: Arc::new(TextProtocol),
             history: Arc::new(Chunks::default()),
             spans: Vec::new(),
+            crowd: Crowd::default(),
         }
     }
 
@@ -1033,6 +1042,9 @@ impl Agent {
 
     /// The person's answer to a [`Step::Question`].
     pub fn answer(&mut self, text: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.answer(text));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.answer(text);
             return self.after_child(st);
@@ -1138,6 +1150,13 @@ impl Agent {
     /// provider's own ids and message, which go back to it as they came), what it cost and how
     /// long it took. See [`Reply::from_openai`] and the others. Returns the next step.
     pub fn reply_with(&mut self, reply: Reply) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            // Every agent's requests count against the task's limits.
+            if let Some(u) = reply.usage {
+                self.count(u);
+            }
+            return self.pass(i, |a| a.reply_with(reply));
+        }
         if self.child.is_some() {
             // A specialist's requests count against the task's limits too.
             if let Some(u) = reply.usage {
@@ -1312,6 +1331,9 @@ impl Agent {
 
     /// The output of a [`Step::Run`], with the call's `id`.
     pub fn result(&mut self, id: u32, out: ToolOutput) -> Step {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.pass(i, |a| a.result(id, out));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.result(id, out);
             return self.after_child(st);
@@ -1384,10 +1406,25 @@ impl Agent {
                 self.batch_done.push((call, why.to_owned(), Vec::new()));
                 continue;
             }
+            if name == DELEGATE && self.crowd.on() {
+                // Started side by side, as many as the host allows; the rest of the list goes on.
+                if self.crowd.full() {
+                    self.rest.insert(0, (name, args));
+                    self.phase = Phase::Waiting;
+                    return self.next_ready();
+                }
+                self.start_in_batch(name, args);
+                continue;
+            }
             return match ext {
                 Some(i) => self.start_ext(name, args, i),
                 None => self.start_host(name, args),
             };
+        }
+        if !self.crowd.members.is_empty() {
+            // Agents side by side are still at work: the batch is over when they are.
+            self.phase = Phase::Waiting;
+            return self.next_ready();
         }
         // The whole batch is over: one turn for the reply, one for all its results, each call's
         // pictures under its own result.
@@ -1478,6 +1515,9 @@ impl Agent {
     /// The summary the model wrote for a [`Step::Summarize`]. The summarised steps are dropped
     /// from the history and the summary is shown in their place.
     pub fn summary(&mut self, text: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.summary(text));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.summary(text);
             return self.after_child(st);
@@ -1503,6 +1543,9 @@ impl Agent {
 
     /// The summary could not be made. The old steps are dropped instead, and the task goes on.
     pub fn summary_failed(&mut self) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.summary_failed());
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.summary_failed();
             return self.after_child(st);
@@ -1540,6 +1583,9 @@ impl Agent {
 
     /// The model call itself failed (network, key, quota). Ends the task.
     pub fn fail(&mut self, why: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.fail(why));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.fail(why);
             return self.after_child(st);
@@ -1603,6 +1649,14 @@ impl Agent {
         if let Some(c) = self.child.as_mut() {
             return c.resume();
         }
+        if !self.crowd.members.is_empty() {
+            return self.next_ready();
+        }
+        self.own_step()
+    }
+
+    /// The lead's own step, whatever the agents beside it are doing.
+    fn own_step(&mut self) -> Step {
         match self.phase.clone() {
             Phase::Idle => self.finish(Stop::Failed("the task was never started".into()), String::new()),
             Phase::Model => Step::Ask(self.request()),
@@ -1615,6 +1669,7 @@ impl Agent {
             Phase::Approve(a) => Step::Approve(a),
             Phase::HandOver(h) => Step::HandOver(h),
             Phase::Check(c) => Step::Check(c),
+            Phase::Waiting => self.after_members(),
         }
     }
 
@@ -1842,6 +1897,9 @@ impl Agent {
     /// The host's own tool: its policy as before. Once extensions are installed, guards and the
     /// data rule can make it ask, or refuse it.
     fn start_host(&mut self, name: String, args: Value) -> Step {
+        if name == DELEGATE && self.crowd.on() {
+            return self.start_alone(name, args);
+        }
         if name == DELEGATE && self.has_ext() {
             let id = self.take_id();
             self.calls += 1;
@@ -2102,6 +2160,9 @@ impl Agent {
 
     /// The facts for a [`Step::Inspect`], or why the host could not look.
     pub fn facts(&mut self, id: u32, facts: Result<Value, String>) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.facts(id, facts));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.facts(id, facts);
             return r.map(|st| self.after_child(st));
@@ -2123,6 +2184,9 @@ impl Agent {
 
     /// The person's answer to a [`Step::Approve`]. Only an answer the step offered is taken.
     pub fn decide(&mut self, id: u32, answer: Answer) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.decide(id, answer));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.decide(id, answer);
             return r.map(|st| self.after_child(st));
@@ -2176,6 +2240,9 @@ impl Agent {
 
     /// What became of a [`Step::HandOver`].
     pub fn handed(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.handed(id, ended));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.handed(id, ended);
             return r.map(|st| self.after_child(st));
@@ -2201,6 +2268,9 @@ impl Agent {
     /// The thing a [`Step::Run`] was for has changed since it was judged, as the driver found just
     /// before acting: it is judged again. A yes holds only if the judgement is the same.
     pub fn changed(&mut self, id: u32) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.changed(id));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.changed(id);
             return r.map(|st| self.after_child(st));
@@ -2229,6 +2299,9 @@ impl Agent {
     /// What became of a call when the host cannot give its result: the call in a [`Step::Check`]
     /// or an extension's [`Step::Run`], or the one in [`Outcome::unsettled`] after the task ended.
     pub fn settle(&mut self, id: u32, ended: Ended) -> Result<Step, AgentError> {
+        if let Some(i) = self.crowd.member_with(id) {
+            return self.deliver(i, |a| a.settle(id, ended));
+        }
         if let Some(c) = self.child.as_mut() {
             let r = c.settle(id, ended);
             return r.map(|st| self.after_child(st));
@@ -2272,6 +2345,9 @@ impl Agent {
 
     /// The careful answer to a step this host does not know: never runs anything, never means yes.
     pub fn unsupported(&mut self) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.unsupported());
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.unsupported();
             return self.after_child(st);
@@ -2287,7 +2363,7 @@ impl Agent {
             Phase::Tool(c) if c.from_extension() => self.settle(c.id, Ended::NotDone).unwrap_or_else(|_| self.resume()),
             Phase::Tool(c) => self.result(c.id, ToolOutput::error("this app cannot run it")),
             Phase::Check(c) => self.settle(c.id, Ended::Unknown).unwrap_or_else(|_| self.resume()),
-            Phase::Idle | Phase::Done(_) => self.resume(),
+            Phase::Idle | Phase::Done(_) | Phase::Waiting => self.resume(),
         }
     }
 
@@ -2516,8 +2592,8 @@ impl Agent {
                 if self.calls >= self.cfg.max_calls {
                     return self.at_call_limit(raw);
                 }
-                if self.has_ext() {
-                    // Each call is judged when its turn comes.
+                if self.has_ext() || self.crowd.on() {
+                    // Each call is judged when its turn comes; delegations may start side by side.
                     self.batch_reply = raw.trim().to_owned();
                     self.batch_stop = false;
                     self.rest = calls;
@@ -2744,6 +2820,9 @@ impl Agent {
     /// request was too long for the model, the history is shrunk and the same step is asked again,
     /// once. Otherwise the task ends, as with [`Agent::fail`]. [`crate::run`] calls this for you.
     pub fn model_failed(&mut self, why: &str) -> Step {
+        if let Some(i) = self.crowd.member_now() {
+            return self.pass(i, |a| a.model_failed(why));
+        }
         if let Some(c) = self.child.as_mut() {
             let st = c.model_failed(why);
             return self.after_child(st);
@@ -3069,6 +3148,7 @@ impl Agent {
             Phase::Inspect(st) => ("inspect", json!({"id": st.id}), Value::Null),
             Phase::Approve(a) => ("approve", json!({"id": a.id, "why": a.why, "offers": a.offers.iter().map(|o| o.name()).collect::<Vec<_>>(), "judged": gate::judged_json(&a.judged)}), Value::Null),
             Phase::HandOver(h) => ("hand_over", json!({"id": h.id, "judged": gate::judged_json(&h.judged)}), Value::Null),
+            Phase::Waiting => ("waiting", Value::Null, Value::Null),
         };
         let mut v = json!({
             "v": 2, "revision": self.revision, "needs": if self.has_ext() { json!(["extensions"]) } else { json!([]) },
@@ -3371,6 +3451,7 @@ impl Agent {
                 })
             }
             "question" => Phase::Question(v["call"].as_str().unwrap_or("").to_owned()),
+            "waiting" => Phase::Waiting,
             "done" => {
                 let label = v["outcome"]["stop"].as_str().unwrap_or("done").to_owned();
                 let stop = if v["outcome"]["failed"].as_bool().unwrap_or(false) {
