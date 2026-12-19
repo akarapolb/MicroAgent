@@ -2183,7 +2183,15 @@ impl Agent {
             // A host tool whose arguments go out (a web search) is a send, not typing on a place.
             let effects: &[Effect] = if sends_out { &[Effect::from_risk(risk), Effect::Send] } else { &[Effect::from_risk(risk)] };
             let j = Judgement::new(&call.summary, "app", effects).sends(sends);
-            let mut raised = gate::data_rule(&j, &self.marks, &self.rules, false).unwrap_or_else(Verdict::free);
+            // The fixed floor holds for the host's own tools too, by their risk: reaching outside is
+            // a send and money is a purchase, so they ask every time, whatever the policy says. A
+            // tool that only looks but sends its words (a search) is left to the data rule.
+            // Milder asks stay the policy's, as before.
+            let own = gate::floor(&Judgement::new(&call.summary, "app", &[Effect::from_risk(risk)]), &self.cfg.policy, &self.rules);
+            let mut raised = if own.level >= Level::EveryTime { own } else { Verdict::free() };
+            if let Some(v) = gate::data_rule(&j, &self.marks, &self.rules, false) {
+                raised = raised.strictest(v);
+            }
             let mut judged = Judged { extension: "host".into(), tool: call.name.clone(), judgement: j, inspected: Value::Null, verdict: Verdict::free() };
             let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
             for e in &self.exts {

@@ -219,8 +219,11 @@ impl Job {
 
     /// The settings for a run: the person approved this job (its task, permissions and limits)
     /// when they made it, so no plan is shown; the call limit is the job's.
+    /// With nobody there, the host's own tools that change something or reach outside always ask,
+    /// whatever the base policy says, so they are held for the person.
     pub fn config(&self, base: Config) -> Config {
-        Config { require_plan: false, max_calls: self.limits.calls, ..base }
+        let policy = microagent::Policy { write: true, outside: true, money: true, ..base.policy };
+        Config { require_plan: false, max_calls: self.limits.calls, policy, ..base }
     }
 
     /// The agent for one run: the host's tools and extensions, the job's permissions and nothing
