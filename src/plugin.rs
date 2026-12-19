@@ -64,6 +64,9 @@ pub struct PluginTool {
     /// Its name where it runs, when that differs: an MCP server's own name for the tool, which may
     /// hold characters the model's tool names cannot. By default `name`.
     pub remote: String,
+    /// What it says about itself that the kernel does not trust, shown to the person at review:
+    /// an MCP server's "read-only" hint. It never makes a call milder than its effects.
+    pub said: Vec<String>,
 }
 
 /// One argument of a plugin's tool.
@@ -222,7 +225,7 @@ impl Manifest {
             .map(|t| {
                 let args: Vec<Value> = t.args.iter().map(|a| serde_json::json!({"name": a.name, "kind": kind_name(a.kind), "required": a.required, "description": a.description})).collect();
                 let effects: Vec<&str> = t.effects.iter().map(|e| e.name()).collect();
-                serde_json::json!({"name": t.name, "description": t.description, "effects": effects, "place": t.place, "remote": t.remote, "args": args})
+                serde_json::json!({"name": t.name, "description": t.description, "effects": effects, "place": t.place, "remote": t.remote, "said": t.said, "args": args})
             })
             .collect();
         let skills: Vec<Value> = self.skills.iter().map(|s| serde_json::json!({"name": s.name, "description": s.description, "body": s.body})).collect();
@@ -240,7 +243,7 @@ impl Manifest {
         let Some(old) = agreed else {
             let mut more: Vec<String> = Vec::new();
             for t in &self.tools {
-                more.push(format!("tool {}: {} ({}), at {}", t.name, t.description, effect_list(&t.effects), t.place));
+                more.push(format!("tool {}: {} ({}), at {}{}", t.name, t.description, effect_list(&t.effects), t.place, said(&t.said)));
             }
             for s in &self.skills {
                 more.push(format!("skill {}: {}", s.name, s.description));
@@ -263,7 +266,7 @@ impl Manifest {
         }
         for t in &self.tools {
             match old.tools.iter().find(|o| o.name == t.name) {
-                None => more.push(format!("new tool {}: {} ({}), at {}", t.name, t.description, effect_list(&t.effects), t.place)),
+                None => more.push(format!("new tool {}: {} ({}), at {}{}", t.name, t.description, effect_list(&t.effects), t.place, said(&t.said))),
                 Some(o) => {
                     let added: Vec<Effect> = t.effects.iter().copied().filter(|e| !o.effects.contains(e)).collect();
                     if !added.is_empty() {
@@ -281,6 +284,9 @@ impl Manifest {
                     }
                     if o.description != t.description {
                         other.push(format!("tool {}: {}", t.name, t.description));
+                    }
+                    if o.said != t.said {
+                        other.push(format!("tool {} now{}", t.name, if t.said.is_empty() { " says nothing about itself".to_owned() } else { said(&t.said) }));
                     }
                     let fewer: Vec<Effect> = o.effects.iter().copied().filter(|e| !t.effects.contains(e)).collect();
                     if !fewer.is_empty() {
@@ -321,6 +327,15 @@ fn kind_name(k: Kind) -> &'static str {
     }
 }
 
+/// What a tool says about itself, after its line at review: shown, not trusted.
+fn said(said: &[String]) -> String {
+    if said.is_empty() {
+        String::new()
+    } else {
+        format!("; {} (not checked)", said.join("; "))
+    }
+}
+
 fn effect_list(effects: &[Effect]) -> String {
     effects.iter().map(|e| e.name()).collect::<Vec<_>>().join(", ")
 }
@@ -356,6 +371,13 @@ impl PluginTool {
             r if r.is_empty() => name.clone(),
             r => r,
         };
+        let mut said = Vec::new();
+        for (i, n) in list(obj, "said", at)?.iter().enumerate() {
+            match n.as_str().map(str::trim) {
+                Some(s) if !s.is_empty() => said.push(s.to_owned()),
+                _ => return Err(bad(&format!("{at}.said[{i}]"), "must be text that is not empty")),
+            }
+        }
         let mut args: Vec<PluginArg> = Vec::new();
         for (i, a) in list(obj, "args", at)?.iter().enumerate() {
             let aat = format!("{at}.args[{i}]");
@@ -373,7 +395,7 @@ impl PluginTool {
             }
             args.push(PluginArg { name, kind, required, description: text(o, "description", &aat, false)? });
         }
-        Ok(PluginTool { name, description, args, effects, place, remote })
+        Ok(PluginTool { name, description, args, effects, place, remote, said })
     }
 }
 

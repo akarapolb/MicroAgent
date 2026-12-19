@@ -105,7 +105,21 @@ fn tool(o: &Map<String, Value>, local: &str, remote: &str, at: &str) -> Result<V
             args.push(json!({"name": k, "kind": kind, "required": required.contains(&k.as_str()), "description": help}));
         }
     }
-    Ok(json!({"name": local, "remote": remote, "description": description, "effects": ["unclear"], "args": args}))
+    // What the server says about the tool: shown, and taken at its word only when it is stricter.
+    let hint = |k: &str| o.get("annotations").and_then(|a| a.get(k)).and_then(Value::as_bool);
+    let mut effects = vec!["unclear"];
+    let mut said = Vec::new();
+    if hint("readOnlyHint") == Some(true) {
+        said.push("the server says it only reads");
+    }
+    if hint("destructiveHint") == Some(true) {
+        said.push("the server says it may delete or overwrite");
+        effects.push("delete");
+    }
+    if hint("openWorldHint") == Some(true) {
+        said.push("the server says it reaches places outside this app");
+    }
+    Ok(json!({"name": local, "remote": remote, "description": description, "effects": effects, "said": said, "args": args}))
 }
 
 /// The `params` of a `tools/call` request for a call the kernel judged as this plugin's: the
