@@ -81,6 +81,11 @@ pub const USE_SKILL: &str = "use_skill";
 /// The agent's own tools, which it answers or runs itself.
 const KERNEL_TOOLS: [&str; 6] = [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER, FIND_TOOL];
 
+/// Whether a tool name is the agent's own, so no host tool may have it.
+pub(crate) fn reserved(name: &str) -> bool {
+    KERNEL_TOOLS.contains(&name)
+}
+
 /// The name of the tool that asks the person a question. Reserved. The agent turns a call to it
 /// into [`Step::Question`]; see [`Agent::with_questions`].
 pub const ASK_USER: &str = "ask_user";
@@ -928,6 +933,13 @@ impl Agent {
             Some(v) => v.uncover_known(text),
             None => text.to_owned(),
         }
+    }
+
+    /// The host's own tools that have no code behind them: those not in `can_run`, the names the
+    /// host can run (from a [`crate::Toolbox`], or its own list). Extensions' tools and the agent's
+    /// own are not counted. Call it at the start, so a missing one is found before the model calls it.
+    pub fn tools_without_code(&self, can_run: &[&str]) -> Vec<String> {
+        self.tools.iter().filter(|t| !reserved(&t.name) && self.ext_of(&t.name).is_none() && !can_run.contains(&t.name.as_str())).map(|t| t.name.clone()).collect()
     }
 
     /// Shows the model only a few tools in full once there are more than `after` of them: those
