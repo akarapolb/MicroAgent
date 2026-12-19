@@ -52,7 +52,7 @@ const MAX_HELPER_RESULT: usize = 1500;
 
 /// Tools a helper never has: it cannot hand work on, nor keep notes for the person's later tasks,
 /// nor load the lead's skills.
-const NOT_FOR_HELPERS: [&str; 4] = [DELEGATE, HELPER, REMEMBER, USE_SKILL];
+const NOT_FOR_HELPERS: [&str; 5] = [DELEGATE, HELPER, REMEMBER, USE_SKILL, crate::tool_search::FIND_TOOL];
 
 /// A step that is ready, and the agent it belongs to.
 #[derive(Clone, Debug, PartialEq)]

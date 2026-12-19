@@ -56,6 +56,7 @@ fn clipped(text: &str, at: Option<usize>) -> Cow<'_, str> {
 use crate::types::Reopen;
 use crate::plan::PlanPlace;
 use crate::veil::Veil;
+use crate::tool_search::{find_tool, FIND_TOOL};
 use crate::reply_check::{CheckedStream, ReplyCheck};
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
@@ -77,6 +78,9 @@ const MIN_TURNS_BETWEEN_SUMMARIES: usize = 6;
 
 /// The name of the tool that loads a skill. Reserved. The agent handles it itself.
 pub const USE_SKILL: &str = "use_skill";
+/// The agent's own tools, which it answers or runs itself.
+const KERNEL_TOOLS: [&str; 6] = [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER, FIND_TOOL];
+
 /// The name of the tool that asks the person a question. Reserved. The agent turns a call to it
 /// into [`Step::Question`]; see [`Agent::with_questions`].
 pub const ASK_USER: &str = "ask_user";
@@ -629,6 +633,10 @@ pub struct Agent {
     crowd: Crowd,
     /// Private details hidden from the model ([`Agent::with_veil`]). Not in a snapshot.
     veil: Option<Arc<Veil>>,
+    /// With many tools ([`Agent::with_tool_search`]): past how many only some are shown, the ones
+    /// always shown, and the ones the model found.
+    search: Option<(usize, Vec<String>)>,
+    found: Vec<String>,
 }
 
 /// An extension's call in progress.
@@ -715,6 +723,8 @@ impl Agent {
             spans: Vec::new(),
             crowd: Crowd::default(),
             veil: None,
+            search: None,
+            found: Vec::new(),
         }
     }
 
@@ -731,7 +741,7 @@ impl Agent {
             }
             let at = self.exts.len();
             for tool in ext.tools() {
-                if [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
+                if [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER, FIND_TOOL].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
                     return Err(AgentError::DuplicateTool(tool.name));
                 }
                 self.ext_tools.push((tool.name.clone(), at));
@@ -912,9 +922,38 @@ impl Agent {
         }
     }
 
+    /// Shows the model only a few tools in full once there are more than `after` of them: those
+    /// named in `pinned`, the agent's own, and the ones it finds with a `find_tool` call, which the
+    /// agent answers itself (it does not count against the call limit). The others are listed by
+    /// name, and cannot be called until found. A found tool goes through the same gate. What was
+    /// found is kept in a snapshot; give the same setting again after [`Agent::open`].
+    pub fn with_tool_search(mut self, after: usize, pinned: &[&str]) -> Agent {
+        self.tools.retain(|t| t.name != FIND_TOOL);
+        self.tools.push(find_tool());
+        self.search = Some((after, pinned.iter().map(|p| (*p).to_owned()).collect()));
+        self
+    }
+
+    /// The tools the model may know of: the agent's own, and the lead's when the host limits them.
+    fn known(&self) -> impl Iterator<Item = &Tool> {
+        self.tools.iter().filter(move |t| KERNEL_TOOLS.contains(&t.name.as_str()) || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
+    }
+
+    /// Whether only some tools are shown now: there are more than the host's number.
+    fn searching(&self) -> bool {
+        self.search.as_ref().is_some_and(|(after, _)| self.known().filter(|t| !KERNEL_TOOLS.contains(&t.name.as_str())).count() > *after)
+    }
+
+    /// A tool listed by name only, until it is found.
+    fn hidden(&self, t: &Tool) -> bool {
+        let Some((_, pinned)) = &self.search else { return false };
+        !KERNEL_TOOLS.contains(&t.name.as_str()) && !pinned.contains(&t.name) && !self.found.contains(&t.name) && self.searching()
+    }
+
     /// The tools the lead model works with.
     fn visible(&self) -> impl Iterator<Item = &Tool> {
-        self.tools.iter().filter(move |t| t.name == DELEGATE || t.name == HELPER || t.name == REMEMBER || t.name == USE_SKILL || t.name == ASK_USER || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
+        let searching = self.searching();
+        self.known().filter(move |t| (t.name != FIND_TOOL || searching) && !self.hidden(t))
     }
 
     /// For a `delegate` call: a new agent for that specialist, already started, with the first
@@ -1247,7 +1286,8 @@ impl Agent {
             let form = self.form();
             self.protocol.read(&reply, &form)
         };
-        let read = read.and_then(|m| self.take(m));
+        // The protocol knows only the tools shown: one listed by name only is named as such.
+        let read = read.map_err(|why| self.not_found_yet(why)).and_then(|m| self.take(m));
         let result = match &read {
             Err(_) => "unusable",
             Ok(Action::Plan(..)) => "plan",
@@ -1308,7 +1348,7 @@ impl Agent {
         let check = |name: &str, args: &Value| -> Result<Value, String> {
             let tool = self.visible().find(|t| t.name == name).ok_or_else(|| {
                 let names: Vec<&str> = self.visible().map(|t| t.name.as_str()).collect();
-                format!("there is no tool called {name}; the tools are {}", names.join(", "))
+                self.not_found_yet(format!("there is no tool called {name}; the tools are {}", names.join(", ")))
             })?;
             // The hidden details go back in before the call is checked and judged: a placeholder
             // never reaches a page.
@@ -1335,7 +1375,7 @@ impl Agent {
                 let mut calls = Vec::new();
                 for (name, args) in list {
                     let args = check(&name, &args)?;
-                    if [REMEMBER, USE_SKILL, ASK_USER].contains(&name.as_str()) {
+                    if [REMEMBER, USE_SKILL, ASK_USER, FIND_TOOL].contains(&name.as_str()) {
                         return Err(format!("{name} goes in a reply of its own, not in a list of calls"));
                     }
                     calls.push((name, args));
@@ -1362,6 +1402,15 @@ impl Agent {
             Action::Batch(calls) => calls.iter().any(|(_, a)| hides(a)),
             _ => false,
         }
+    }
+
+    /// "No tool called X", said of a tool listed by name only, becomes "find it first".
+    fn not_found_yet(&self, why: String) -> String {
+        let name = why.strip_prefix("there is no tool called ").and_then(|r| r.split(';').next()).unwrap_or("");
+        if !name.is_empty() && self.known().any(|t| t.name == name && self.hidden(t)) {
+            return format!("{name} is not in your list yet: find it with {FIND_TOOL} first, then call it");
+        }
+        why
     }
 
     /// What the agent allows now, for the protocol.
@@ -2710,6 +2759,29 @@ impl Agent {
                 self.phase = Phase::PlanApproval;
                 Step::Plan(steps)
             }
+            Action::Tool { name, args } if name == FIND_TOOL => {
+                // Answered by the agent itself: it only shows descriptions, and does not count.
+                let query = args["query"].as_str().unwrap_or("").trim().to_owned();
+                let hidden: Vec<&Tool> = self.known().filter(|t| self.hidden(t)).collect();
+                let best = crate::tool_search::best(&hidden, &query);
+                let reply = if best.is_empty() {
+                    let names: Vec<&str> = hidden.iter().map(|t| t.name.as_str()).collect();
+                    format!("No tool fits \"{query}\". The tools not yet in your list: {}.", if names.is_empty() { "none".to_owned() } else { names.join(", ") })
+                } else {
+                    let mut r = format!("Found {}; they are in your list now and can be called:", best.len());
+                    for t in &best {
+                        r.push('\n');
+                        r.push_str(&if self.ext_of(&t.name).is_some() { t.describe_with(None) } else { t.describe() });
+                    }
+                    r
+                };
+                let names: Vec<String> = best.iter().map(|t| t.name.clone()).collect();
+                self.trace.push(Event { kind: "found", text: format!("{query}: {}", names.join(", ")) });
+                self.found.extend(names);
+                self.push_model(raw.trim().to_owned());
+                self.turns.push(told(reply));
+                self.ask()
+            }
             Action::Tool { name, args } => {
                 if let Err(why) = self.before_plan(&name) {
                     return self.bad_reply(&why);
@@ -3184,6 +3256,12 @@ impl Agent {
             s.push_str(g);
             s.push('\n');
         }
+        if self.searching() {
+            let names: Vec<&str> = self.known().filter(|t| self.hidden(t)).map(|t| t.name.as_str()).collect();
+            if !names.is_empty() {
+                s.push_str(&format!("Other tools, by name only: {}. Find one with {FIND_TOOL} before calling it.\n", names.join(", ")));
+            }
+        }
         if self.cfg.require_plan && self.has_ext() && !self.protocol.native() {
             s.push_str(crate::plan::PLACES_HELP);
             s.push('\n');
@@ -3358,6 +3436,9 @@ impl Agent {
             "phase": phase, "call": call, "outcome": outcome,
         });
         self.save_talk(&mut v);
+        if !self.found.is_empty() {
+            v["found"] = json!(self.found);
+        }
         let all_exts = lent.unwrap_or_else(|| self.all_exts());
         if !all_exts.is_empty() {
             if lent.is_none() {
@@ -3569,6 +3650,7 @@ impl Agent {
             });
         }
         a.load_talk(&v["talk"]);
+        a.found = v["found"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
         // An agent saved beside the lead has none of the shared things: they stay as lent.
         let shared = !(v["team_member"] == true);
         if a.has_ext() && shared {
