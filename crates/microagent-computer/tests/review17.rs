@@ -86,3 +86,20 @@ fn c5_deleting_a_mail_by_key_is_a_delete() {
     assert_eq!(key_on("outlook", "listitem", "ctrl+d"), vec![Effect::Delete]);
     assert_eq!(key_on("excel", "dataitem", "delete"), vec![Effect::Change], "a cell is edited");
 }
+
+#[test]
+fn c6_opening_a_program_by_its_file_is_unclear() {
+    let open = |name: &str, extra: Value| {
+        let mut c = json!({"name": name, "role": "listitem"});
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        let f = json!({"app": "explorer", "window": "Downloads", "control": c});
+        judge_once("computer_key", json!({"app": "explorer", "key": "enter"}), f, "").unwrap().judgement.effects
+    };
+    for n in ["invoice.url", "setup.msix", "report.xlsm", "disk.iso", "tool.py", "invoice"] {
+        assert_eq!(open(n, json!({})), vec![Effect::Unclear], "{n}");
+    }
+    assert_ne!(open("Projects", json!({"kind": "folder"})), vec![Effect::Unclear]);
+    assert_ne!(open("notes.txt", json!({})), vec![Effect::Unclear]);
+}

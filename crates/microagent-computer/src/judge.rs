@@ -31,7 +31,17 @@ impl Win<'_> {
 }
 
 /// Programs a double-click or Enter would start: nobody can say what they do.
-const RUNS: &[&str] = &["exe", "bat", "cmd", "com", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "scr", "pif", "lnk", "hta", "cpl", "reg", "jar", "appref-ms", "application"];
+const RUNS: &[&str] = &[
+    "exe", "bat", "cmd", "com", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "scr", "pif", "lnk", "url", "website", "hta", "cpl", "reg", "jar", "appref-ms", "application", "chm", "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "iso", "img", "vhd", "vhdx", "py", "pyw", "sh", "settingcontent-ms", "library-ms", "search-ms", "scf", "inf", "msc", "gadget", "diagcab", "rdp",
+];
+
+/// Whether a double-click in Explorer opens something nobody can name: a name with no extension
+/// (Explorer hides the known ones) that the driver does not call a folder.
+fn hidden_kind(c: &Value, w: &Win) -> bool {
+    let name = [text(c, "path"), text(c, "name")].into_iter().find(|p| !p.is_empty()).unwrap_or("");
+    let folder = c["folder"].as_bool() == Some(true) || matches!(text(c, "kind"), "folder" | "drive") || text(c, "role") == "treeitem";
+    w.app == "explorer" && !name.is_empty() && !base(name).contains('.') && !folder
+}
 
 /// Whether a control is a file that would run as a program.
 pub(crate) fn runs(c: &Value) -> bool {
@@ -166,6 +176,9 @@ pub(crate) fn click(c: &Value, verb: &str, w: &Win) -> Judgement {
     }
     if matches!(verb, "Double-click" | "Open") && runs(c) {
         return with(w.judgement(&title, &[Effect::Unclear])).fact("Runs", "a program");
+    }
+    if matches!(verb, "Double-click" | "Open") && hidden_kind(c, w) {
+        return with(w.judgement(&title, &[Effect::Unclear])).fact("Opens", "a file whose kind is hidden: it may be a program");
     }
     if role == "hyperlink" {
         let to = text(c, "value");
