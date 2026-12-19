@@ -54,6 +54,7 @@ mod plugin;
 mod protocol;
 mod providers;
 mod recipe;
+mod sandbox;
 mod schedule;
 mod skill;
 mod stream;
@@ -65,6 +66,7 @@ pub use agent::{Agent, Attachment, Config, Price, Event, ModelRequest, Outcome, 
 pub use history::{estimate_tokens, newest_that_fit, too_long, Chunks, History, Window};
 pub use host::{run, say, Host};
 pub use recipe::{Param, Recipe, Specialist};
+pub use sandbox::{Limits, Run, Sandbox};
 pub use schedule::Trigger;
 pub use skill::{Skill, MAX_SKILL_CHARS};
 pub use stream::FinalStream;

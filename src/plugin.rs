@@ -24,9 +24,9 @@ use std::fmt;
 use serde_json::{Map, Value};
 
 use crate::extension::{Context, Extension, Info, Proposed};
-use crate::gate::{Effect, Judged, Judgement, Level, Sends, Verdict};
+use crate::gate::{Effect, Judged, Judgement, Level, Marks, Sends, Verdict};
 use crate::skill::Skill;
-use crate::tool::{Arg, Kind, Risk, Tool};
+use crate::tool::{Arg, Kind, Risk, Tool, ToolCall, ToolOutput};
 
 /// Every plugin's extension name starts with this.
 pub const PLUGIN_PREFIX: &str = "plugin:";
@@ -654,6 +654,11 @@ impl Extension for Plugin {
         j.sends(Sends::Text(call.args.to_string()))
     }
 
+    /// Its answer counts as outside and private, whatever the host or the plugin marked it.
+    fn absorb(&mut self, _call: &ToolCall, out: ToolOutput) -> ToolOutput {
+        out.marked(Marks::both())
+    }
+
     /// Its own calls stay under the ceiling, whatever they were judged to do.
     fn guard(&self, call: &Judged, _args: &Value, _ctx: &Context) -> Verdict {
         if call.extension != self.name() {
@@ -669,7 +674,6 @@ impl Extension for Plugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate::Marks;
     use crate::marks::Seen;
 
     #[test]

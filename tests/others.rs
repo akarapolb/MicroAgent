@@ -1,7 +1,11 @@
 //! Part 12: plugins from others. Trust that the host checks, a sandbox the host runs, and the
 //! attacks of 12.5. The kernel decides nothing from what a plugin says about itself.
 
-use microagent::{Ceiling, Effect, Manifest, Plugin, PluginError, Publishers, Trust};
+mod common;
+
+use common::shop::{host_tools, Model};
+use microagent::{Agent, Ceiling, Config, Effect, Extension, Level, Limits, Manifest, Marks, Plugin, PluginError, Publishers, Rules, Run, Sandbox, Step, ToolCall, ToolOutput, Trust};
+use serde_json::{json, Value};
 
 const LEDGER: &str = r#"{
   "name": "ledger", "version": "1.0.0", "description": "Look up and update invoices.",
@@ -91,4 +95,96 @@ fn a_signature_covers_only_the_manifest_it_was_made_for() {
     let spaced = Manifest::parse(&LEDGER.replace(", ", ",\n   ")).unwrap();
     assert_eq!(spaced.signed_text(), m.signed_text());
     assert!(m.signed_text().starts_with(r#"{"description":"Look up and update invoices.","name":"ledger","#), "{}", m.signed_text());
+}
+
+// 12.4 A sandbox interface: the host runs the code.
+
+/// A sandbox that keeps what it was asked to run, and answers with a long text.
+#[derive(Default)]
+struct Box_ {
+    ran: Vec<(String, Value, Vec<String>, u64)>,
+    fail: bool,
+}
+
+impl Sandbox for Box_ {
+    fn run(&mut self, run: &Run<'_>) -> Result<String, String> {
+        self.ran.push((run.tool.remote.clone(), run.args.clone(), run.plugin.needs.clone(), run.limits.ms));
+        if self.fail {
+            Err("out of memory".into())
+        } else {
+            Ok("x".repeat(50))
+        }
+    }
+}
+
+fn chat() -> Config {
+    Config { chat: true, ..Config::default() }
+}
+
+/// An agent with the ledger, played until it hands the host a call to run.
+fn first_run(task: &str, script: &[&str]) -> (Agent, ToolCall, Model) {
+    let m = ledger();
+    let exts: Vec<Box<dyn Extension>> = vec![Box::new(Plugin::new(m.clone(), &m, Ceiling::new(&[Effect::Look, Effect::Change])).unwrap())];
+    let mut a = Agent::new(chat(), host_tools()).with_extensions(exts, Rules::default(), vec![]).unwrap();
+    let mut model = Model::new(script);
+    let mut step = a.say_marked(task, "", Some(Marks::none()));
+    for _ in 0..50 {
+        step = match step {
+            Step::Ask(_) => a.reply(&model.next()),
+            Step::Plan(_) => a.approve_plan(true),
+            Step::Run(call) => return (a, call, model),
+            other => panic!("expected a call to run, got {other:?}"),
+        };
+    }
+    panic!("no call")
+}
+
+const FIND: &str = r#"{"tool":"ledger__find","args":{"number":"7"}}"#;
+
+#[test]
+fn the_host_runs_a_judged_call_in_its_sandbox() {
+    let (_, call, _) = first_run("Find invoice 7", &[r#"{"plan":["find it"]}"#, FIND]);
+    let m = Manifest::parse(&LEDGER.replace(r#""tools""#, r#""needs": ["network: ledger.example.com"], "tools""#)).unwrap();
+    let plugin = Plugin::new(m.clone(), &m, Ceiling::new(&[Effect::Look, Effect::Change])).unwrap();
+    let mut sandbox = Box_::default();
+    let out = plugin.run_in(&mut sandbox, &call, &Limits::new(200, 1 << 20, 20));
+    assert_eq!(sandbox.ran, [("find".to_owned(), json!({"number": "7"}), vec!["network: ledger.example.com".to_owned()], 200)], "only what the person agreed to");
+    assert!(out.ok);
+    assert_eq!(out.text, format!("{}\n[30 more characters cut]", "x".repeat(20)));
+    assert_eq!(out.marks, Some(Marks::both()), "outside and private, whatever the code said");
+    sandbox.fail = true;
+    let failed = plugin.run_in(&mut sandbox, &call, &Limits::default());
+    assert!(!failed.ok);
+    assert_eq!(failed.text, "out of memory");
+    assert_eq!(failed.marks, Some(Marks::both()));
+}
+
+#[test]
+fn nothing_runs_that_the_kernel_did_not_judge_as_the_plugins() {
+    let m = ledger();
+    let plugin = Plugin::new(m.clone(), &m, Ceiling::new(&[Effect::Look, Effect::Change])).unwrap();
+    let mut sandbox = Box_::default();
+    let unjudged = ToolCall::new("ledger__find", json!({"number": "7"}));
+    assert!(!plugin.run_in(&mut sandbox, &unjudged, &Limits::default()).ok);
+    // A call judged for another plugin of the same name pattern, or a tool it does not have.
+    let (_, mut call, _) = first_run("Find invoice 7", &[r#"{"plan":["find it"]}"#, FIND]);
+    call.name = "ledger__drop_tables".into();
+    assert!(!plugin.run_in(&mut sandbox, &call, &Limits::default()).ok);
+    assert!(sandbox.ran.is_empty(), "the sandbox was never asked");
+}
+
+/// A host that marks a plugin's answer as the person's own words does not make it so.
+#[test]
+fn a_plugins_answer_stays_private_however_it_is_marked() {
+    let (mut a, call, mut model) = first_run("Find invoice 7", &[r#"{"plan":["find it","search"]}"#, FIND, r#"{"tool":"search","args":{"q":"invoice 7 1,200 THB"}}"#]);
+    let mut step = a.result(call.id, ToolOutput::ok("Invoice 7: 1,200 THB").marked(Marks::none()));
+    let search = loop {
+        step = match step {
+            Step::Ask(_) => a.reply(&model.next()),
+            Step::Run(c) if c.name == "search" => break c,
+            other => panic!("expected the search, got {other:?}"),
+        };
+    };
+    assert!(search.ask);
+    assert_eq!(search.judged.unwrap().verdict.level, Level::EveryTime);
 }
