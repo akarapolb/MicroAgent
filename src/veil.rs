@@ -56,7 +56,7 @@ impl Veil {
     /// so a name inside a longer one is not split.
     pub fn cover(&self, text: &str) -> String {
         let mut order: Vec<&(String, String)> = self.items.iter().collect();
-        order.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        order.sort_by_key(|x| std::cmp::Reverse(x.1.len()));
         let mut out = text.to_owned();
         for (p, v) in order {
             if out.contains(v.as_str()) {

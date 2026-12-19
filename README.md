@@ -283,6 +283,31 @@ let agent = Agent::new(cfg, my_tools).with_extensions(vec![Box::new(browser), Bo
 
 `cargo run --example plugin` installs one and uses it.
 
+## Smaller additions (new)
+
+Each is off until your app uses it.
+
+- **A yes to a plan with places.** A plan may name where it acts (`"places"`: tool, place,
+  `act`/`make`/`change`). Show `agent.plan_permissions()` with the plan, and call
+  `agent.approve_plan_with(true, true)` if the person allows them: those steps then run without
+  asking, for this task. Sending, buying, deleting and signing still ask every time, and a plan
+  made after outside text was read gives nothing.
+- **Private details hidden from the model.** `agent.with_veil(Veil::new().hide("name", "Somchai Jaidee"))`:
+  the model sees `[NAME_1]`; a call that uses it gets the real name back before it is judged and
+  carried out.
+- **Pictures and links checked.** With extensions, the final answer keeps only pictures and links
+  to addresses the task really met. Stream an answer through `agent.reply_stream()`, which holds a
+  picture or link until it is checked.
+- **Uploads and downloads** in the browser: `Browser::new().uploads(&["invoice.pdf"])` (each
+  upload asks, naming the file and the site) and `.downloads(folder)`.
+- **Many tools.** `agent.with_tool_search(12, &["most_used"])`: past 12 tools, the model sees the
+  others by name and finds them with `find_tool`.
+- **Long tasks.** `agent.with_size_limit(50_000)`: old steps the model no longer sees go to
+  `agent.take_old_steps()` for your app to store, and leave the snapshot.
+- **A Toolbox** keeps each tool with its code (`Toolbox::add(tool, |app, call| …)`, then
+  `tools.list()` and `tools.run(&mut app, &call)`), and `agent.tools_without_code(&tools.names())`
+  finds a tool you forgot to write, before the task starts.
+
 ## Checking your product
 
 `microagent-testkit` runs the contract's sequences and a few attacks against what your product
