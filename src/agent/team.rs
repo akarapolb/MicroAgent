@@ -594,6 +594,7 @@ impl Agent {
         child.talk.helper = true;
         child.protocol = self.protocol.clone();
         child.history = self.history.clone();
+        child.veil = self.veil.clone();
         Ok(child)
     }
 }

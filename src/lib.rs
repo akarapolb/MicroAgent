@@ -59,6 +59,7 @@ mod skill;
 mod stream;
 mod tool;
 mod types;
+mod veil;
 mod wire;
 
 pub use agent::{Agent, Attachment, Config, Price, Event, ModelRequest, Outcome, Part, Placed, Ready, Step, Stop, Team, ASK_USER, DELEGATE, HELPER, REMEMBER, USE_SKILL};
@@ -77,4 +78,5 @@ pub use plugin::{Ceiling, Manifest, ManifestError, Plugin, PluginArg, PluginErro
 pub use protocol::{Form, Move, NativeProtocol, Protocol, TextProtocol, PROPOSE_PLAN};
 pub use tool::{Arg, Kind, Policy, Risk, Tool, ToolCall, ToolOutput};
 pub use types::{AgentError, AgentId, Approval, HandOver, Input, Inspect, Reopen};
+pub use veil::Veil;
 pub use wire::{error_json, WIRE};

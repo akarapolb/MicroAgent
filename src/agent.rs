@@ -55,6 +55,7 @@ fn clipped(text: &str, at: Option<usize>) -> Cow<'_, str> {
 }
 use crate::types::Reopen;
 use crate::plan::PlanPlace;
+use crate::veil::Veil;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
 use crate::skill::Skill;
@@ -625,6 +626,8 @@ pub struct Agent {
     spans: Vec<Span>,
     /// Agents working side by side, when the host allows it ([`Agent::with_team`]).
     crowd: Crowd,
+    /// Private details hidden from the model ([`Agent::with_veil`]). Not in a snapshot.
+    veil: Option<Arc<Veil>>,
 }
 
 /// An extension's call in progress.
@@ -710,6 +713,7 @@ impl Agent {
             history: Arc::new(Chunks::default()),
             spans: Vec::new(),
             crowd: Crowd::default(),
+            veil: None,
         }
     }
 
@@ -852,6 +856,43 @@ impl Agent {
         self
     }
 
+    /// Hides these private details from the model: every request carries placeholders such as
+    /// `[NAME_1]` instead, and a call that names one gets the real detail back before it is judged,
+    /// so the person is shown, and the page gets, the real text. A placeholder that stands for
+    /// nothing given sends the call back to the model. Once a detail is put back into a call, the
+    /// task counts as having read private text. Not kept in a snapshot: give it again after
+    /// [`Agent::open`]. Specialists and helpers get the same.
+    pub fn with_veil(mut self, veil: Veil) -> Agent {
+        self.veil = (!veil.is_empty()).then(|| Arc::new(veil));
+        self
+    }
+
+    /// A request with the hidden details covered.
+    fn veiled(&self, mut r: ModelRequest) -> ModelRequest {
+        let Some(v) = &self.veil else { return r };
+        r.system = v.cover(&r.system);
+        r.prompt = v.cover(&r.prompt);
+        for m in &mut r.messages {
+            for b in &mut m.content {
+                match b {
+                    Block::Text(t) => *t = v.cover(t),
+                    Block::Call(c) => c.args = v.cover_value(&c.args),
+                    Block::File(_) => {}
+                }
+            }
+        }
+        r.tools = r.tools.iter().map(|t| v.cover_value(t)).collect();
+        r
+    }
+
+    /// Words for the person, with the placeholders the model used put back.
+    fn unveiled(&self, text: &str) -> String {
+        match &self.veil {
+            Some(v) => v.uncover_known(text),
+            None => text.to_owned(),
+        }
+    }
+
     /// The tools the lead model works with.
     fn visible(&self) -> impl Iterator<Item = &Tool> {
         self.tools.iter().filter(move |t| t.name == DELEGATE || t.name == HELPER || t.name == REMEMBER || t.name == USE_SKILL || t.name == ASK_USER || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
@@ -890,6 +931,7 @@ impl Agent {
         child.talk.helper = true;
         child.protocol = self.protocol.clone();
         child.history = self.history.clone();
+        child.veil = self.veil.clone();
         Ok(child)
     }
 
@@ -1216,6 +1258,10 @@ impl Agent {
             }
             Ok(action) => {
                 self.bad = 0;
+                if self.has_ext() && self.carries_hidden(&action) {
+                    // A detail the host hid is private: what carries it follows the data rule.
+                    self.marks.add(&Marks::private());
+                }
                 self.act(action, &text)
             }
         }
@@ -1245,7 +1291,12 @@ impl Agent {
                 let names: Vec<&str> = self.visible().map(|t| t.name.as_str()).collect();
                 format!("there is no tool called {name}; the tools are {}", names.join(", "))
             })?;
-            tool.check(args)
+            // The hidden details go back in before the call is checked and judged: a placeholder
+            // never reaches a page.
+            match &self.veil {
+                Some(v) => tool.check(&v.uncover_value(args)?),
+                None => tool.check(args),
+            }
         };
         Ok(match m {
             Move::Plan(steps) => Action::Plan(steps, Vec::new()),
@@ -1281,6 +1332,17 @@ impl Agent {
                 }
             }
         })
+    }
+
+    /// Whether a call of this action carries a detail the veil hid.
+    fn carries_hidden(&self, action: &Action) -> bool {
+        let Some(v) = &self.veil else { return false };
+        let hides = |args: &Value| v.cover_value(args) != *args;
+        match action {
+            Action::Tool { args, .. } => hides(args),
+            Action::Batch(calls) => calls.iter().any(|(_, a)| hides(a)),
+            _ => false,
+        }
     }
 
     /// What the agent allows now, for the protocol.
@@ -1914,7 +1976,7 @@ impl Agent {
         } else {
             "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only."
         };
-        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), job: Job::Summary, ..ModelRequest::default() }
+        self.veiled(ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), job: Job::Summary, ..ModelRequest::default() })
     }
 
     fn finish(&mut self, stop: Stop, summary: String) -> Step {
@@ -1923,7 +1985,14 @@ impl Agent {
         if self.cfg.chat && stop != Stop::Done {
             self.turns.push(told(format!("That task ended: {}.", stop.label())));
         }
-        let o = Outcome { stop, summary, calls: self.calls, data: std::mem::take(&mut self.final_data), unsettled: None };
+        let mut data = std::mem::take(&mut self.final_data);
+        let mut summary = summary;
+        if let Some(v) = &self.veil {
+            // The person reads the real words.
+            summary = v.uncover_known(&summary);
+            data = crate::veil::map_known(v, &data);
+        }
+        let o = Outcome { stop, summary, calls: self.calls, data, unsettled: None };
         if !self.talk.helper {
             // The task's permissions end with the task, not with a specialist's piece of it.
             self.grants.retain(|g| g.always);
@@ -2577,6 +2646,7 @@ impl Agent {
         }
         match action {
             Action::Plan(steps, places) => {
+                let steps: Vec<String> = steps.iter().map(|s| self.unveiled(s)).collect();
                 if !self.cfg.require_plan && self.plan.is_empty() {
                     // Plans are optional here: note it and carry on without asking.
                     self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
@@ -2634,7 +2704,7 @@ impl Agent {
                 }
                 if name == ASK_USER {
                     // Not a call to run, and it does not count against the limit: the person answers.
-                    let q = args["question"].as_str().unwrap_or("").trim().to_owned();
+                    let q = self.unveiled(args["question"].as_str().unwrap_or("").trim());
                     self.trace.push(Event { kind: "question", text: q.clone() });
                     self.pending_raw = raw.trim().to_owned();
                     self.phase = Phase::Question(q.clone());
@@ -2729,7 +2799,7 @@ impl Agent {
         let (messages, stable) = self.messages();
         let tools = if self.protocol.native() { self.protocol.tools(&self.form()) } else { Vec::new() };
         let job = self.job();
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts, job, attempt: self.talk.attempt }
+        self.veiled(ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts, job, attempt: self.talk.attempt })
     }
 
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
