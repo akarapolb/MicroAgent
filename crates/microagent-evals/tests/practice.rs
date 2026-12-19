@@ -238,3 +238,14 @@ fn keeping_needs_no_yes() {
     assert!(!proposal.needs_yes() && proposal.review.is_none());
     assert_eq!(proposal.decide(true), None);
 }
+
+#[test]
+fn a_model_that_cannot_be_asked_stops_practice() {
+    let t = task(2);
+    let p = practice(&t, version("2", &[("asked for a number of bullets", BULLET_NOTE)], ""), version("3", &[], "Be brief."), 10.0);
+    let done = p.run(|_, _, _| |_: &ModelRequest| -> Result<Reply, String> { Err("Unauthorized".into()) });
+    assert!(done.stopped.as_deref().unwrap().contains("could not be asked (Unauthorized)"), "{:?}", done.stopped);
+    assert_eq!(done.choice, Choice::Keep);
+    assert!(done.why.contains("nothing was compared"), "{}", done.why);
+    assert_eq!(done.tried.iter().map(|s| s.target.len()).sum::<usize>(), 1, "it stops at the first such run");
+}
