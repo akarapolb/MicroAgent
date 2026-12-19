@@ -56,3 +56,14 @@ fn c1_a_line_break_or_enter_in_a_box_is_never_a_plain_act() {
     assert!(judge_once("computer_type", json!({"app": "cmd", "text": "dir"}), f.clone(), "").is_none(), "refused");
     assert!(judge_once("computer_screenshot", json!({"app": "cmd"}), f, "").is_some(), "but looked at");
 }
+
+#[test]
+fn c3_the_app_comes_from_the_driver_never_from_the_model() {
+    let no_app = json!({"window": "Vault", "control": {"name": "Notes", "role": "edit"}});
+    assert!(judge_once("computer_type", json!({"app": "notepad", "text": "hello"}), no_app.clone(), "").is_none(), "refused: the driver did not say which app");
+    assert!(judge_once("computer_click_control", json!({"app": "notepad", "control": "Notes"}), no_app.clone(), "").is_none());
+    // Looking needs no such word, and with it the same call goes ahead.
+    assert!(judge_once("computer_screenshot", json!({"app": "notepad"}), no_app, "").is_some());
+    let named = json!({"app": "notepad", "window": "Untitled", "control": {"name": "Text editor", "role": "document"}});
+    assert!(judge_once("computer_type", json!({"app": "notepad", "text": "hello"}), named, "").is_some());
+}

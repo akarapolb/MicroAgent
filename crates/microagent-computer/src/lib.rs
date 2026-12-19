@@ -243,6 +243,12 @@ impl Extension for Computer {
         if let Some(why) = self.refuses(app, call.inspected["appName"].as_str().unwrap_or("")) {
             return Verdict::new(Level::Refuse, &why);
         }
+        // The window's app must come from the driver: the model's own word for it could name a
+        // harmless app while a password manager or a bank has the window.
+        let named = call.inspected["app"].as_str().is_some_and(|a| !a.trim().is_empty());
+        if !named && !call.judgement.only_looks() && call.tool != "computer_open_app" {
+            return Verdict::new(Level::Refuse, &format!("the computer did not say which app has the window, so nothing is done in it. Take a picture of {app} first"));
+        }
         if self.looks_only(app) && !call.judgement.only_looks() {
             let why = if apps::is_browser(app) {
                 "it is a browser: the agent only looks at it. Use the browser's own tools for a web page"
