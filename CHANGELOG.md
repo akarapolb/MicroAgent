@@ -8,6 +8,31 @@
   loaded and the notes kept.
 - **The extension contract is stable.** `Sends`, `Origin`, `Verdict` and `Marks` become
   `non_exhaustive`; match `Sends` and `Origin` with a careful `_` arm (`NotKnown`, `Unknown`).
+- **The safety review (part 17.3)** is answered: each finding agreed with is fixed in its own
+  commit with a test, and those left as they are are explained in `docs/promises.md` section 5.
+  Everything only gets stricter:
+  - **Kernel.** With extensions, a host tool that sends or spends asks every time whatever the
+    policy. `revoke` reaches a specialist at work. `Agent::open` never runs a host call twice, and
+    without the seal never runs one at all. The reply check also covers questions and plans and
+    has no known way round. A yes for an unclear call covers that tool only (`Grant::tool`). An
+    extension keeps its installed name. Sites are read as a browser reads them. The veil ignores
+    case and keeps placeholders whole. Pictures in a driver's facts are left out of snapshots.
+  - **Plugins, improvements and jobs.** A plugin's arguments always count as sent. An
+    improvement's version is only a number. A plugin's skills are labelled and count as outside
+    text. A job's `may` refuses `unclear`, and `nobody_there` holds steps it does not know.
+  - **Browser.** Enter in a box with no form sends. A button whose words say nothing is Unclear,
+    not a plain act, and more words are known. A risky click names its page and row. Code and card
+    boxes are found by more than exact words and by what is typed. A banner button's words count.
+  - **Computer.** A line break cannot be typed; Enter in a box sends in a messenger and is Unclear
+    elsewhere. Terminals are view only. A dialog's button is judged by the dialog's words. The app
+    must come from the driver. Send keys, deleting a mail by key, more program files, more words
+    and formulas that fetch an address are judged by what they do.
+  - **Terminal.** sed, awk, sort and tar options that run code or write, bash `>&file`, setting
+    aliases, variables and defaults, PowerShell's curly quotes and long dashes, `New-Item -f` and
+    git's case and shortened options, wildcards and variables for secret files, paths through
+    variables, parameters and drives, here-documents, long lines and more lasting changes.
+  - **Mail and files.** An attachment is checked as it really is, through the driver. The trash
+    is found by its use and its last name. Writing a file a program runs by itself asks every time.
 - **What 1.0 promises** is written in [`docs/promises.md`](docs/promises.md): the code API, snapshots,
   the JSON wire format and manifests, each with a test in `tests/promises.rs` that reads files 0.6.0
   wrote (`tests/promises/`).

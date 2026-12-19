@@ -81,7 +81,31 @@ new yes.
 
 ## 5. Findings from the safety review left as they are
 
-The safety review of build part 17.3 is written in the shared notes. Every finding that was agreed
-with is fixed in its own commit, with a test. Those left as they are, and why, are listed here.
+The safety review of build part 17.3 found 23 must-fix findings, 18 should-fix findings and 10
+notes. Every finding that was agreed with is fixed in its own commit, with a test named after it
+(`tests/review17.rs` in the kernel and in the browser, computer, terminal, mail and files crates).
+What is left, in whole or in part, and why, is listed here.
 
-(None yet: the review had not finished when this was written.)
+### Left as they are, by design
+
+| Finding | What stays | Why |
+|---|---|---|
+| K1, part | A host tool's `Risk` has no kind for deleting or signing, and a `Read` tool that `sends_out` is judged by the data rule, not by the fixed floor | `Risk` is part of the code API: a new kind would be a new promise. A host tool that deletes or signs belongs in an extension, whose judgement can say so. A search that carries words out asks every time after private text was read, which is the data rule's job. |
+| K3, part | `Agent::restore`, the old way back in, still gives a host call in progress back as a second `Step::Run` | It is the 0.5 promise for hosts without extensions. `Agent::open` gives `Step::Check`, and does so even for a read when the snapshot is not sealed (K6). |
+| P1, part | A manifest may still name a web origin as a tool's place | The ledger example and the fixtures do. A plugin's arguments always count as sent (P1's fix), so the place no longer lets private text through without a yes. |
+| P4 | `Notebook::from_json` reads `from` and `agreed` from the JSON it is given | The notebook is the host's own record. The host must build notes drawn from a run with `Note::from_run`, never from text a model or a page wrote. The contract says this. |
+| P6 | "A job's own writes never start a job" covers only what the host reports to `Book` | The jobs crate does no I/O: it knows a write only when the host tells it, and the files extension is the one that reports its paths. A host that runs other writing tools in a job must report their paths too, or rely on the daily limit, which stops a loop. The contract now says so. |
+| C3, part | `computer_open_app` takes the app's name from the model | Nothing is open yet, so there is no driver fact to take it from. The guard still refuses password managers, blocked apps and view-only apps by that name. |
+| T8, part | `git checkout name` with one plain name (no dot, slash or wildcard) is a change, not an overwrite | It is how a branch is switched. A file with no dot in its name (`Makefile`) checked out this way is judged a change; `git checkout -- Makefile` and `git restore` are overwrites. |
+| T9, part | Programs that only list or count (`ls`, `dir`, `tree`, `du`, `wc`, `stat`, `Get-ChildItem`) are not asked about for a wildcard or a variable | They never show what is in a file. A wildcard in any other command is matched against names of secret files. |
+| K9, part | International host names are shown as written, not in punycode | Matching stays exact, so no permission is used for another site. Showing punycode needs IDNA tables the kernel does not carry. |
+| K10, part | The veil finds a detail only as given, in any case: `123456789` is not found when `123-4-56789` was given | The veil covers text, as documented. A host that needs more gives each form it knows. |
+| K11 | Every address in a host tool's result counts as given by the person | A host marks a tool's result with addresses only for a search. The contract says that a host must not fill `addresses` for a tool that reads pages. |
+| K12 | Without extensions, `remember` keeps a note with no yes | This is the 0.5 promise for hosts without extensions. With any extension installed, a note after outside text asks. |
+| K13 | The JSON wire has no command to list or take back a permission | It can be added later without breaking the wire, as a new `do`. Until then a host in another language stores the permissions it gave and makes a new agent without one it takes back. |
+| P8 | The first install review does not list argument names; `warn_words` reads descriptions only | Words in argument names reach the model only as names, and every argument counts as sent. The review lists what the model reads as instructions. |
+| P9 | MCP's `openWorldHint` is only shown; there is no limit on how many improvements are installed | An MCP tool is always Unclear and its arguments always count as sent, so the hint could not make it stricter. Each improvement needs the person's yes and has its own size limit. |
+| B6, part | The browser's `Address:` line, `tab:true` and a `<select>` that sends when changed depend on the driver | The library cannot see them. A picture a driver puts in its facts is now left out of the snapshot (B6's fix). |
+| F3 | `files_search` splits a line at its first `:` | The driver writes the lines; a folder whose name has `:` in it is rare. The driver can send each found line as JSON to remove it. |
+| F4 | A draft is a make; a file can change between the yes and the send; hard links and 8.3 short names | A draft sends nothing to anyone, though it is kept on the mail server. The size and fingerprint of an attachment are shown with the yes (F1), so a driver can refuse a file that changed. Hard links and short names need the driver's real path, which the mail and files extensions now ask for. |
+
