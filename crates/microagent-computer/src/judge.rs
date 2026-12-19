@@ -201,6 +201,9 @@ fn type_in(control: Option<&Value>, typed: &str, w: &Win) -> Judgement {
     }
 }
 
+/// Keys that send what was written, in a mail or chat app.
+const SEND_KEYS: &[&str] = &["ctrl+enter", "alt+s", "ctrl+shift+enter"];
+
 /// Keys that only move around: within a box, a list or a sheet.
 pub(crate) const MOVES: &[&str] = &["tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "ctrl+home", "ctrl+end", "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down", "ctrl+pageup", "ctrl+pagedown", "escape", "shift+up", "shift+down", "shift+left", "shift+right", "shift+home", "shift+end", "ctrl+a", "ctrl+c", "ctrl+shift+left", "ctrl+shift+right", "ctrl+shift+up", "ctrl+shift+down"];
 
@@ -265,6 +268,9 @@ fn key(control: Option<&Value>, k: &str, w: &Win) -> Judgement {
             return at(w.judgement(&title, &[Effect::Unclear]).fact("Key", k));
         }
         return at(w.judgement(&title, &[if control.is_some() { Effect::Act } else { Effect::Unclear }]).fact("Key", k));
+    }
+    if SEND_KEYS.contains(&k) && apps::is_messenger(&w.app) {
+        return at(w.judgement(&format!("Press {k} in {}: sends what was written", w.app), &[Effect::Send]).fact("Key", k).sends(Sends::NotKnown));
     }
     // Deleting: files go, text or cells are edited.
     if matches!(k, "delete" | "shift+delete" | "ctrl+d") {

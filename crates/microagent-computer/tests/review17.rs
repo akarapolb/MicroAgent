@@ -67,3 +67,15 @@ fn c3_the_app_comes_from_the_driver_never_from_the_model() {
     let named = json!({"app": "notepad", "window": "Untitled", "control": {"name": "Text editor", "role": "document"}});
     assert!(judge_once("computer_type", json!({"app": "notepad", "text": "hello"}), named, "").is_some());
 }
+
+fn key_on(app: &str, role: &str, k: &str) -> Vec<Effect> {
+    let f = json!({"app": app, "window": "w", "control": {"name": "Quarterly report", "role": role}});
+    judge_once("computer_key", json!({"app": app, "key": k}), f, "").unwrap().judgement.effects
+}
+
+#[test]
+fn c4_keys_that_send_in_a_mail_or_chat_app_are_a_send() {
+    assert_eq!(key_on("outlook", "document", "alt+s"), vec![Effect::Send]);
+    assert_eq!(key_on("teams", "edit", "ctrl+enter"), vec![Effect::Send]);
+    assert_ne!(key_on("excel", "edit", "ctrl+enter"), vec![Effect::Send]);
+}
