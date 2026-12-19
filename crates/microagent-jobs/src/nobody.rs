@@ -34,7 +34,11 @@ pub fn nobody_there(step: &Step) -> Option<String> {
         Step::Question(q) => Some(q.clone()),
         Step::Plan(steps) => Some(format!("Approve the plan:\n{}", steps.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n"))),
         Step::Run(c) if c.ask => Some(c.summary.clone()),
-        _ => None,
+        // What the host does by itself: talk to the model, run what needs no yes, report facts,
+        // and say whether a call happened, from its own records.
+        Step::Ask(_) | Step::Summarize(_) | Step::Run(_) | Step::Inspect(_) | Step::Check(_) | Step::Done(_) => None,
+        // A step this version does not know may need the person: it is held.
+        _ => Some("The agent stopped at a step this version of the jobs does not know: the person decides what happens next.".into()),
     }
 }
 
