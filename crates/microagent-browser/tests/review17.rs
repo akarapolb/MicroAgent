@@ -74,3 +74,30 @@ fn b3_a_risky_click_is_tied_to_its_row() {
     let d = click_el(json!({"id": "e6", "role": "button", "label": "Delete"}));
     assert_ne!(c.judgement, d.judgement, "with no row, another element is another call");
 }
+
+fn type_into(el: Value, text: &str) -> Judged {
+    judge_once("browser_type", json!({"element": "e2", "text": text}), json!({"page": "https://pay.test/checkout", "element": el}), "Pay at https://pay.test/checkout").unwrap()
+}
+
+/// B4: code and card boxes found by more than exact words, and a card number by what is typed.
+#[test]
+fn b4_code_and_card_boxes_are_the_persons() {
+    for el in [
+        json!({"id": "e2", "role": "textbox", "label": "Enter the 6-digit code"}),
+        json!({"id": "e2", "role": "textbox", "label": "รหัส 6 หลัก"}),
+        json!({"id": "e2", "role": "textbox", "label": "Digit 1"}),
+        json!({"id": "e2", "role": "textbox", "label": "", "name": "cardnumber", "placeholder": "1234 1234 1234 1234"}),
+        json!({"id": "e2", "role": "textbox", "label": "Number", "name": "cc_number"}),
+        json!({"id": "e2", "role": "textbox", "label": "", "inputmode": "numeric", "maxlength": 6}),
+    ] {
+        assert_eq!(effects(&type_into(el.clone(), "123456")), [Effect::Secret], "{el}");
+    }
+    // Typed into a box that says nothing: a card number is still the person's.
+    let plain = json!({"id": "e2", "role": "textbox", "label": "Notes"});
+    assert_eq!(effects(&type_into(plain.clone(), "4111 1111 1111 1111")), [Effect::Secret]);
+    assert_eq!(effects(&type_into(plain, "Leave at the door")), [Effect::Act]);
+    // Ordinary short number boxes stay the agent's.
+    for el in [json!({"id": "e2", "role": "textbox", "label": "Postal code", "inputmode": "numeric", "maxlength": 5}), json!({"id": "e2", "role": "textbox", "label": "Promo code"})] {
+        assert_eq!(effects(&type_into(el.clone(), "10110")), [Effect::Act], "{el}");
+    }
+}

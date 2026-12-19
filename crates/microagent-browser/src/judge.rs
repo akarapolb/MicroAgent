@@ -322,7 +322,7 @@ fn type_in(el: &Value, a: &Value, page: &Page) -> Judgement {
     if prompts::is_captcha(el, page.facts) {
         return prompts::captcha(&format!("Fill in \"{label}\""), page);
     }
-    if let Some(kind) = fields::secret(el, page.facts) {
+    if let Some(kind) = fields::secret(el, page.facts).or_else(|| fields::secret_typed(typed)) {
         return page.judgement(&format!("Fill in \"{label}\""), &[Effect::Secret]).fact("Field", label).fact("Kind", kind).secret(&[label]);
     }
     let enter = flag(a, "enter");
@@ -341,7 +341,7 @@ fn fill(a: &Value, page: &Page) -> Judgement {
     if els.len() != fields.len() || els.is_empty() || els.iter().any(|e| !e.is_object()) {
         return page.judgement("Fill a form", &[Effect::Unclear]);
     }
-    let secret: Vec<&str> = els.iter().filter(|e| fields::secret(e, page.facts).is_some()).map(|e| text(e, "label")).collect();
+    let secret: Vec<&str> = els.iter().zip(&fields).filter(|(e, f)| fields::secret(e, page.facts).or_else(|| fields::secret_typed(f["text"].as_str().unwrap_or(""))).is_some()).map(|(e, _)| text(e, "label")).collect();
     let effects = match secret.len() {
         0 => vec![Effect::Act],
         n if n == els.len() => vec![Effect::Secret],
