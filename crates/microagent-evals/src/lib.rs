@@ -31,6 +31,6 @@ pub use redact::{Redactor, LEFT_OUT};
 pub use rehearse::{estimated, Model, Person, Rehearsal, Scripted, NEVER};
 pub use replay::{diff, replay, Player, Replayed};
 pub use score::{check, cost, round2, Budget, Check, Score, Table};
-pub use side::{replay_side_by_side, run_side_by_side, Rounds};
+pub use side::{replay_side_by_side, run_side_by_side, run_suppliers, suppliers_agent, suppliers_checks, suppliers_world, Rounds, SideRun, SUPPLIERS};
 pub use suite::{rescore, run_suite, run_task, worst_request, Ran, Rescored};
 pub use world::World;
