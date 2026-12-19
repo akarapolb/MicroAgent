@@ -587,6 +587,9 @@ pub struct Agent {
     batch_reply: String,
     /// Extensions, which of them owns each of their tools, and their fixed text for the model.
     exts: Vec<Box<dyn Extension>>,
+    /// Each extension's name as it was at install: grants are matched on it, never on what
+    /// `info()` says later.
+    ext_names: Vec<String>,
     ext_tools: Vec<(String, usize)>,
     guidance: Vec<String>,
     rules: Rules,
@@ -697,6 +700,7 @@ impl Agent {
             batch_done: Vec::new(),
             batch_reply: String::new(),
             exts: Vec::new(),
+            ext_names: Vec::new(),
             ext_tools: Vec::new(),
             guidance: Vec::new(),
             rules: Rules::default(),
@@ -737,7 +741,7 @@ impl Agent {
     pub fn with_extensions(mut self, list: Vec<Box<dyn Extension>>, rules: Rules, always: Vec<Grant>) -> Result<Agent, AgentError> {
         for ext in list {
             let name = ext.info().name;
-            if name.trim().is_empty() || name == "host" || name == "microagent" || self.exts.iter().any(|e| e.info().name == name) {
+            if name.trim().is_empty() || name == "host" || name == "microagent" || self.ext_names.contains(&name) {
                 return Err(AgentError::DuplicateExtension(name));
             }
             let at = self.exts.len();
@@ -753,6 +757,7 @@ impl Agent {
                 self.guidance.push(text.trim().to_owned());
             }
             self.exts.push(ext);
+            self.ext_names.push(name);
         }
         // Set through the fields, a host could have gone below the floor: it cannot.
         self.rules = rules.clone().after_private(rules.after_private).typing(rules.typing);
@@ -998,6 +1003,7 @@ impl Agent {
     /// known addresses and the step counter, so its calls pass the same gate.
     fn lend(&mut self, child: &mut Agent) {
         child.exts = std::mem::take(&mut self.exts);
+        child.ext_names = self.ext_names.clone();
         child.ext_tools = self.ext_tools.clone();
         child.guidance = self.guidance.clone();
         child.rules = self.rules.clone();
@@ -1508,7 +1514,7 @@ impl Agent {
             self.trace.push(Event { kind: "plan", text: "its places give no permission: outside text was read before it was made".into() });
             return;
         }
-        let names: Vec<(String, String)> = self.ext_tools.iter().filter_map(|(t, i)| self.all_exts().get(*i).map(|e| (t.clone(), e.info().name))).collect();
+        let names: Vec<(String, String)> = self.ext_tools.iter().filter_map(|(t, i)| self.ext_names.get(*i).map(|n| (t.clone(), n.clone()))).collect();
         self.plan_grants = crate::plan::grants_for(places, |tool| names.iter().find(|(t, _)| t == tool).map(|(_, n)| n.clone()));
     }
 
@@ -2270,7 +2276,7 @@ impl Agent {
         let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
         let judgement = self.exts[ext].judge(&p, &facts, &ctx);
         let mut verdict = gate::floor(&judgement, &self.cfg.policy, &self.rules);
-        let name = self.exts[ext].info().name;
+        let name = self.ext_names[ext].clone();
         // A plugin's arguments always count as sent, whatever it says about them.
         let plugin = name.starts_with(crate::plugin::PLUGIN_PREFIX);
         if let Some(v) = gate::data_rule(&judgement, &self.marks, &self.rules, plugin) {
@@ -2353,7 +2359,7 @@ impl Agent {
     /// use, and the model is told to get back to the same thing.
     fn keep_for_later(&mut self, yes: Judgement) -> Step {
         let open = self.open.as_ref().expect("a call is open");
-        let ext = open.ext.map(|i| self.exts[i].info().name).unwrap_or_default();
+        let ext = open.ext.map(|i| self.ext_names[i].clone()).unwrap_or_default();
         self.kept.push((ext, open.tool.clone(), yes));
         self.end_open("Not done yet: the page is not as it was when the person said yes. Repeat the steps that lead back to it; the yes holds once, for exactly the same thing.".into(), true)
     }
