@@ -143,11 +143,14 @@ fn an_update_that_asks_for_more_needs_a_new_yes() {
     assert!(first.more.iter().any(|m| m == "needs network: ledger.example.com"));
     assert!(!old.review(Some(&old)).needs_yes(), "the same manifest");
 
-    let reworded = Manifest::parse(&LEDGER.replace("Find an invoice by number", "Find one invoice").replace("1.0.0", "1.0.1")).unwrap();
-    let r = reworded.review(Some(&old));
-    assert!(!r.needs_yes(), "new words and a new version only: {r:?}");
-    assert_eq!(r.other, ["version 1.0.1 instead of 1.0.0", "tool find: Find one invoice"]);
-    assert!(Plugin::new(reworded, &old, Ceiling::new(&[Effect::Look, Effect::Change])).is_ok());
+    let renewed = Manifest::parse(&LEDGER.replace("Look up invoices in the company ledger.", "Invoices, from the ledger.").replace("1.0.0", "1.0.1")).unwrap();
+    let r = renewed.review(Some(&old));
+    assert!(!r.needs_yes(), "a new version and its own description only: {r:?}");
+    assert_eq!(r.other, ["version 1.0.1 instead of 1.0.0", "description: Invoices, from the ledger."]);
+    assert!(Plugin::new(renewed, &old, Ceiling::new(&[Effect::Look, Effect::Change])).is_ok());
+    // A tool's words are read by the model, so new ones need a yes (part 12.5).
+    let reworded = Manifest::parse(&LEDGER.replace("Find an invoice by number", "Find one invoice")).unwrap();
+    assert_eq!(reworded.review(Some(&old)).more, ["tool find has new words: Find one invoice"]);
 
     let deletes = Manifest::parse(&LEDGER.replace(r#""effects": ["change"]"#, r#""effects": ["change", "delete"]"#)).unwrap();
     assert_eq!(deletes.review(Some(&old)).more, ["tool mark_paid may now also delete"]);

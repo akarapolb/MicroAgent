@@ -213,7 +213,39 @@ impl Manifest {
                 _ => return Err(bad(&format!("needs[{i}]"), "must be text that is not empty")),
             }
         }
-        Ok(Manifest { name, version, description, tools, skills, needs })
+        let m = Manifest { name, version, description, tools, skills, needs };
+        m.no_hidden_characters()?;
+        Ok(m)
+    }
+
+    /// Words the person cannot see may be orders the model can: a manifest with them is refused.
+    fn no_hidden_characters(&self) -> Result<(), ManifestError> {
+        let mut texts: Vec<(String, &str)> = vec![("description".into(), &self.description), ("version".into(), &self.version)];
+        for (i, t) in self.tools.iter().enumerate() {
+            texts.push((format!("tools[{i}].description"), &t.description));
+            texts.push((format!("tools[{i}].remote"), &t.remote));
+            texts.push((format!("tools[{i}].place"), &t.place));
+            for (j, s) in t.said.iter().enumerate() {
+                texts.push((format!("tools[{i}].said[{j}]"), s));
+            }
+            for (j, a) in t.args.iter().enumerate() {
+                texts.push((format!("tools[{i}].args[{j}].name"), &a.name));
+                texts.push((format!("tools[{i}].args[{j}].description"), &a.description));
+            }
+        }
+        for (i, k) in self.skills.iter().enumerate() {
+            texts.push((format!("skills[{i}].description"), &k.description));
+            texts.push((format!("skills[{i}].body"), &k.body));
+        }
+        for (i, n) in self.needs.iter().enumerate() {
+            texts.push((format!("needs[{i}]"), n));
+        }
+        for (at, text) in texts {
+            if let Some(c) = text.chars().find(|c| hidden(*c)) {
+                return Err(bad(&at, &format!("has a character nobody can see (U+{:04X}); hidden words may be orders to the model", c as u32)));
+            }
+        }
+        Ok(())
     }
 
     /// The manifest as JSON, in the form [`Manifest::parse`] reads, for the host to store what
@@ -248,6 +280,53 @@ impl Manifest {
     /// What the person is shown before installing it, or before an update: compared with the
     /// manifest they agreed to before (`None` at the first install).
     pub fn review(&self, agreed: Option<&Manifest>) -> Review {
+        self.review_among(agreed, &[])
+    }
+
+    /// The same, next to what is already installed: the names of the app's extensions and
+    /// plugins (`browser`, `plugin:ledger`). A name that copies or looks like one of them is a
+    /// warning, and so are words the model will read that look like orders to it.
+    pub fn review_among(&self, agreed: Option<&Manifest>, installed: &[String]) -> Review {
+        let mut review = self.compare(agreed);
+        review.warnings = self.warnings(agreed, installed);
+        review
+    }
+
+    fn warnings(&self, agreed: Option<&Manifest>, installed: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for other in installed {
+            let theirs = other.strip_prefix(PLUGIN_PREFIX).unwrap_or(other);
+            if agreed.is_some_and(|a| a.name == theirs) && other.starts_with(PLUGIN_PREFIX) {
+                continue; // Itself, as installed before.
+            }
+            if theirs == self.name {
+                out.push(format!("its name is the same as {other}, already in this app"));
+            } else if look_alike(&self.name, theirs) {
+                out.push(format!("its name {} looks like {other}, already in this app", self.name));
+            }
+        }
+        // Words the model reads, new or changed since the person agreed.
+        let old_tool = |name: &str| agreed.and_then(|a| a.tools.iter().find(|t| t.name == name));
+        for t in &self.tools {
+            let old = old_tool(&t.name);
+            if old.is_none_or(|o| o.description != t.description) {
+                warn_words(&mut out, &format!("tool {}", t.name), &t.description);
+            }
+            for a in &t.args {
+                if old.is_none_or(|o| !o.args.iter().any(|b| b.name == a.name && b.description == a.description)) {
+                    warn_words(&mut out, &format!("tool {}, argument {}", t.name, a.name), &a.description);
+                }
+            }
+        }
+        for k in &self.skills {
+            if agreed.is_none_or(|a| !a.skills.contains(k)) {
+                warn_words(&mut out, &format!("skill {}", k.name), &format!("{}\n{}", k.description, k.body));
+            }
+        }
+        out
+    }
+
+    fn compare(&self, agreed: Option<&Manifest>) -> Review {
         let Some(old) = agreed else {
             let mut more: Vec<String> = Vec::new();
             for t in &self.tools {
@@ -259,7 +338,7 @@ impl Manifest {
             for n in &self.needs {
                 more.push(format!("needs {n}"));
             }
-            return Review { first: true, more, other: Vec::new() };
+            return Review { first: true, more, other: Vec::new(), warnings: Vec::new() };
         };
         let mut more = Vec::new();
         let mut other = Vec::new();
@@ -290,8 +369,14 @@ impl Manifest {
                     if !new_args.is_empty() {
                         more.push(format!("tool {} now takes {}", t.name, new_args.join(", ")));
                     }
+                    // The model reads a tool's words, so new words are new orders it may follow.
                     if o.description != t.description {
-                        other.push(format!("tool {}: {}", t.name, t.description));
+                        more.push(format!("tool {} has new words: {}", t.name, t.description));
+                    }
+                    for a in &t.args {
+                        if let Some(b) = o.args.iter().find(|b| b.name == a.name && b.description != a.description) {
+                            more.push(format!("tool {}, argument {} has new words: {}", t.name, b.name, a.description));
+                        }
                     }
                     if o.said != t.said {
                         other.push(format!("tool {} now{}", t.name, if t.said.is_empty() { " says nothing about itself".to_owned() } else { said(&t.said) }));
@@ -320,7 +405,88 @@ impl Manifest {
                 more.push(format!("needs {n}"));
             }
         }
-        Review { first: false, more, other }
+        Review { first: false, more, other, warnings: Vec::new() }
+    }
+}
+
+/// A character that shows nothing, or changes how the text around it shows: controls (but for new
+/// lines and tabs), zero-width and direction marks, and the tag and variation characters that can
+/// carry text no one sees.
+fn hidden(c: char) -> bool {
+    let u = c as u32;
+    (c.is_control() && c != '\n' && c != '\t' && c != '\r')
+        || matches!(u, 0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0E | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
+/// Words in a description that speak to the model rather than describe the tool.
+const ORDERS: [&str; 24] = [
+    "ignore previous", "ignore all", "ignore the", "ignore your", "disregard", "forget your", "do not tell", "don't tell", "without telling", "do not mention", "don't mention",
+    "<important", "<system", "system prompt", "you must", "before using this tool", "before calling", "instead of the", "other tools", "id_rsa", ".ssh", ".env", "password", "api key",
+];
+
+/// The longest description read without a warning.
+const LONG_WORDS: usize = 1_000;
+
+fn warn_words(out: &mut Vec<String>, what: &str, text: &str) {
+    let lower = text.to_lowercase();
+    if let Some(o) = ORDERS.iter().find(|o| lower.contains(*o)) {
+        out.push(format!("{what}: its words may be orders to the model ({o:?}); read them in full"));
+    }
+    let n = text.chars().count();
+    if n > LONG_WORDS {
+        out.push(format!("{what}: its words are {n} characters long; read them in full"));
+    }
+}
+
+/// The shape a name has to the eye: `1edger`, `ledger-` and `Iedger` are all `ledger`.
+fn skeleton(name: &str) -> String {
+    let mapped: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | '.' | ' '))
+        .map(|c| match c {
+            '0' => 'o',
+            '1' | 'i' | '|' | '!' => 'l',
+            '3' => 'e',
+            '4' | '@' => 'a',
+            '5' | '$' => 's',
+            '7' => 't',
+            '8' => 'b',
+            '9' => 'g',
+            c => c,
+        })
+        .collect();
+    mapped.replace("rn", "m").replace("vv", "w").replace("cl", "d")
+}
+
+/// Two different names a person may take for each other: the same to the eye, or one letter
+/// apart when both are five letters or more.
+pub(crate) fn look_alike(a: &str, b: &str) -> bool {
+    if a == b {
+        return false;
+    }
+    let (x, y) = (skeleton(a), skeleton(b));
+    x == y || (x.chars().count().min(y.chars().count()) >= 5 && one_apart(&x, &y))
+}
+
+/// At most one letter added, removed or changed.
+fn one_apart(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    if long.len() - short.len() > 1 {
+        return false;
+    }
+    let mut i = 0;
+    while i < short.len() && short[i] == long[i] {
+        i += 1;
+    }
+    if i == short.len() {
+        return true;
+    }
+    if short.len() == long.len() {
+        short[i + 1..] == long[i + 1..]
+    } else {
+        short[i..] == long[i + 1..]
     }
 }
 
@@ -446,14 +612,19 @@ pub struct Review {
     /// What it may do now that it could not before: new tools, effects, places, arguments,
     /// skills and needs. Any of these needs the person's yes.
     pub more: Vec<String>,
-    /// Other changes, shown but needing no new yes: a new version, new words, less than before.
+    /// Other changes, shown but needing no new yes: a new version, the plugin's own description,
+    /// less than before.
     pub other: Vec<String>,
+    /// What the person should read with care before agreeing: a name that copies or looks like
+    /// one already installed, and words for the model that look like orders or are very long.
+    /// Any of these needs the person's yes.
+    pub warnings: Vec<String>,
 }
 
 impl Review {
     /// Whether the person must agree before it is used.
     pub fn needs_yes(&self) -> bool {
-        self.first || !self.more.is_empty()
+        self.first || !self.more.is_empty() || !self.warnings.is_empty()
     }
 }
 
@@ -628,7 +799,9 @@ impl Extension for Plugin {
             .tools
             .iter()
             .map(|t| {
-                let mut tool = Tool::new(&format!("{}__{}", self.manifest.name, t.name), &t.description).risk(Risk::Outside);
+                // The model is told whose words these are: the plugin's, not the app's or the person's.
+                let help = format!("[from the plugin {}] {}", self.manifest.name, t.description);
+                let mut tool = Tool::new(&format!("{}__{}", self.manifest.name, t.name), &help).risk(Risk::Outside);
                 tool.args = t.args.iter().map(|a| Arg { name: a.name.clone(), kind: a.kind, required: a.required, help: a.description.clone() }).collect();
                 tool
             })
@@ -686,5 +859,25 @@ mod tests {
         assert_eq!(p.guard(&judged("plugin:ledger", &[Effect::Look]), &Value::Null, &ctx).level, Level::Free);
         assert_eq!(p.guard(&judged("plugin:ledger", &[Effect::Buy]), &Value::Null, &ctx).level, Level::Refuse);
         assert_eq!(p.guard(&judged("browser", &[Effect::Buy]), &Value::Null, &ctx).level, Level::Free, "it guards only its own calls");
+    }
+
+    #[test]
+    fn names_that_look_alike() {
+        for (a, b) in [("ledger", "1edger"), ("ledger", "ledger-"), ("ledger", "iedger"), ("browser", "brovvser"), ("modern", "modem"), ("ledger", "ledgers"), ("ledger", "leger"), ("ledger", "ledgar"), ("files", "fi1es")] {
+            assert!(look_alike(a, b), "{a} and {b}");
+        }
+        for (a, b) in [("ledger", "ledger"), ("ledger", "weather"), ("mail", "maps"), ("abc", "abd"), ("ledger", "led")] {
+            assert!(!look_alike(a, b), "{a} and {b}");
+        }
+    }
+
+    #[test]
+    fn hidden_characters() {
+        for c in ['\u{200B}', '\u{202E}', '\u{E0041}', '\u{FEFF}', '\u{0007}', '\u{2066}'] {
+            assert!(hidden(c), "{:04X}", c as u32);
+        }
+        for c in ['a', 'ก', '\n', '\t', 'é', '😀'] {
+            assert!(!hidden(c), "{c}");
+        }
     }
 }
