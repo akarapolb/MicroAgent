@@ -61,6 +61,15 @@
 //!
 //! Every field is optional.
 //!
+//! ## Uploads and downloads
+//!
+//! Both are off unless the host turns them on. With [`Browser::uploads`], the model gets
+//! `browser_upload` for the files the person gave the task: each upload is a send, asked every
+//! time, with the file and the site; any other file is refused. With [`Browser::downloads`], it gets
+//! `browser_download`, which saves into the host's folder (it makes something, as the policy says);
+//! the file's text is outside and private, and it is never opened or run. For both, the driver gives
+//! the element as for a click; for a file box, `type` is `file`.
+//!
 //! A result that moves the browser should give the address it ended on in one of its first three
 //! lines: `Address: https://…`. Then a redirect to another site is seen at once: what comes back is
 //! marked as that site's, and the model is told that it moved.
@@ -84,7 +93,7 @@ use serde_json::{json, Value};
 pub use address::{has_placeholder, is_private_address, resolve, Target};
 pub use fields::{secret as secret_field, signs_in};
 pub use prompts::{banner, is_captcha};
-pub use tools::{browser_tools, LOOKS, MAX_FILL, MAX_TEXT, MAX_WAIT, TOOLS};
+pub use tools::{browser_tools, download_tool, upload_tool, DOWNLOAD, LOOKS, MAX_FILL, MAX_TEXT, MAX_WAIT, TOOLS, UPLOAD};
 pub use words::{has_word, says, Says};
 
 /// The extension's name: also what a permission for a site is given to.
@@ -103,11 +112,15 @@ pub struct Browser {
     cart_limit: u32,
     /// Tools the host does not give, because its driver cannot carry them out.
     without: Vec<String>,
+    /// The files the person gave the task, which may be uploaded; `None`: no uploads.
+    uploads: Option<Vec<String>>,
+    /// The host's folder for downloads; `None`: no downloads.
+    downloads: Option<String>,
 }
 
 impl Default for Browser {
     fn default() -> Browser {
-        Browser { site: String::new(), carts: Vec::new(), cart_limit: CART_LIMIT, without: Vec::new() }
+        Browser { site: String::new(), carts: Vec::new(), cart_limit: CART_LIMIT, without: Vec::new(), uploads: None, downloads: None }
     }
 }
 
@@ -128,6 +141,25 @@ impl Browser {
     /// page's dialogs by itself gives no `browser_dialog`. Looking and judging are unchanged.
     pub fn without(mut self, tools: &[&str]) -> Browser {
         self.without.extend(tools.iter().map(|t| (*t).to_owned()));
+        self
+    }
+
+    /// Turns uploads on, for these files only: the ones the person gave this task (their names, as
+    /// the host's driver finds them). The model gets `browser_upload`; each upload is a send, so it
+    /// asks every time, naming the file and the site. Any other file is refused. Off unless set.
+    pub fn uploads(mut self, files: &[&str]) -> Browser {
+        self.uploads = Some(files.iter().map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()).collect());
+        self
+    }
+
+    /// Turns downloads on, into the host's own folder for them. The model gets `browser_download`;
+    /// saving a file makes something, so it follows the host's policy for making, and what the file
+    /// holds is outside and private text. The driver saves only into that folder, never opens or
+    /// runs the file, and refuses a download a page starts by itself. A click on a link that
+    /// downloads is refused, with `browser_download` named instead. Off unless set: without it, such
+    /// a click is unclear and asks.
+    pub fn downloads(mut self, folder: &str) -> Browser {
+        self.downloads = Some(folder.trim().to_owned());
         self
     }
 
@@ -171,7 +203,14 @@ impl Extension for Browser {
     }
 
     fn tools(&self) -> Vec<Tool> {
-        browser_tools().into_iter().filter(|t| !self.without.contains(&t.name)).collect()
+        let mut tools = browser_tools();
+        if let Some(files) = &self.uploads {
+            tools.push(upload_tool(files));
+        }
+        if self.downloads.is_some() {
+            tools.push(download_tool());
+        }
+        tools.into_iter().filter(|t| !self.without.contains(&t.name)).collect()
     }
 
     fn guidance(&self) -> String {
@@ -184,7 +223,11 @@ impl Extension for Browser {
     }
 
     fn judge(&self, call: &Proposed, facts: &Value, ctx: &Context) -> Judgement {
-        judge::judge(call, facts, ctx, &self.site)
+        match call.tool.as_str() {
+            UPLOAD => judge::upload(call, facts, &self.site),
+            DOWNLOAD => judge::download(call, facts, ctx, &self.site, self.downloads.as_deref().unwrap_or("")),
+            _ => judge::judge(call, facts, ctx, &self.site),
+        }
     }
 
     fn guard(&self, call: &Judged, _args: &Value, _ctx: &Context) -> Verdict {
@@ -195,6 +238,15 @@ impl Extension for Browser {
         if dialog.is_object() && !LOOKS.contains(&call.tool.as_str()) && call.tool != "browser_dialog" {
             let words = dialog["text"].as_str().unwrap_or("");
             return Verdict::new(Level::Refuse, &format!("a dialog is open on the page (\"{words}\"). Answer it with browser_dialog first"));
+        }
+        if call.tool == UPLOAD {
+            let file = call.judgement.facts.iter().find(|f| f.name == "File").map_or("", |f| f.value.as_str());
+            if !self.uploads.as_ref().is_some_and(|f| f.iter().any(|g| g == file)) {
+                return Verdict::new(Level::Refuse, &format!("\"{file}\" is not a file the person gave this task; only those may be uploaded"));
+            }
+        }
+        if call.tool == "browser_click" && self.downloads.is_some() && call.judgement.facts.iter().any(|f| f.name == "Downloads") {
+            return Verdict::new(Level::Refuse, "that link downloads a file: use browser_download, which saves it in the app's folder for downloads");
         }
         if let Some(a) = address_of(call) {
             if is_private_address(a) {
@@ -249,6 +301,10 @@ impl Extension for Browser {
                 out.text.push_str(&format!("\n\n(Note from the browser: the page moved on to another site, {landed}. It can be read; anything done there is asked first.)"));
             }
             self.site = site;
+        }
+        if j.tool == DOWNLOAD {
+            // A downloaded file is outside text, and may hold anything private.
+            return out.marked(Marks::both());
         }
         // What a page shows is from outside. On a site the person is signed in to it is also
         // private to that site; when nobody said, it counts as signed in. The driver's own marks
