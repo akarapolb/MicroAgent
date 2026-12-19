@@ -156,3 +156,15 @@ fn a_run_with_helpers_replays_the_same() {
     let again = replay(&old_way, &mut helpers().0);
     assert!(again.same(), "{:?}", again.differences);
 }
+
+/// The runner's comparison, with written replies: both sides pass, in the rehearsal's office.
+#[test]
+fn the_suppliers_task_runs_on_either_side() {
+    let one = microagent_evals::run_suppliers(1, false, model(batched().1), PRICE, 0.0);
+    assert!(one.score.passed(), "{:?}\n{}", one.score.checks, one.recording.lines().join("\n"));
+    assert_eq!(one.helpers_made, 0);
+    let team = microagent_evals::run_suppliers(2, true, model(helpers().1), PRICE, 0.0);
+    assert!(team.score.passed(), "{:?}\n{}", team.score.checks, team.recording.lines().join("\n"));
+    assert_eq!(team.helpers_made, 3);
+    assert_eq!(team.rounds.widest, 3);
+}

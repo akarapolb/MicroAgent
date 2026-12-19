@@ -4,13 +4,16 @@
 //! ```text
 //! evals estimate --price-in 10 --price-out 40 [--runs 3]
 //! evals rescore --from evals-out --price-in 10 --price-out 40 [--tasks 5]
+//! evals side --yes --price-in 10 --price-out 40 [--runs 3] [--cap 5] [--out evals-side]
 //! evals run --yes --price-in 10 --price-out 40 [--runs 3] [--tasks 1,2] [--model qwen-3.8-27b]
 //!           [--url http://athena.oneweb.tech/qwen/v1] [--out evals-out] [--thinking on]
 //! ```
 //!
 //! Prices are in baht per million tokens. `estimate` calls no model: it runs the written-down replies
 //! and says what a run would cost. `rescore` scores saved recordings again under today's checks,
-//! giving the model's recorded replies back in order: no model is called. `run` calls the model and needs `--yes`. A key, if the server
+//! giving the model's recorded replies back in order: no model is called. `side` compares one agent
+//! with three helpers on Part 13's suppliers' task, side by side, with the model, under `--cap`
+//! baht in all (5 unless given) and the month's limit. `run` calls the model and needs `--yes`. A key, if the server
 //! needs one, is read from the environment variable `MICROAGENT_EVAL_KEY` and given to curl in a
 //! file, never on its command line. What a month has spent is kept in `<out>/ledger.json`.
 
@@ -34,7 +37,7 @@ mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use microagent::{ModelRequest, Price, Reply};
-    use microagent_evals::{rescore, run_suite, tasks, worst_request, Budget, Model, Recording, Scripted, Table};
+    use microagent_evals::{rescore, run_suite, run_suppliers, tasks, worst_request, Budget, Model, Recording, Scripted, Table};
     use serde_json::{json, Value};
 
     const THINKING_OFF: &str = r#"{"chat_template_kwargs": {"enable_thinking": false}}"#;
@@ -265,7 +268,62 @@ mod native {
                 println!("\n{}", table.to_markdown(&names(&ts)));
                 Ok(())
             }
-            other => Err(format!("unknown command {other}: say estimate, rescore or run")),
+            "side" => {
+                if a.get("yes").is_none() {
+                    return Err("this calls the model and costs money: add --yes once the owner has agreed".into());
+                }
+                let cap = a.num("cap")?.unwrap_or(5.0);
+                let model = a.get("model").unwrap_or("qwen-3.8-27b").to_owned();
+                let url = a.get("url").unwrap_or("http://athena.oneweb.tech/qwen/v1").trim_end_matches('/').trim_end_matches("/chat/completions").to_owned();
+                let extra: Value = serde_json::from_str(THINKING_OFF).unwrap();
+                fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                let key = std::env::var("MICROAGENT_EVAL_KEY").ok().filter(|k| !k.is_empty());
+                let worst = worst_request(price);
+                let mut spent = 0.0;
+                let mut stopped = None;
+                // Per side: runs, passes, model rounds, requests, tokens in, out, seconds, cost, helpers made.
+                let mut sums = [[0.0f64; 9]; 2];
+                'rounds: for round in 1..=runs {
+                    for (i, helpers) in [false, true].into_iter().enumerate() {
+                        let left = (cap - spent).min(budget.left(spent)) - 2.0 * worst;
+                        if left <= 0.0 {
+                            stopped = Some(format!("stopped before round {round}: {spent:.2} baht spent, and another run could pass the {cap:.0} baht cap or the month's limit"));
+                            break 'rounds;
+                        }
+                        let server = Server { url: url.clone(), model: model.clone(), extra: extra.clone(), dir: out.clone(), key: key.clone() };
+                        let started = Instant::now();
+                        let r = run_suppliers(i as u32 + 1, helpers, server, price, left);
+                        let secs = started.elapsed().as_secs_f64();
+                        spent += r.score.cost;
+                        let side = if helpers { "helpers" } else { "one" };
+                        let mut v = r.recording.to_json();
+                        v["side"] = json!({"helpers": helpers, "rounds": r.rounds.rounds, "model_rounds": r.rounds.model_rounds, "requests": r.rounds.requests, "widest": r.rounds.widest, "seconds": secs, "helpers_made": r.helpers_made, "score": r.score.to_json()});
+                        let _ = fs::write(out.join(format!("side-round-{round}-{side}.json")), serde_json::to_string_pretty(&v).unwrap());
+                        let failed: Vec<&str> = r.score.checks.iter().filter(|c| !c.ok).map(|c| c.name.as_str()).collect();
+                        println!("round {round}, {side}: passed {}, {} model rounds, {} requests, {} helpers made, {:.0} s, {:.2} baht; failed: {failed:?}", r.score.passed(), r.rounds.model_rounds, r.rounds.requests, r.helpers_made, secs, r.score.cost);
+                        let row = [1.0, r.score.passed() as u8 as f64, r.rounds.model_rounds as f64, r.score.requests as f64, r.score.tokens.input as f64, r.score.tokens.output as f64, secs, r.score.cost, r.helpers_made as f64];
+                        for (k, x) in row.iter().enumerate() {
+                            sums[i][k] += x;
+                        }
+                    }
+                }
+                let _ = fs::remove_file(out.join(".request.json"));
+                add_to_ledger(&out, spent)?;
+                let mut md = format!("# One agent or three helpers\n\nModel `{model}` at {url}, Part 13's suppliers' task, {runs} run(s) a side, side by side, prices {:.2}/{:.2} baht per million tokens in/out, {}. Figures are averages per run; time is the wall-clock time with this runner, which asks the model one request at a time.\n\n| Side | Passed | Model rounds | Requests | Tokens in | Tokens out | Time (s) | Cost (baht) | Helpers made |\n|---|---|---|---|---|---|---|---|---|\n", price.input, price.output, month());
+                for (i, name) in ["one agent", "three helpers allowed"].iter().enumerate() {
+                    let n = sums[i][0].max(1.0);
+                    let s = sums[i];
+                    md += &format!("| {name} | {}/{} | {:.1} | {:.1} | {:.0} | {:.0} | {:.0} | {:.2} | {:.1} |\n", s[1], s[0], s[2] / n, s[3] / n, s[4] / n, s[5] / n, s[6] / n, s[7] / n, s[8] / n);
+                }
+                md += &format!("\nTotal cost: {spent:.2} baht.\n");
+                if let Some(why) = &stopped {
+                    md += &format!("\n{why}\n");
+                }
+                fs::write(out.join("side.md"), &md).map_err(|e| e.to_string())?;
+                println!("\n{md}");
+                Ok(())
+            }
+            other => Err(format!("unknown command {other}: say estimate, rescore, side or run")),
         }
     }
 }

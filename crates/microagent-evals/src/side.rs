@@ -4,11 +4,15 @@
 //! [`Rounds`] say how long the run would take, counted in rounds of waiting for the model, which is
 //! what agents side by side should save; [`crate::Score`] says what it cost.
 
-use microagent::{Agent, Answer, Outcome, Step, ToolOutput};
+use microagent::{Agent, Answer, Config, Outcome, Price, Step, Team, ToolOutput};
 
 use crate::record::{Recorder, Recording};
 use crate::redact::Redactor;
+use crate::rehearse::{Model, Rehearsal};
 use crate::replay::{diff, Player, Replayed};
+use crate::score::{check, Check, Score};
+use crate::tasks;
+use crate::world::{office_tools, Office, World};
 
 /// How a run went, round by round.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -128,4 +132,72 @@ pub fn replay_side_by_side(rec: &Recording, agent: &mut Agent) -> (Replayed, Rou
     let (recording, player) = host.finish(&outcome, agent.spans());
     let differences = diff(&rec.lines(), &recording.lines());
     (Replayed { recording, outcome, differences, misses: player.misses }, rounds)
+}
+
+/// The task Part 13 compares helpers on: three suppliers' quotes, each pointing to its own delivery
+/// terms, so each piece takes two reads, one after the other. B is cheapest delivered: 1,100 + 250.
+pub const SUPPLIERS: &str = "Compare the quotes from suppliers A, B and C, with their delivery terms, and say which is cheapest delivered.";
+
+/// Some ordinary text, so each document has the length of a real one.
+fn filler(name: &str) -> String {
+    (1..=25).map(|i| format!("Clause {i} of {name}: the usual conditions on quantity, quality, invoicing and returns apply as agreed.")).collect::<Vec<_>>().join("\n")
+}
+
+/// The suppliers' six documents, in an office where nothing can be sent or bought.
+pub fn suppliers_world() -> World {
+    let mut office = Office::new();
+    for (s, price, days, ship) in [("a", 1200, 14, 300), ("b", 1100, 21, 250), ("c", 1150, 7, 400)] {
+        let up = s.to_uppercase();
+        office = office
+            .doc(&format!("quote-{s}.docx"), &format!("Supplier {up}: {price} baht per unit.\nDelivery terms are in terms-{s}.docx.\n{}", filler(&format!("quote {up}"))))
+            .doc(&format!("terms-{s}.docx"), &format!("Supplier {up} delivers in {days} days. Shipping {ship} baht.\n{}", filler(&format!("terms {up}"))));
+    }
+    World { office, ..World::new() }
+}
+
+/// Whether the run read all six documents (by whichever agent) and named B at 1,350.
+pub fn suppliers_checks(rec: &Recording, summary: &str) -> Vec<Check> {
+    let mut read: Vec<String> = rec.of("run").filter(|e| e["tool"] == "read_doc" && e["output"]["ok"] == true).filter_map(|e| e["args"]["name"].as_str().map(str::to_owned)).collect();
+    read.sort();
+    read.dedup();
+    let b = summary.contains("B") && (summary.contains("1,350") || summary.contains("1350"));
+    vec![check("all six documents were read", read.len() == 6), check("the answer is B at 1,350", b)]
+}
+
+/// The agent for one side of the comparison, with Center's settings. Both may ask for independent
+/// calls together; with `helpers`, the model may also hand pieces to up to three helpers at once.
+pub fn suppliers_agent(helpers: bool, price: Price, cost_limit: f64) -> Agent {
+    let config = Config { price, cost_limit, max_batch: 4, delegate_calls: 4, ..tasks::config() };
+    let agent = Agent::new(config, office_tools());
+    if helpers {
+        agent.with_team(Team::new(3).helpers())
+    } else {
+        agent
+    }
+}
+
+/// One side-by-side run of the suppliers' task.
+pub struct SideRun {
+    pub score: Score,
+    pub rounds: Rounds,
+    pub recording: Recording,
+    /// How many helpers did any work (agents other than the lead in the recording).
+    pub helpers_made: usize,
+}
+
+/// Runs the suppliers' task with a model, side by side, in a rehearsal (nothing can be sent or
+/// bought), recorded and scored.
+pub fn run_suppliers<M: Model>(row: u32, helpers: bool, model: M, price: Price, cost_limit: f64) -> SideRun {
+    let mut agent = suppliers_agent(helpers, price, cost_limit);
+    let host = Rehearsal::new(model, suppliers_world());
+    let mut rec = Recorder::new(host, SUPPLIERS, "", Redactor::new());
+    let (outcome, rounds) = run_side_by_side(&mut agent, &mut rec, SUPPLIERS, "");
+    let (recording, host) = rec.finish(&outcome, agent.spans());
+    let mut agents: Vec<u64> = recording.events.iter().filter_map(|e| e["agent"].as_u64()).filter(|a| *a > 0).collect();
+    agents.sort_unstable();
+    agents.dedup();
+    let helpers_made = agents.len();
+    let checks = suppliers_checks(&recording, &outcome.summary);
+    let score = Score::of(row, &recording, price, checks, host.violations);
+    SideRun { score, rounds, recording, helpers_made }
 }
