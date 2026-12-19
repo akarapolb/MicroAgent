@@ -267,3 +267,14 @@ fn k5_a_question_and_a_plan_are_checked_like_the_answer() {
         other => panic!("{other:?}"),
     }
 }
+
+/// K6: without the seal, a host call in the snapshot comes back only as a question whether it
+/// happened, even one that only reads: it was never judged here.
+#[test]
+fn k6_an_unsealed_snapshot_never_runs_a_host_call() {
+    let mut a = Agent::new(Config::default(), host_tools()).with_extensions(browser(), Rules::default(), vec![]).unwrap();
+    let first = a.begin(Input::new("Find ink"));
+    to_host_run(&mut a, first, &mut Shop::new(), &mut Model::new(&[PLAN, r#"{"tool":"search","args":{"q":"ink"}}"#]));
+    let mut b = Agent::open(Config::default(), host_tools(), &a.snapshot(), Reopen::new(browser())).unwrap();
+    assert!(matches!(b.resume(), Step::Check(c) if c.name == "search"));
+}

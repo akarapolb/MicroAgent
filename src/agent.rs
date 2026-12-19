@@ -3656,6 +3656,13 @@ impl Agent {
         if let Some(o) = self.open.as_mut() {
             o.approved = None;
         }
+        // A host tool's call in the snapshot was never judged here: it may have been written in.
+        // It comes back only as a question whether it happened.
+        if let Phase::Tool(c) = &self.phase {
+            if !c.from_extension() && c.name != DELEGATE && c.name != HELPER {
+                self.phase = Phase::Check(c.clone());
+            }
+        }
         if matches!(self.phase, Phase::Inspect(_) | Phase::Approve(_) | Phase::HandOver(_)) && self.open.as_ref().is_some_and(|o| o.ext.is_some()) {
             let _ = self.look_or_judge();
         }
