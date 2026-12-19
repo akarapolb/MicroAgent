@@ -801,25 +801,64 @@ fn find(args: &[Word], shell: Shell, depth: u32, f: &mut Found) -> Class {
     c
 }
 
+/// sed's long options that neither run nor write anything, written out in full.
+const SED_PLAIN_LONG: &[&str] = &["--quiet", "--silent", "--regexp-extended", "--posix", "--separate", "--null-data", "--zero-terminated", "--unbuffered", "--line-length", "--debug", "--sandbox", "--follow-symlinks", "--binary"];
+
 fn sed(args: &[Word]) -> Class {
-    let in_place = args.iter().any(|a| {
-        let t = a.text.as_str();
-        t.starts_with("--in-place") || (t.starts_with('-') && !t.starts_with("--") && t.len() > 1 && t[1..].chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c == 'i'))
-    });
-    if has_start(args, &["-f", "--file", "--expression="]) {
-        return Class::unclear();
-    }
+    let mut in_place = false;
     let mut scripts: Vec<&Word> = Vec::new();
-    let mut i = 0;
     let mut explicit = false;
+    let mut i = 0;
     while i < args.len() {
         let t = args[i].text.as_str();
-        if t == "-e" || t == "--expression" {
-            explicit = true;
-            if let Some(s) = args.get(i + 1) {
-                scripts.push(s);
+        if t == "--" {
+            break;
+        }
+        if let Some(long) = t.strip_prefix("--") {
+            let name = format!("--{}", long.split('=').next().unwrap_or(""));
+            if name == "--expression" && !t.contains('=') {
+                explicit = true;
+                if let Some(s) = args.get(i + 1) {
+                    scripts.push(s);
+                }
+                i += 2;
+                continue;
             }
-            i += 2;
+            if name.len() >= 4 && "--in-place".starts_with(&name) {
+                in_place = true;
+            } else if !SED_PLAIN_LONG.contains(&name.as_str()) {
+                // A script, a file of scripts, or a shortened option: getopt takes `--in` for
+                // `--in-place` and `--e=` for `--expression=`.
+                return Class::unclear().every(RUNS_CODE);
+            }
+            i += 1;
+            continue;
+        }
+        if t.starts_with('-') && t.len() > 1 {
+            let flags: Vec<char> = t[1..].chars().collect();
+            for (k, ch) in flags.iter().enumerate() {
+                let last = k + 1 == flags.len();
+                match ch {
+                    'n' | 's' | 'E' | 'r' | 'u' | 'z' | 'b' => {}
+                    // A suffix for the copy may follow: the rest is not flags.
+                    'i' => {
+                        in_place = true;
+                        break;
+                    }
+                    'l' => break,
+                    'e' if last => {
+                        explicit = true;
+                        if let Some(s) = args.get(i + 1) {
+                            scripts.push(s);
+                        }
+                        i += 1;
+                    }
+                    // A script or a file name joined to its flag, a file of scripts, or a flag
+                    // nobody knows.
+                    _ => return Class::unclear().every(RUNS_CODE),
+                }
+            }
+            i += 1;
             continue;
         }
         i += 1;

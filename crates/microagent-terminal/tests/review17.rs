@@ -1,0 +1,23 @@
+//! Fixes from the part 17 safety review for the terminal.
+
+use microagent::Effect;
+use microagent_terminal::{assess, Shell};
+
+fn runs_free(line: &str, shell: Shell) -> bool {
+    let f = assess(line, shell);
+    f.effects.iter().all(|e| matches!(e, Effect::Look | Effect::Make)) && f.every_time.is_empty()
+}
+
+fn not_free(cases: &[&str], shell: Shell) {
+    let free: Vec<&&str> = cases.iter().filter(|c| runs_free(c, shell)).collect();
+    assert!(free.is_empty(), "judged as only looking or making: {free:?}");
+}
+
+#[test]
+fn t1_sed_scripts_and_in_place_flags_are_found() {
+    not_free(&["sed -n '-e1e rm -rf src' index.html", "sed --in 's/.*//' notes.txt", "sed --e='1e rm x' a.txt", "sed -ne '1e rm x' a.txt", "sed -f script.sed a.txt", "sed -nf script.sed a.txt", "sed --unknown a.txt"], Shell::Posix);
+    for c in ["sed -n 1,20p a.txt", "sed -ne 1,20p a.txt", "sed -E 's/a/b/' a.txt", "sed --quiet -e 5p a.txt"] {
+        assert!(runs_free(c, Shell::Posix), "{c}");
+    }
+    assert!(assess("sed -i.bak s/a/b/ a.txt", Shell::Posix).effects.contains(&Effect::Change));
+}
