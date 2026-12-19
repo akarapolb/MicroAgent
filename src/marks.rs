@@ -84,6 +84,11 @@ impl Seen {
         }
     }
 
+    /// Every address met, wherever it was.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &str> {
+        self.list.iter().map(|(a, _)| a.as_str())
+    }
+
     pub(crate) fn to_json(&self) -> serde_json::Value {
         serde_json::Value::Array(self.list.iter().map(|(a, s)| serde_json::json!([a, s])).collect())
     }

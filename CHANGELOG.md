@@ -58,10 +58,33 @@ Browser use and plugins, natively, without the library doing any I/O. The design
   and call, without secrets.
 - **Other languages:** `Agent::step_json` and `Agent::apply_json` carry every step and answer as
   JSON (`WIRE` is its version).
+- **Smaller additions** (build part 10), each off until the host uses it:
+  - *A yes to a plan with places.* A plan may name, beside its steps, the tool, place and actions
+    it needs (`"places"`). `Agent::plan_permissions` shows what a yes would give, and
+    `Agent::approve_plan_with(yes, true)` gives each as a "for this task" permission: acting,
+    making and changing only, never for a plugin, and none for a plan made after outside text was
+    read. The plain `approve_plan` gives none. In JSON, `plan` carries `permissions`, and
+    `approve_plan` takes `permissions: true`.
+  - *Checks on requests.* `Veil` names private details and `Agent::with_veil` hides them from
+    the model behind placeholders such as `[NAME_1]`, always the same, and puts them back into a
+    call before it is judged, so a placeholder never reaches a page. A placeholder that stands for
+    nothing given sends the call back.
+  - *Checks on replies.* With extensions, the final answer keeps only pictures and links to
+    addresses the task met; `Agent::reply_stream` (`CheckedStream`) holds a picture or link while
+    it streams in until it is checked, and `Agent::reply_check` (`ReplyCheck`) checks anything
+    else the app shows.
+  - *Finding tools.* `Agent::with_tool_search(after, pinned)`: past `after` tools, the others are
+    listed by name and found with `find_tool` (`FIND_TOOL`, now a reserved name).
+  - *A size limit.* `Agent::with_size_limit(chars)` hands the oldest steps the model no longer sees
+    to the host (`Agent::take_old_steps`), so the saved task stops growing.
+  - *The Toolbox.* `Toolbox` keeps each of the host's tools with its code;
+    `Agent::tools_without_code` finds a tool with no code at the start.
 
 ### New crates, each 0.1.0
 
-- `microagent-browser`: the browser's tools and rules, judged from what the page shows.
+- `microagent-browser`: the browser's tools and rules, judged from what the page shows. Uploads
+  (`Browser::uploads`, asked every time with the file and the site) and downloads
+  (`Browser::downloads`) are off unless the host turns them on.
 - `microagent-files`: work in the folders the person picked; overwrite and delete ask every time.
 - `microagent-computer`: apps with no browser, judged from their own controls where they can be read.
 - `microagent-jobs`: tasks that wait, repeat, or start when something happens, always with an end date.

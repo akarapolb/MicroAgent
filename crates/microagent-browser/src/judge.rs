@@ -93,6 +93,67 @@ fn judge_on(call: &Proposed, page: &Page, ctx: &Context) -> Judgement {
     }
 }
 
+/// `browser_upload`: the file leaves for the site, so it is a send, shown with the file and the site.
+pub(crate) fn upload(call: &Proposed, facts: &Value, last_site: &str) -> Judgement {
+    let page = Page::of(facts, last_site);
+    let file = text(&call.args, "file");
+    let title = format!("Upload \"{file}\" to {}", if page.site.is_empty() { "the page" } else { &page.site });
+    let el = facts.get("element").filter(|e| e.is_object());
+    let mut effects = vec![Effect::Send];
+    let mut j_facts: Vec<(&str, String)> = vec![("File", file.to_owned()), ("Site", page.site.clone())];
+    match el {
+        Some(el) => {
+            let label = text(el, "label");
+            if !label.is_empty() {
+                j_facts.push(("Box", label.to_owned()));
+            }
+            if text(el, "type") != "file" {
+                // Not a box to choose a file, as far as the driver knows.
+                effects.push(Effect::Unclear);
+            }
+            if flag(el, "submits") {
+                j_facts.push(("Sends the form", "yes".into()));
+            }
+        }
+        None => effects.push(Effect::Unclear),
+    }
+    let mut j = page.judgement(&title, &effects).sends(Sends::Text(format!("the file {file}")));
+    for (n, v) in j_facts {
+        j = j.fact(n, &v);
+    }
+    j
+}
+
+/// `browser_download`: saves a file in the host's folder, which makes something there.
+pub(crate) fn download(call: &Proposed, facts: &Value, ctx: &Context, last_site: &str, folder: &str) -> Judgement {
+    let page = Page::of(facts, last_site);
+    let Some(el) = facts.get("element").filter(|e| e.is_object()) else {
+        return page.judgement("Download", &[Effect::Unclear]).fact("Element", text(&call.args, "element"));
+    };
+    let name = el["download"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(text(el, "label"));
+    let title = format!("Download \"{name}\" from {}", page.site);
+    // Only a link or button the driver says downloads: anything else may do anything.
+    let mut effects = vec![Effect::Make];
+    if !el.get("download").is_some_and(|d| d.as_bool() != Some(false)) {
+        effects.push(Effect::Unclear);
+    }
+    let href = text(el, "href");
+    // Fetching the file goes to its address, which may carry something out, as opening it would.
+    let mut sends = Sends::Nothing;
+    if let Target::Web(url) = resolve(href, &page.url) {
+        let to = open(&url, title.clone(), &page, ctx);
+        if to.effects.contains(&Effect::Send) {
+            effects.push(Effect::Send);
+            sends = to.sends;
+        }
+    }
+    let mut j = page.judgement(&title, &effects).fact("File", name).fact("Saved in", folder).sends(sends);
+    if !href.is_empty() {
+        j = j.fact("From", href);
+    }
+    j
+}
+
 /// Going to an address: an ordinary step if the person gave it or this site showed it; any other
 /// address may carry something out, and is a send.
 pub(crate) fn open(url: &str, title: String, page: &Page, ctx: &Context) -> Judgement {

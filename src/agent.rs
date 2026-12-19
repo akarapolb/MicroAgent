@@ -54,6 +54,10 @@ fn clipped(text: &str, at: Option<usize>) -> Cow<'_, str> {
     }
 }
 use crate::types::Reopen;
+use crate::plan::PlanPlace;
+use crate::veil::Veil;
+use crate::tool_search::{find_tool, FIND_TOOL};
+use crate::reply_check::{CheckedStream, ReplyCheck};
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
 use crate::skill::Skill;
@@ -74,6 +78,14 @@ const MIN_TURNS_BETWEEN_SUMMARIES: usize = 6;
 
 /// The name of the tool that loads a skill. Reserved. The agent handles it itself.
 pub const USE_SKILL: &str = "use_skill";
+/// The agent's own tools, which it answers or runs itself.
+const KERNEL_TOOLS: [&str; 6] = [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER, FIND_TOOL];
+
+/// Whether a tool name is the agent's own, so no host tool may have it.
+pub(crate) fn reserved(name: &str) -> bool {
+    KERNEL_TOOLS.contains(&name)
+}
+
 /// The name of the tool that asks the person a question. Reserved. The agent turns a call to it
 /// into [`Step::Question`]; see [`Agent::with_questions`].
 pub const ASK_USER: &str = "ask_user";
@@ -561,6 +573,8 @@ pub struct Agent {
     plan: Vec<String>,
     approved: bool,
     confirmed: bool,
+    /// The permissions the open plan's places would give, if the person allows them with it.
+    plan_grants: Vec<Grant>,
     calls: u32,
     /// How many calls were made before the plan was approved (looking, small edits): the check
     /// that the plan was carried out counts only the calls after it.
@@ -622,6 +636,17 @@ pub struct Agent {
     spans: Vec<Span>,
     /// Agents working side by side, when the host allows it ([`Agent::with_team`]).
     crowd: Crowd,
+    /// Private details hidden from the model ([`Agent::with_veil`]). Not in a snapshot.
+    veil: Option<Arc<Veil>>,
+    /// With many tools ([`Agent::with_tool_search`]): past how many only some are shown, the ones
+    /// always shown, and the ones the model found.
+    search: Option<(usize, Vec<String>)>,
+    found: Vec<String>,
+    /// The size limit of the history kept ([`Agent::with_size_limit`]), the old steps handed off
+    /// and not yet taken, and how many turns were handed off in all.
+    size_limit: Option<usize>,
+    old: Vec<String>,
+    old_count: usize,
 }
 
 /// An extension's call in progress.
@@ -641,7 +666,7 @@ struct Open {
 }
 
 enum Action {
-    Plan(Vec<String>),
+    Plan(Vec<String>, Vec<PlanPlace>),
     Tool { name: String, args: Value },
     Final(String, Value),
     Batch(Vec<(String, Value)>),
@@ -670,6 +695,7 @@ impl Agent {
             plan: Vec::new(),
             approved,
             confirmed: false,
+            plan_grants: Vec::new(),
             calls: 0,
             calls_before_plan: 0,
             small_used: 0,
@@ -706,6 +732,12 @@ impl Agent {
             history: Arc::new(Chunks::default()),
             spans: Vec::new(),
             crowd: Crowd::default(),
+            veil: None,
+            search: None,
+            found: Vec::new(),
+            size_limit: None,
+            old: Vec::new(),
+            old_count: 0,
         }
     }
 
@@ -722,7 +754,7 @@ impl Agent {
             }
             let at = self.exts.len();
             for tool in ext.tools() {
-                if [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
+                if [DELEGATE, HELPER, REMEMBER, USE_SKILL, ASK_USER, FIND_TOOL].contains(&tool.name.as_str()) || self.tools.iter().any(|t| t.name == tool.name) {
                     return Err(AgentError::DuplicateTool(tool.name));
                 }
                 self.ext_tools.push((tool.name.clone(), at));
@@ -848,9 +880,100 @@ impl Agent {
         self
     }
 
+    /// Hides these private details from the model: every request carries placeholders such as
+    /// `[NAME_1]` instead, and a call that names one gets the real detail back before it is judged,
+    /// so the person is shown, and the page gets, the real text. A placeholder that stands for
+    /// nothing given sends the call back to the model. Once a detail is put back into a call, the
+    /// task counts as having read private text. Not kept in a snapshot: give it again after
+    /// [`Agent::open`]. Specialists and helpers get the same.
+    pub fn with_veil(mut self, veil: Veil) -> Agent {
+        self.veil = (!veil.is_empty()).then(|| Arc::new(veil));
+        self
+    }
+
+    /// A request with the hidden details covered.
+    fn veiled(&self, mut r: ModelRequest) -> ModelRequest {
+        let Some(v) = &self.veil else { return r };
+        r.system = v.cover(&r.system);
+        r.prompt = v.cover(&r.prompt);
+        for m in &mut r.messages {
+            for b in &mut m.content {
+                match b {
+                    Block::Text(t) => *t = v.cover(t),
+                    Block::Call(c) => c.args = v.cover_value(&c.args),
+                    Block::File(_) => {}
+                }
+            }
+        }
+        r.tools = r.tools.iter().map(|t| v.cover_value(t)).collect();
+        r
+    }
+
+    /// With extensions, the check for what the model writes for the person: a picture or a link to
+    /// an address the task never met is taken out ([`ReplyCheck`]). The final answer is checked
+    /// already; use this for anything else of the model's that the app shows. `None` without
+    /// extensions.
+    pub fn reply_check(&self) -> Option<ReplyCheck> {
+        if !self.has_ext() {
+            return None;
+        }
+        Some(ReplyCheck::new(self.lent_seen().all()))
+    }
+
+    /// The final answer as it streams in, with pictures and links held until they are checked
+    /// ([`CheckedStream`]). Make one for each [`Step::Ask`] whose reply is streamed. Without
+    /// extensions it is [`crate::FinalStream`] alone.
+    pub fn reply_stream(&self) -> CheckedStream {
+        CheckedStream::new(self.reply_check())
+    }
+
+    /// Words for the person, with the placeholders the model used put back.
+    fn unveiled(&self, text: &str) -> String {
+        match &self.veil {
+            Some(v) => v.uncover_known(text),
+            None => text.to_owned(),
+        }
+    }
+
+    /// The host's own tools that have no code behind them: those not in `can_run`, the names the
+    /// host can run (from a [`crate::Toolbox`], or its own list). Extensions' tools and the agent's
+    /// own are not counted. Call it at the start, so a missing one is found before the model calls it.
+    pub fn tools_without_code(&self, can_run: &[&str]) -> Vec<String> {
+        self.tools.iter().filter(|t| !reserved(&t.name) && self.ext_of(&t.name).is_none() && !can_run.contains(&t.name.as_str())).map(|t| t.name.clone()).collect()
+    }
+
+    /// Shows the model only a few tools in full once there are more than `after` of them: those
+    /// named in `pinned`, the agent's own, and the ones it finds with a `find_tool` call, which the
+    /// agent answers itself (it does not count against the call limit). The others are listed by
+    /// name, and cannot be called until found. A found tool goes through the same gate. What was
+    /// found is kept in a snapshot; give the same setting again after [`Agent::open`].
+    pub fn with_tool_search(mut self, after: usize, pinned: &[&str]) -> Agent {
+        self.tools.retain(|t| t.name != FIND_TOOL);
+        self.tools.push(find_tool());
+        self.search = Some((after, pinned.iter().map(|p| (*p).to_owned()).collect()));
+        self
+    }
+
+    /// The tools the model may know of: the agent's own, and the lead's when the host limits them.
+    fn known(&self) -> impl Iterator<Item = &Tool> {
+        self.tools.iter().filter(move |t| KERNEL_TOOLS.contains(&t.name.as_str()) || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
+    }
+
+    /// Whether only some tools are shown now: there are more than the host's number.
+    fn searching(&self) -> bool {
+        self.search.as_ref().is_some_and(|(after, _)| self.known().filter(|t| !KERNEL_TOOLS.contains(&t.name.as_str())).count() > *after)
+    }
+
+    /// A tool listed by name only, until it is found.
+    fn hidden(&self, t: &Tool) -> bool {
+        let Some((_, pinned)) = &self.search else { return false };
+        !KERNEL_TOOLS.contains(&t.name.as_str()) && !pinned.contains(&t.name) && !self.found.contains(&t.name) && self.searching()
+    }
+
     /// The tools the lead model works with.
     fn visible(&self) -> impl Iterator<Item = &Tool> {
-        self.tools.iter().filter(move |t| t.name == DELEGATE || t.name == HELPER || t.name == REMEMBER || t.name == USE_SKILL || t.name == ASK_USER || self.lead.as_ref().is_none_or(|l| l.contains(&t.name)))
+        let searching = self.searching();
+        self.known().filter(move |t| (t.name != FIND_TOOL || searching) && !self.hidden(t))
     }
 
     /// For a `delegate` call: a new agent for that specialist, already started, with the first
@@ -886,6 +1009,7 @@ impl Agent {
         child.talk.helper = true;
         child.protocol = self.protocol.clone();
         child.history = self.history.clone();
+        child.veil = self.veil.clone();
         Ok(child)
     }
 
@@ -1090,6 +1214,7 @@ impl Agent {
         self.task = text.trim().to_owned();
         self.context = context.trim().to_owned();
         self.plan.clear();
+        self.plan_grants.clear();
         self.approved = !self.cfg.require_plan;
         self.confirmed = false;
         self.calls = 0;
@@ -1181,10 +1306,11 @@ impl Agent {
             let form = self.form();
             self.protocol.read(&reply, &form)
         };
-        let read = read.and_then(|m| self.take(m));
+        // The protocol knows only the tools shown: one listed by name only is named as such.
+        let read = read.map_err(|why| self.not_found_yet(why)).and_then(|m| self.take(m));
         let result = match &read {
             Err(_) => "unusable",
-            Ok(Action::Plan(_)) => "plan",
+            Ok(Action::Plan(..)) => "plan",
             Ok(Action::Tool { .. }) => "call",
             Ok(Action::Batch(_)) => "calls",
             Ok(Action::Final(..)) => "final",
@@ -1211,6 +1337,10 @@ impl Agent {
             }
             Ok(action) => {
                 self.bad = 0;
+                if self.has_ext() && self.carries_hidden(&action) {
+                    // A detail the host hid is private: what carries it follows the data rule.
+                    self.marks.add(&Marks::private());
+                }
                 self.act(action, &text)
             }
         }
@@ -1238,12 +1368,18 @@ impl Agent {
         let check = |name: &str, args: &Value| -> Result<Value, String> {
             let tool = self.visible().find(|t| t.name == name).ok_or_else(|| {
                 let names: Vec<&str> = self.visible().map(|t| t.name.as_str()).collect();
-                format!("there is no tool called {name}; the tools are {}", names.join(", "))
+                self.not_found_yet(format!("there is no tool called {name}; the tools are {}", names.join(", ")))
             })?;
-            tool.check(args)
+            // The hidden details go back in before the call is checked and judged: a placeholder
+            // never reaches a page.
+            match &self.veil {
+                Some(v) => tool.check(&v.uncover_value(args)?),
+                None => tool.check(args),
+            }
         };
         Ok(match m {
-            Move::Plan(steps) => Action::Plan(steps),
+            Move::Plan(steps) => Action::Plan(steps, Vec::new()),
+            Move::PlanWith { steps, places } => Action::Plan(steps, places),
             Move::Final { text, data } => Action::Final(text, data),
             Move::Call { name, args } => {
                 let args = check(&name, &args)?;
@@ -1259,7 +1395,7 @@ impl Agent {
                 let mut calls = Vec::new();
                 for (name, args) in list {
                     let args = check(&name, &args)?;
-                    if [REMEMBER, USE_SKILL, ASK_USER].contains(&name.as_str()) {
+                    if [REMEMBER, USE_SKILL, ASK_USER, FIND_TOOL].contains(&name.as_str()) {
                         return Err(format!("{name} goes in a reply of its own, not in a list of calls"));
                     }
                     calls.push((name, args));
@@ -1275,6 +1411,26 @@ impl Agent {
                 }
             }
         })
+    }
+
+    /// Whether a call of this action carries a detail the veil hid.
+    fn carries_hidden(&self, action: &Action) -> bool {
+        let Some(v) = &self.veil else { return false };
+        let hides = |args: &Value| v.cover_value(args) != *args;
+        match action {
+            Action::Tool { args, .. } => hides(args),
+            Action::Batch(calls) => calls.iter().any(|(_, a)| hides(a)),
+            _ => false,
+        }
+    }
+
+    /// "No tool called X", said of a tool listed by name only, becomes "find it first".
+    fn not_found_yet(&self, why: String) -> String {
+        let name = why.strip_prefix("there is no tool called ").and_then(|r| r.split(';').next()).unwrap_or("");
+        if !name.is_empty() && self.known().any(|t| t.name == name && self.hidden(t)) {
+            return format!("{name} is not in your list yet: find it with {FIND_TOOL} first, then call it");
+        }
+        why
     }
 
     /// What the agent allows now, for the protocol.
@@ -1317,14 +1473,39 @@ impl Agent {
         self.turns.push(turn);
     }
 
-    /// The person's answer to a [`Step::Plan`].
+    /// The person's answer to a [`Step::Plan`]. A yes here gives no permissions: see
+    /// [`Agent::approve_plan_with`].
     pub fn approve_plan(&mut self, yes: bool) -> Step {
+        self.approve_plan_with(yes, false)
+    }
+
+    /// The places and actions the open plan names, as the permissions a yes to them would give
+    /// ([`Agent::approve_plan_with`]): show them with the plan. Empty when the plan names none, has
+    /// no extension's tool, or was made after outside text was read.
+    pub fn plan_permissions(&self) -> &[Grant] {
+        &self.plan_grants
+    }
+
+    /// The person's answer to a [`Step::Plan`], and whether they also allow its places
+    /// ([`Agent::plan_permissions`]) for this task. Each one then counts as a "for this task" yes on
+    /// its place: acting, making and changing there are not asked again. Sending, buying, deleting,
+    /// overwriting and signing still ask every time.
+    pub fn approve_plan_with(&mut self, yes: bool, permissions: bool) -> Step {
         self.revision += 1;
         if !matches!(self.phase, Phase::PlanApproval) {
             return self.resume();
         }
+        let offered = std::mem::take(&mut self.plan_grants);
         if !yes {
             return self.finish(Stop::Declined, String::new());
+        }
+        if permissions {
+            for g in offered {
+                self.trace.push(Event { kind: "permission", text: format!("from the plan: {} on {} ({})", g.extension, g.place, g.effects.iter().map(|e| e.name()).collect::<Vec<_>>().join(", ")) });
+                if !self.grants.contains(&g) {
+                    self.grants.push(g);
+                }
+            }
         }
         self.approved = true;
         self.calls_before_plan = self.calls;
@@ -1334,6 +1515,20 @@ impl Agent {
             self.turns.push(Turn::Aside(self.plan_text("The person approved the plan. Carry it out:")));
         }
         self.ask()
+    }
+
+    /// The permissions a plan's places would give, kept with the open plan. None after outside text.
+    fn offer_plan_grants(&mut self, places: &[PlanPlace]) {
+        self.plan_grants.clear();
+        if places.is_empty() || !self.has_ext() {
+            return;
+        }
+        if self.marks.outside {
+            self.trace.push(Event { kind: "plan", text: "its places give no permission: outside text was read before it was made".into() });
+            return;
+        }
+        let names: Vec<(String, String)> = self.ext_tools.iter().filter_map(|(t, i)| self.all_exts().get(*i).map(|e| (t.clone(), e.info().name))).collect();
+        self.plan_grants = crate::plan::grants_for(places, |tool| names.iter().find(|(t, _)| t == tool).map(|(_, n)| n.clone()));
     }
 
     /// The output of a [`Step::Run`], with the call's `id`.
@@ -1719,6 +1914,7 @@ impl Agent {
         for text in std::mem::take(&mut self.talk.news) {
             self.turns.push(Turn::Person(text));
         }
+        self.hand_off_old();
         if let Some(stop) = self.over() {
             if self.cfg.reserve && self.talk.last.is_none() {
                 return self.last_reply(stop);
@@ -1740,6 +1936,64 @@ impl Agent {
         }
         self.phase = Phase::Model;
         Step::Ask(self.request())
+    }
+
+    /// Keeps the history a task saves under a size: past [`Agent::with_size_limit`], the oldest
+    /// steps the model is no longer shown leave it, for the host to take with
+    /// [`Agent::take_old_steps`] and store. The model sees what it saw before: the newest steps
+    /// that fit, and a note that earlier ones were left out (or the summary, with summaries on).
+    /// Steps still shown are never handed off, so the limit is reached only as far as the history
+    /// the model is shown ([`Config::history_chars`]) allows. Off by default; not kept in a snapshot.
+    pub fn with_size_limit(mut self, chars: usize) -> Agent {
+        self.size_limit = Some(chars);
+        self
+    }
+
+    /// The old steps handed off since the last call, oldest first, each as the model was shown it
+    /// (`You: …`, `Result: …`, `Person: …`). Store them where the host keeps the task's record: they
+    /// are no longer in the snapshot once taken.
+    pub fn take_old_steps(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.old)
+    }
+
+    /// Hands the oldest steps no longer shown to the host, while the history is over the limit.
+    fn hand_off_old(&mut self) {
+        let Some(limit) = self.size_limit else { return };
+        let mut total: usize = self.turns.iter().map(|t| Agent::len_of(t) + if let Turn::Aside(a) = t { a.len() } else { 0 }).sum();
+        if total <= limit {
+            return;
+        }
+        // Only what neither the old prompt nor the messages show any more.
+        let mut shown = self.window_start();
+        if self.cfg.messages {
+            shown = shown.min(self.talk.from);
+        }
+        let mut k = 0;
+        while k < shown && total > limit {
+            let t = &self.turns[k];
+            total -= Agent::len_of(t) + if let Turn::Aside(a) = t { a.len() } else { 0 };
+            k += 1;
+        }
+        // A result goes with the call before it.
+        while k < shown && matches!(self.turns[k], Turn::Result(..)) {
+            k += 1;
+        }
+        if k == 0 {
+            return;
+        }
+        let real = self.turns[..k].iter().filter(|t| !matches!(t, Turn::Aside(_))).count();
+        for t in self.turns.drain(..k) {
+            self.old.push(match t {
+                Turn::Model(m, _) => format!("You: {m}"),
+                Turn::Result(r, pics) => format!("Result: {}", with_lines(&r, &pics, false)),
+                Turn::Person(p) => format!("Person: {p}"),
+                Turn::Aside(a) => format!("Note: {a}"),
+            });
+        }
+        self.old_count += k;
+        self.talk.from -= k.min(self.talk.from);
+        self.since_summary = self.since_summary.saturating_sub(real);
+        self.trace.push(Event { kind: "old", text: format!("{k} old steps handed to the host") });
     }
 
     fn len_of(t: &Turn) -> usize {
@@ -1869,7 +2123,7 @@ impl Agent {
         } else {
             "You keep notes on a task so work can continue later. Write a short factual summary (under 200 words) of what has been done, what was found, and what is still to do. Keep exact names, numbers, cell references and file names. Reply with the summary only."
         };
-        ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), job: Job::Summary, ..ModelRequest::default() }
+        self.veiled(ModelRequest { attachments: Vec::new(), system: system.into(), prompt: p, max_tokens: self.cfg.max_tokens, pictures: Vec::new(), job: Job::Summary, ..ModelRequest::default() })
     }
 
     fn finish(&mut self, stop: Stop, summary: String) -> Step {
@@ -1878,7 +2132,23 @@ impl Agent {
         if self.cfg.chat && stop != Stop::Done {
             self.turns.push(told(format!("That task ended: {}.", stop.label())));
         }
-        let o = Outcome { stop, summary, calls: self.calls, data: std::mem::take(&mut self.final_data), unsettled: None };
+        let mut data = std::mem::take(&mut self.final_data);
+        let mut summary = summary;
+        if let Some(v) = &self.veil {
+            // The person reads the real words.
+            summary = v.uncover_known(&summary);
+            data = crate::veil::map_known(v, &data);
+        }
+        if let Some(check) = self.reply_check().filter(|_| !self.talk.helper) {
+            // The person's app may show the answer: no picture or link the task never met.
+            let (clean, mut removed) = check.clean(&summary);
+            summary = clean;
+            data = check.clean_value(&data, &mut removed);
+            if !removed.is_empty() {
+                self.trace.push(Event { kind: "removed", text: format!("from the answer, addresses the task never met: {}", removed.join(" ")) });
+            }
+        }
+        let o = Outcome { stop, summary, calls: self.calls, data, unsettled: None };
         if !self.talk.helper {
             // The task's permissions end with the task, not with a specialist's piece of it.
             self.grants.retain(|g| g.always);
@@ -1899,6 +2169,14 @@ impl Agent {
         match &self.child {
             Some(c) if self.exts.is_empty() => c.all_exts(),
             _ => &self.exts,
+        }
+    }
+
+    /// The addresses met, wherever they are now: here, or lent to the specialist at work.
+    fn lent_seen(&self) -> &Seen {
+        match &self.child {
+            Some(c) if self.exts.is_empty() => c.lent_seen(),
+            _ => &self.seen,
         }
     }
 
@@ -2531,7 +2809,8 @@ impl Agent {
             };
         }
         match action {
-            Action::Plan(steps) => {
+            Action::Plan(steps, places) => {
+                let steps: Vec<String> = steps.iter().map(|s| self.unveiled(s)).collect();
                 if !self.cfg.require_plan && self.plan.is_empty() {
                     // Plans are optional here: note it and carry on without asking.
                     self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
@@ -2552,11 +2831,35 @@ impl Agent {
                 }
                 self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                 self.plan = steps.clone();
+                self.offer_plan_grants(&places);
                 if self.cfg.chat {
                     self.push_model(raw.trim().to_owned());
                 }
                 self.phase = Phase::PlanApproval;
                 Step::Plan(steps)
+            }
+            Action::Tool { name, args } if name == FIND_TOOL => {
+                // Answered by the agent itself: it only shows descriptions, and does not count.
+                let query = args["query"].as_str().unwrap_or("").trim().to_owned();
+                let hidden: Vec<&Tool> = self.known().filter(|t| self.hidden(t)).collect();
+                let best = crate::tool_search::best(&hidden, &query);
+                let reply = if best.is_empty() {
+                    let names: Vec<&str> = hidden.iter().map(|t| t.name.as_str()).collect();
+                    format!("No tool fits \"{query}\". The tools not yet in your list: {}.", if names.is_empty() { "none".to_owned() } else { names.join(", ") })
+                } else {
+                    let mut r = format!("Found {}; they are in your list now and can be called:", best.len());
+                    for t in &best {
+                        r.push('\n');
+                        r.push_str(&if self.ext_of(&t.name).is_some() { t.describe_with(None) } else { t.describe() });
+                    }
+                    r
+                };
+                let names: Vec<String> = best.iter().map(|t| t.name.clone()).collect();
+                self.trace.push(Event { kind: "found", text: format!("{query}: {}", names.join(", ")) });
+                self.found.extend(names);
+                self.push_model(raw.trim().to_owned());
+                self.turns.push(told(reply));
+                self.ask()
             }
             Action::Tool { name, args } => {
                 if let Err(why) = self.before_plan(&name) {
@@ -2588,7 +2891,7 @@ impl Agent {
                 }
                 if name == ASK_USER {
                     // Not a call to run, and it does not count against the limit: the person answers.
-                    let q = args["question"].as_str().unwrap_or("").trim().to_owned();
+                    let q = self.unveiled(args["question"].as_str().unwrap_or("").trim());
                     self.trace.push(Event { kind: "question", text: q.clone() });
                     self.pending_raw = raw.trim().to_owned();
                     self.phase = Phase::Question(q.clone());
@@ -2683,7 +2986,7 @@ impl Agent {
         let (messages, stable) = self.messages();
         let tools = if self.protocol.native() { self.protocol.tools(&self.form()) } else { Vec::new() };
         let job = self.job();
-        ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts, job, attempt: self.talk.attempt }
+        self.veiled(ModelRequest { system: self.system(), prompt, max_tokens: self.cfg.max_tokens, attachments: self.attachments.clone(), pictures, messages, stable, tools, cuts: self.talk.cuts, job, attempt: self.talk.attempt })
     }
 
     /// The messages' state, in a snapshot only when there is some, so older snapshots stay the same.
@@ -3032,6 +3335,16 @@ impl Agent {
             s.push_str(g);
             s.push('\n');
         }
+        if self.searching() {
+            let names: Vec<&str> = self.known().filter(|t| self.hidden(t)).map(|t| t.name.as_str()).collect();
+            if !names.is_empty() {
+                s.push_str(&format!("Other tools, by name only: {}. Find one with {FIND_TOOL} before calling it.\n", names.join(", ")));
+            }
+        }
+        if self.cfg.require_plan && self.has_ext() && !self.protocol.native() {
+            s.push_str(crate::plan::PLACES_HELP);
+            s.push('\n');
+        }
         s.push_str("Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.");
         s
     }
@@ -3065,7 +3378,7 @@ impl Agent {
             s.push_str(&format!("\nSummary of the earlier {}:\n{}\n", if chat { "conversation" } else { "steps" }, self.summary));
         }
         let from = self.window_start();
-        if from > 0 {
+        if from > 0 || self.old_count > 0 {
             s.push_str(if chat { "\n(earlier part of the conversation left out)\n" } else { "\n(earlier steps left out)\n" });
         }
         // What the person said last is always in front of the model, however many steps came after it.
@@ -3202,6 +3515,16 @@ impl Agent {
             "phase": phase, "call": call, "outcome": outcome,
         });
         self.save_talk(&mut v);
+        if !self.found.is_empty() {
+            v["found"] = json!(self.found);
+        }
+        if self.old_count > 0 {
+            v["old_count"] = json!(self.old_count);
+        }
+        if !self.old.is_empty() {
+            // Handed off but not yet taken: kept, so nothing is lost.
+            v["old"] = json!(self.old);
+        }
         let all_exts = lent.unwrap_or_else(|| self.all_exts());
         if !all_exts.is_empty() {
             if lent.is_none() {
@@ -3220,6 +3543,9 @@ impl Agent {
                     "task": self.grants.iter().filter(|g| !g.always).map(gate::grant_json).collect::<Vec<_>>(),
                     "kept": self.kept.iter().map(|(e, t, j)| json!([e, t, gate::judgement_json(j)])).collect::<Vec<_>>(),
                 });
+                if !self.plan_grants.is_empty() {
+                    v["permissions"]["plan"] = json!(self.plan_grants.iter().map(gate::grant_json).collect::<Vec<_>>());
+                }
             }
             v["open"] = match &self.open {
                 Some(o) => json!({
@@ -3330,6 +3656,7 @@ impl Agent {
     fn unseal(&mut self) {
         self.grants.retain(|g| g.always);
         self.kept.clear();
+        self.plan_grants.clear();
         self.seen = Seen::default();
         self.approved = !self.cfg.require_plan;
         if self.has_ext() {
@@ -3409,6 +3736,9 @@ impl Agent {
             });
         }
         a.load_talk(&v["talk"]);
+        a.old_count = v["old_count"].as_u64().unwrap_or(0) as usize;
+        a.old = v["old"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+        a.found = v["found"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
         // An agent saved beside the lead has none of the shared things: they stay as lent.
         let shared = !(v["team_member"] == true);
         if a.has_ext() && shared {
@@ -3420,6 +3750,11 @@ impl Agent {
                 g.always = false;
                 g
             }));
+            a.plan_grants = v["permissions"]["plan"].as_array().into_iter().flatten().map(|g| {
+                let mut g = gate::grant_from(g);
+                g.always = false;
+                g
+            }).collect();
             a.kept = v["permissions"]["kept"].as_array().into_iter().flatten().map(|k| (k[0].as_str().unwrap_or("").to_owned(), k[1].as_str().unwrap_or("").to_owned(), gate::judgement_from(&k[2]))).collect();
         }
         if a.has_ext() {

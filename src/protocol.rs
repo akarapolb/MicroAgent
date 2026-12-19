@@ -65,6 +65,9 @@ impl Form<'_> {
 #[non_exhaustive]
 pub enum Move {
     Plan(Vec<String>),
+    /// A plan with the places it acts on beside its steps ([`crate::PlanPlace`]), which the person
+    /// may allow with the plan.
+    PlanWith { steps: Vec<String>, places: Vec<crate::PlanPlace> },
     Call { name: String, args: Value },
     /// Several calls at once (only when [`crate::Config::max_batch`] allows).
     Calls(Vec<(String, Value)>),
@@ -188,7 +191,11 @@ impl Protocol for NativeProtocol {
     fn tools(&self, f: &Form) -> Vec<Value> {
         let mut out: Vec<Value> = f.tools.iter().map(|(t, _)| t.schema()).collect();
         if f.require_plan {
-            out.push(json!({"name": PROPOSE_PLAN, "description": "Propose the plan for the person to approve.", "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "string"}, "description": "Short steps, in order"}}, "required": ["steps"]}}));
+            let mut plan = json!({"name": PROPOSE_PLAN, "description": "Propose the plan for the person to approve.", "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "string"}, "description": "Short steps, in order"}}, "required": ["steps"]}});
+            if f.tools.iter().any(|(_, ext)| *ext) {
+                plan["parameters"]["properties"]["places"] = json!({"type": "array", "description": "Where the plan acts, for the person to allow with it: only acting, making and changing", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "place": {"type": "string"}, "effects": {"type": "array", "items": {"type": "string", "enum": ["act", "make", "change"]}}}, "required": ["tool", "place", "effects"]}});
+            }
+            out.push(plan);
         }
         out
     }
@@ -198,7 +205,7 @@ impl Protocol for NativeProtocol {
             if reply.calls.len() > 1 {
                 return Err(format!("{PROPOSE_PLAN} goes alone, without other calls"));
             }
-            return plan_of(&p.args["steps"]);
+            return plan_of(&p.args["steps"], &p.args["places"]);
         }
         if !reply.calls.is_empty() {
             return read_text(&calls_json(&reply.calls), f);
@@ -230,7 +237,7 @@ pub(crate) fn calls_json(calls: &[Call]) -> String {
     }
 }
 
-fn plan_of(plan: &Value) -> Result<Move, String> {
+fn plan_of(plan: &Value, places: &Value) -> Result<Move, String> {
     let steps: Vec<String> = plan
         .as_array()
         .ok_or("the plan must be a list of steps")?
@@ -242,7 +249,11 @@ fn plan_of(plan: &Value) -> Result<Move, String> {
     if steps.is_empty() {
         return Err("a plan needs at least one step".into());
     }
-    Ok(Move::Plan(steps))
+    let places = crate::plan::places_of(places)?;
+    if places.is_empty() {
+        return Ok(Move::Plan(steps));
+    }
+    Ok(Move::PlanWith { steps, places })
 }
 
 /// The text form: one JSON object, found in the text and read.
@@ -250,7 +261,7 @@ fn read_text(text: &str, f: &Form) -> Result<Move, String> {
     let clean = crate::agent::strip_thinking(text);
     let v = crate::agent::first_action_object(&clean)?;
     if let Some(plan) = v.get("plan") {
-        return plan_of(plan);
+        return plan_of(plan, &v["places"]);
     }
     if let Some(fin) = v.get("final") {
         return Ok(Move::Final { text: fin.as_str().map(str::to_owned).unwrap_or_else(|| fin.to_string()), data: v.clone() });

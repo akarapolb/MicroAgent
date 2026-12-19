@@ -123,6 +123,9 @@ impl Agent {
             }
             Step::Plan(steps) => {
                 m["steps"] = json!(steps);
+                if !self.plan_permissions().is_empty() {
+                    m["permissions"] = json!(self.plan_permissions().iter().map(crate::gate::grant_json).collect::<Vec<_>>());
+                }
                 "plan"
             }
             Step::Question(q) => {
@@ -238,7 +241,7 @@ impl Agent {
             "fail" => Ok(self.fail(&opt("why"))),
             "model_failed" => Ok(self.model_failed(&opt("why"))),
             "summary_failed" => Ok(self.summary_failed()),
-            "approve_plan" => Ok(self.approve_plan(v["yes"].as_bool().ok_or_else(|| AgentError::BadAnswer("yes is missing".into()))?)),
+            "approve_plan" => Ok(self.approve_plan_with(v["yes"].as_bool().ok_or_else(|| AgentError::BadAnswer("yes is missing".into()))?, v["permissions"].as_bool().unwrap_or(false))),
             "answer" => Ok(self.answer(&text("text")?)),
             "facts" => {
                 let facts = match (v.get("error").and_then(Value::as_str), v.get("facts")) {
