@@ -38,6 +38,7 @@
 //! | `date` | When it came |
 //! | `box` | The mail folder it is in |
 //! | `attachments` | The names of its attachments |
+//! | `toSpecial` | For `mail_move`: the special use of the folder it would go to, like `\Trash` or `\Junk` |
 //!
 //! For any call that attaches files (`mail_draft`, `mail_send`, `mail_reply`, `mail_forward` with
 //! `attach`), the facts also hold `attached`: one object for each file, in the order given, as
@@ -86,7 +87,22 @@ pub const NOT_CHECKED: &str = "Not checked by the app";
 pub const LEADS_OUTSIDE: &str = "Leads outside the picked folders";
 
 /// Mail folders whose mails are as good as deleted.
-const TRASH: &[&str] = &["trash", "deleted", "deleted items", "deleted messages", "bin", "junk", "junk e-mail", "junk email", "spam", "[gmail]/trash", "[gmail]/spam"];
+const TRASH: &[&str] = &[
+    "trash", "deleted", "deleted items", "deleted messages", "deleted mail", "bin", "junk", "junk e-mail", "junk email", "junk mail", "spam", "bulk mail", "ถังขยะ", "รายการที่ถูกลบ", "อีเมลขยะ", "จดหมายขยะ", "papierkorb", "gelöschte elemente", "corbeille", "éléments supprimés", "papelera", "elementos eliminados", "cestino", "lixeira", "prullenbak", "ごみ箱", "削除済みアイテム", "迷惑メール", "垃圾箱", "已删除邮件", "垃圾邮件", "휴지통", "스팸",
+];
+
+/// Whether a mail folder is the trash or the junk folder: by the special use the driver reports
+/// for it (`\Trash`, `\Junk`), or by its last part's name, as in `INBOX.Trash` or
+/// `[Google Mail]/Bin`.
+fn is_trash(b: &str, facts: &Value) -> bool {
+    let special = facts["toSpecial"].as_str().unwrap_or("").to_lowercase();
+    if matches!(special.trim_start_matches('\\'), "trash" | "junk" | "spam") {
+        return true;
+    }
+    let l = b.trim().to_lowercase();
+    let last = l.rsplit(['/', '.', '\\']).next().unwrap_or(&l).trim();
+    TRASH.contains(&l.as_str()) || TRASH.contains(&last)
+}
 
 /// Mail, as an extension of the gate.
 #[derive(Clone, Debug)]
@@ -347,7 +363,7 @@ impl Extension for Mail {
             }
             "mail_move" => {
                 let b = a["box"].as_str().unwrap_or("");
-                let effect = if TRASH.contains(&b.trim().to_lowercase().as_str()) { Effect::Delete } else { Effect::Change };
+                let effect = if is_trash(b, facts) { Effect::Delete } else { Effect::Change };
                 self.about(Judgement::new(&format!("Move mail {id} to \"{b}\""), place, &[effect]).fact("To mail folder", b), facts)
             }
             "mail_delete" => {

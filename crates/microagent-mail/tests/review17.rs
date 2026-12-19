@@ -37,3 +37,19 @@ fn f1_an_attachment_is_checked_as_it_really_is() {
         assert!(send(found.clone()).is_none(), "refused: {found}");
     }
 }
+
+#[test]
+fn f2_the_trash_is_found_by_its_use_and_its_last_name() {
+    let mv = |b: &str, special: Option<&str>| {
+        let mut f = json!({"exists": true, "from": "sam@example.com", "subject": "hi", "box": "Inbox"});
+        if let Some(s) = special {
+            f["toSpecial"] = json!(s);
+        }
+        judge_once(&mail(), "Tidy my mail", "mail_move", json!({"id": "m1", "box": b}), f).unwrap().judgement.effects
+    };
+    for b in ["INBOX.Trash", "[Google Mail]/Bin", "Papierkorb", "ถังขยะ", "Deleted Items"] {
+        assert!(mv(b, None).contains(&microagent::Effect::Delete), "{b}");
+    }
+    assert!(mv("Old stuff", Some("\\Trash")).contains(&microagent::Effect::Delete));
+    assert!(!mv("Receipts", None).contains(&microagent::Effect::Delete));
+}
