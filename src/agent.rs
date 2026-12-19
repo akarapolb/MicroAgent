@@ -637,6 +637,11 @@ pub struct Agent {
     /// always shown, and the ones the model found.
     search: Option<(usize, Vec<String>)>,
     found: Vec<String>,
+    /// The size limit of the history kept ([`Agent::with_size_limit`]), the old steps handed off
+    /// and not yet taken, and how many turns were handed off in all.
+    size_limit: Option<usize>,
+    old: Vec<String>,
+    old_count: usize,
 }
 
 /// An extension's call in progress.
@@ -725,6 +730,9 @@ impl Agent {
             veil: None,
             search: None,
             found: Vec::new(),
+            size_limit: None,
+            old: Vec::new(),
+            old_count: 0,
         }
     }
 
@@ -1894,6 +1902,7 @@ impl Agent {
         for text in std::mem::take(&mut self.talk.news) {
             self.turns.push(Turn::Person(text));
         }
+        self.hand_off_old();
         if let Some(stop) = self.over() {
             if self.cfg.reserve && self.talk.last.is_none() {
                 return self.last_reply(stop);
@@ -1915,6 +1924,64 @@ impl Agent {
         }
         self.phase = Phase::Model;
         Step::Ask(self.request())
+    }
+
+    /// Keeps the history a task saves under a size: past [`Agent::with_size_limit`], the oldest
+    /// steps the model is no longer shown leave it, for the host to take with
+    /// [`Agent::take_old_steps`] and store. The model sees what it saw before: the newest steps
+    /// that fit, and a note that earlier ones were left out (or the summary, with summaries on).
+    /// Steps still shown are never handed off, so the limit is reached only as far as the history
+    /// the model is shown ([`Config::history_chars`]) allows. Off by default; not kept in a snapshot.
+    pub fn with_size_limit(mut self, chars: usize) -> Agent {
+        self.size_limit = Some(chars);
+        self
+    }
+
+    /// The old steps handed off since the last call, oldest first, each as the model was shown it
+    /// (`You: …`, `Result: …`, `Person: …`). Store them where the host keeps the task's record: they
+    /// are no longer in the snapshot once taken.
+    pub fn take_old_steps(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.old)
+    }
+
+    /// Hands the oldest steps no longer shown to the host, while the history is over the limit.
+    fn hand_off_old(&mut self) {
+        let Some(limit) = self.size_limit else { return };
+        let mut total: usize = self.turns.iter().map(|t| Agent::len_of(t) + if let Turn::Aside(a) = t { a.len() } else { 0 }).sum();
+        if total <= limit {
+            return;
+        }
+        // Only what neither the old prompt nor the messages show any more.
+        let mut shown = self.window_start();
+        if self.cfg.messages {
+            shown = shown.min(self.talk.from);
+        }
+        let mut k = 0;
+        while k < shown && total > limit {
+            let t = &self.turns[k];
+            total -= Agent::len_of(t) + if let Turn::Aside(a) = t { a.len() } else { 0 };
+            k += 1;
+        }
+        // A result goes with the call before it.
+        while k < shown && matches!(self.turns[k], Turn::Result(..)) {
+            k += 1;
+        }
+        if k == 0 {
+            return;
+        }
+        let real = self.turns[..k].iter().filter(|t| !matches!(t, Turn::Aside(_))).count();
+        for t in self.turns.drain(..k) {
+            self.old.push(match t {
+                Turn::Model(m, _) => format!("You: {m}"),
+                Turn::Result(r, pics) => format!("Result: {}", with_lines(&r, &pics, false)),
+                Turn::Person(p) => format!("Person: {p}"),
+                Turn::Aside(a) => format!("Note: {a}"),
+            });
+        }
+        self.old_count += k;
+        self.talk.from -= k.min(self.talk.from);
+        self.since_summary = self.since_summary.saturating_sub(real);
+        self.trace.push(Event { kind: "old", text: format!("{k} old steps handed to the host") });
     }
 
     fn len_of(t: &Turn) -> usize {
@@ -3299,7 +3366,7 @@ impl Agent {
             s.push_str(&format!("\nSummary of the earlier {}:\n{}\n", if chat { "conversation" } else { "steps" }, self.summary));
         }
         let from = self.window_start();
-        if from > 0 {
+        if from > 0 || self.old_count > 0 {
             s.push_str(if chat { "\n(earlier part of the conversation left out)\n" } else { "\n(earlier steps left out)\n" });
         }
         // What the person said last is always in front of the model, however many steps came after it.
@@ -3438,6 +3505,13 @@ impl Agent {
         self.save_talk(&mut v);
         if !self.found.is_empty() {
             v["found"] = json!(self.found);
+        }
+        if self.old_count > 0 {
+            v["old_count"] = json!(self.old_count);
+        }
+        if !self.old.is_empty() {
+            // Handed off but not yet taken: kept, so nothing is lost.
+            v["old"] = json!(self.old);
         }
         let all_exts = lent.unwrap_or_else(|| self.all_exts());
         if !all_exts.is_empty() {
@@ -3650,6 +3724,8 @@ impl Agent {
             });
         }
         a.load_talk(&v["talk"]);
+        a.old_count = v["old_count"].as_u64().unwrap_or(0) as usize;
+        a.old = v["old"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
         a.found = v["found"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
         // An agent saved beside the lead has none of the shared things: they stay as lent.
         let shared = !(v["team_member"] == true);
