@@ -108,3 +108,16 @@ fn t8_new_item_f_and_git_case_and_shortened_options() {
         assert!(!f.effects.iter().any(|e| matches!(e, Effect::Overwrite | Effect::Delete)), "{c}: {:?}", f.effects);
     }
 }
+
+#[test]
+fn t9_a_wildcard_or_a_variable_does_not_hide_a_secret_file() {
+    for (c, sh) in [("cat $HOME/.ss?/id_rs?", Shell::Posix), ("cat .en?", Shell::Posix), ("cat < .en*", Shell::Posix), ("Get-Content .en*", Shell::PowerShell), ("grep KEY *.pem", Shell::Posix), ("cat ~/.aws/*", Shell::Posix)] {
+        let f = assess(c, sh);
+        assert!(f.every_time.iter().any(|w| w.contains("secrets")), "{c}: {f:?}");
+    }
+    not_free(&["cat $F", "cat \"$dir/$f\""], Shell::Posix);
+    not_free(&["Get-Content $name", "Get-Content \"$HOME/$n\""], Shell::PowerShell);
+    for c in ["ls *.rs", "cat src/*.rs", "grep -n foo src/*.rs", "ls $HOME"] {
+        assert!(runs_free(c, Shell::Posix), "{c}");
+    }
+}

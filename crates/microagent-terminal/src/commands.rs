@@ -234,6 +234,41 @@ impl Class {
     }
 }
 
+/// Names of files and folders that hold secrets, to try a wildcard against: `.en?` is `.env`.
+const SECRET_SAMPLES: &[&str] = &[
+    ".env", ".env.local", ".env.production", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd", ".dockercfg", "credentials", "credentials.json", "secrets.yaml", "secrets.json", "secret.json", "client_secret.json", "service-account.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "known_hosts", "authorized_keys", "server.key", "cert.pem", "store.p12", "cert.pfx", "store.jks", "app.keystore", "vault.kdbx", "key.ppk", "file.gpg", "app.token", "vpn.ovpn", "wallet.dat", "logins.json", "key4.db", "login.keychain-db", ".ssh", ".gnupg", ".aws", ".kube", ".azure", ".docker", ".password-store",
+];
+
+/// Whether a path with a wildcard could name a file that holds secrets: one of its parts, tried
+/// against the names in [`SECRET_SAMPLES`].
+fn could_hold_secrets(t: &str) -> bool {
+    let u = t.trim_matches(['\'', '"']).replace('\\', "/").to_lowercase();
+    u.split('/').any(|part| part.contains(['*', '?', '[']) && SECRET_SAMPLES.iter().any(|s| wildcard(&part.chars().collect::<Vec<_>>(), &s.chars().collect::<Vec<_>>())))
+}
+
+/// A shell's wildcard: `*` any run, `?` one character, `[...]` taken as any one character.
+fn wildcard(p: &[char], s: &[char]) -> bool {
+    match p.first() {
+        None => s.is_empty(),
+        Some('*') => (0..=s.len()).any(|k| wildcard(&p[1..], &s[k..])),
+        Some('?') => !s.is_empty() && wildcard(&p[1..], &s[1..]),
+        Some('[') => match p.iter().position(|c| *c == ']') {
+            Some(end) => !s.is_empty() && wildcard(&p[end + 1..], &s[1..]),
+            None => !s.is_empty() && s[0] == '[' && wildcard(&p[1..], &s[1..]),
+        },
+        Some(c) => s.first() == Some(c) && wildcard(&p[1..], &s[1..]),
+    }
+}
+
+/// Whether the file a word names is known only when it runs: its last part is a variable, as in
+/// `cat $F` or `Get-Content $HOME/$name`.
+fn named_later(w: &Word) -> bool {
+    let t = w.text.replace('\\', "/");
+    let last = t.rsplit('/').next().unwrap_or("");
+    let var = last.starts_with('$') && !last.contains(char::is_whitespace);
+    (!w.plain && var) || (last.starts_with('%') && last.ends_with('%') && last.len() > 2)
+}
+
 /// Whether a target is a device that keeps nothing: `/dev/null`, `NUL`, `$null`.
 fn null_device(t: &str) -> bool {
     matches!(t.to_lowercase().as_str(), "/dev/null" | "nul" | "$null" | "/dev/stdout" | "/dev/stderr" | "nul:")
@@ -270,7 +305,7 @@ fn redirects(cmd: &Simple, c: &mut Class) {
                 }
             }
         }
-        if r.kind != Redir::Dup && holds_secrets(t) {
+        if r.kind != Redir::Dup && (holds_secrets(t) || could_hold_secrets(t)) {
             *c = std::mem::take(c).every(SECRETS);
             c.lines.push(("Secrets".into(), t.clone()));
         }
@@ -516,6 +551,8 @@ fn program(first: &Word, args: &[Word], shell: Shell, depth: u32, f: &mut Found)
 fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
     let mut c = Class::default();
     let says_only = matches!(name, "echo" | "printf" | "write-output" | "write-host" | "test" | "[" | "[[");
+    // Programs that only list names or count, never show what is in the files.
+    let lists_only = matches!(name, "ls" | "dir" | "vdir" | "tree" | "du" | "wc" | "stat" | "basename" | "dirname" | "cd" | "pushd" | "set-location" | "push-location" | "test-path" | "get-childitem" | "gci");
     for a in args {
         let t = &a.text;
         let l = t.to_lowercase();
@@ -525,9 +562,12 @@ fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
         if says_only {
             continue;
         }
-        if holds_secrets(t.trim_matches(['\'', '"'])) {
+        if holds_secrets(t.trim_matches(['\'', '"'])) || (!lists_only && could_hold_secrets(t)) {
             c = c.every(SECRETS);
             c.lines.push(("Secrets".into(), t.clone()));
+        } else if !lists_only && !t.starts_with('-') && named_later(a) {
+            c.add(Effect::Unclear);
+            c.lines.push(("Not known which file".into(), t.clone()));
         }
         let unc = (t.starts_with("\\\\") || t.starts_with("//")) && t[2..].chars().next().is_some_and(|ch| ch.is_alphanumeric());
         if unc {
