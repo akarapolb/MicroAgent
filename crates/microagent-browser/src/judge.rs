@@ -7,7 +7,7 @@ use crate::address::{resolve, Target};
 use crate::fields;
 use crate::prompts;
 use crate::tools::LOOKS;
-use crate::words::{says, Says};
+use crate::words::{self, says, Says};
 
 /// The page a call is made on, as the facts give it.
 pub(crate) struct Page<'a> {
@@ -297,7 +297,11 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
             let j = follow(href, title, page, ctx).fact("Link", label);
             if new_window { j.fact("Opens in", "a new window") } else { j }
         }
-        _ => with(page.judgement(&title, &[Effect::Act])),
+        // A button that makes something new, one whose words only move around the page, and any
+        // other nobody can name, which asks.
+        _ if words::has_word(label, words::MAKE) => with(page.judgement(&title, &[Effect::Make])),
+        _ if words::has_word(label, words::NAV) || matches!(role, "tab" | "option" | "treeitem" | "menuitem") => with(page.judgement(&title, &[Effect::Act])),
+        _ => with(page.judgement(&title, &[Effect::Unclear])),
     }
 }
 
