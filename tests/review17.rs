@@ -330,3 +330,12 @@ fn k8_an_extension_keeps_the_name_it_was_installed_with() {
         other => panic!("asked, not run under desk's permission: {other:?}"),
     }
 }
+
+/// K10: the veil hides a detail whatever its case, and a short detail never breaks a placeholder.
+#[test]
+fn k10_the_veil_hides_any_case_and_keeps_placeholders_whole() {
+    let v = microagent::Veil::new().hide("name", "Somchai").hide("code", "1");
+    assert_eq!(v.cover("SOMCHAI, somchai and Somchai: 1"), "[NAME_1], [NAME_1] and [NAME_1]: [CODE_1]");
+    let v = microagent::Veil::new().hide("name", "Dana Lee").hide("first", "Dana");
+    assert_eq!(v.cover("Dana Lee and Dana"), "[NAME_1] and [FIRST_1]");
+}

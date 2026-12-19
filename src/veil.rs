@@ -52,15 +52,30 @@ impl Veil {
         self.items.iter().map(|(p, _)| p.as_str()).collect()
     }
 
-    /// `text` with every hidden detail replaced by its placeholder. The longest details go first,
-    /// so a name inside a longer one is not split.
+    /// `text` with every hidden detail replaced by its placeholder, in one pass, so a placeholder
+    /// already put in is never split by a shorter detail. The longest detail that starts at a place
+    /// wins, so a name inside a longer one is not split. Case does not count: `SOMCHAI` is hidden
+    /// like `Somchai`.
     pub fn cover(&self, text: &str) -> String {
-        let mut order: Vec<&(String, String)> = self.items.iter().collect();
+        fn low(c: char) -> char {
+            c.to_lowercase().next().unwrap_or(c)
+        }
+        let mut order: Vec<(&str, Vec<char>)> = self.items.iter().map(|(p, v)| (p.as_str(), v.chars().map(low).collect())).collect();
         order.sort_by_key(|x| std::cmp::Reverse(x.1.len()));
-        let mut out = text.to_owned();
-        for (p, v) in order {
-            if out.contains(v.as_str()) {
-                out = out.replace(v.as_str(), p);
+        let chars: Vec<char> = text.chars().collect();
+        let lowered: Vec<char> = chars.iter().map(|c| low(*c)).collect();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        while i < chars.len() {
+            match order.iter().find(|(_, d)| !d.is_empty() && lowered[i..].starts_with(d)) {
+                Some((p, d)) => {
+                    out.push_str(p);
+                    i += d.len();
+                }
+                None => {
+                    out.push(chars[i]);
+                    i += 1;
+                }
             }
         }
         out
