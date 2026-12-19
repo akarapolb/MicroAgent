@@ -413,7 +413,7 @@ An address is an exact text, with its site part in lower case. The part after `#
 - They keep `Policy`, `ask` and `result`.
 - A guard sees them too, with their arguments. `Ask` and `EveryTime` set `ask`; `HandOver` and `Refuse` refuse the call.
 - A tool marked `sends_out` follows the data rule. It sets `ask`.
-- The effects a guard sees are made from `Risk`: read is look, create is make, write is change, outside is send, money is buy. Its place is `app`. What it sends is its arguments if it is marked `sends_out`, else nothing.
+- The effects a guard sees are made from `Risk`: read is look, create is make, write is change, outside is send, money is buy, delete is delete, sign is sign. Its place is `app`. What it sends is its arguments if it is marked `sends_out`, else nothing.
 
 ## 5. What the host must do
 

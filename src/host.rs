@@ -38,10 +38,10 @@ pub trait Host {
     }
 
     /// A tool the policy says needs a yes. Return false to refuse. By default yes, except for
-    /// money, and except when a guard or the data rule made it ask (`call.judged` is set): those
+    /// money, deleting and signing, and except when a guard or the data rule made it ask (`call.judged` is set): those
     /// are declined unless you show them to the person.
     fn approve_call(&mut self, call: &ToolCall) -> bool {
-        call.risk != Risk::Money && call.judged.is_none()
+        !matches!(call.risk, Risk::Money | Risk::Delete | Risk::Sign) && call.judged.is_none()
     }
 
     /// Only with extensions: look at what a call is for, as it is now, and give the facts. By
