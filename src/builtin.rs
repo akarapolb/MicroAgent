@@ -141,7 +141,7 @@ impl Skills {
     }
 
     /// Whether the skill of that name was written by a plugin.
-    pub fn from_plugin(&self, name: &str) -> bool {
+    pub fn by_plugin(&self, name: &str) -> bool {
         self.list.iter().any(|s| s.name == name && s.body.starts_with(crate::plugin::PLUGIN_SKILL))
     }
 

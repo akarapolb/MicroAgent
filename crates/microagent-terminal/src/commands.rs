@@ -579,10 +579,7 @@ fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
             if registry && !effects.iter().all(|e| *e == Effect::Look) {
                 c = c.every(SETTINGS).with(Effect::Unclear);
                 c.lines.push(("Changes the registry or a store".into(), t.clone()));
-            } else if variable && !effects.iter().all(|e| *e == Effect::Look) {
-                c.add(Effect::Unclear);
-                c.lines.push(("Not known where it leads".into(), t.clone()));
-            } else if t.starts_with('-') && v != t && path_like(v, Shell::PowerShell) {
+            } else if (variable && !effects.iter().all(|e| *e == Effect::Look)) || (t.starts_with('-') && v != t && path_like(v, Shell::PowerShell)) {
                 c.add(Effect::Unclear);
                 c.lines.push(("Not known where it leads".into(), t.clone()));
             }
