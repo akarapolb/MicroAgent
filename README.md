@@ -283,6 +283,28 @@ let agent = Agent::new(cfg, my_tools).with_extensions(vec![Box::new(browser), Bo
 
 `cargo run --example plugin` installs one and uses it.
 
+**Plugins from others.** An MCP server's tools become a plugin; your app talks to the server, the
+library does no I/O:
+
+```rust
+let manifest = microagent::mcp::manifest("weather", &initialize_result, &tools_list_pages)?;
+let trusted = publishers.ceiling(&manifest, &trust_your_app_checked); // lowest unless signed by one you trust
+let review = manifest.review_among(stored_agreed.as_ref(), &installed_names);
+// show review.more, review.other and review.warnings; ask; store what they agreed to
+let plugin = Plugin::new(manifest, &agreed, trusted.ceiling)?;
+// When the model calls one of its tools:
+let params = microagent::mcp::call(&plugin, &call); // None: send nothing
+let out = microagent::mcp::output(&tools_call_result);
+```
+
+- Every MCP tool asks. What a server says about a tool ("read-only") is shown, never trusted.
+- Your app checks signatures with its own keys and passes the result in as `Trust`. A plugin not
+  signed by a publisher you trust, or changed since it was signed, gets `Ceiling::lowest()`.
+- To run a plugin's code, implement `Sandbox` and call `plugin.run_in(&mut sandbox, &call, &limits)`.
+  `cargo run --example sandbox` runs a tiny one with no new dependency.
+- New words in a tool's description need a new yes; names that look like installed ones, words
+  that read like orders and characters nobody can see are warned about or refused.
+
 ## Checking your product
 
 `microagent-testkit` runs the contract's sequences and a few attacks against what your product
