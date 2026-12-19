@@ -23,7 +23,9 @@
 //! on one task beside the improvements in use (`--current`: a JSON list, as the person agreed to
 //! them). A version that helps must also pass the older tasks' saved runs (`--older`, by default
 //! the baseline recordings). Without `--yes` it calls no model and says what it would cost. With `--yes` it needs
-//! `--cap`, the most it may spend in baht, and stops before passing it or the month's limit.
+//! `--cap`, the most it may spend in baht, and stops before passing it or the month's limit. It
+//! writes `proposal.md` and `proposal.json`: what would change and every score, for the person to
+//! decide. Nothing is installed.
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
@@ -45,7 +47,7 @@ mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use microagent::{Improvement, Improvements, ModelRequest, Price, Reply};
-    use microagent_evals::{rescore, run_suite, run_suppliers, tasks, worst_request, Budget, Choice, Model, Practice, Recording, Saved, Scripted, Table};
+    use microagent_evals::{rescore, run_suite, run_suppliers, tasks, worst_request, Budget, Model, Practice, Recording, Saved, Scripted, Table};
     use serde_json::{json, Value};
 
     const THINKING_OFF: &str = r#"{"chat_template_kwargs": {"enable_thinking": false}}"#;
@@ -268,23 +270,9 @@ mod native {
         let done = p.run(|_, _, _| Server { url: url.clone(), model: model.clone(), extra: extra.clone(), dir: out.clone(), key: key.clone() });
         let _ = fs::remove_file(out.join(".request.json"));
         add_to_ledger(&out, done.spent)?;
-        let mut md = format!("# Practice on task {id}\n\nModel `{model}` at {url}, {runs} run(s) a side, cap {cap:.2} baht, {}.\n\n| Side | Passed | Runs | Mean cost (baht) | Refused |\n|---|---|---|---|---|\n", month());
-        for t in &done.tried {
-            md += &format!("| {} | {} | {} | {:.2} | {} |\n", t.side, t.passed(), t.target.len(), t.mean_cost(), t.refused.as_deref().unwrap_or(""));
-        }
-        for t in done.tried.iter().filter(|t| !t.older.is_empty()) {
-            md += &format!("\nOlder tasks with version {}:\n\n| Task | Passed | Runs | Saved runs passing |\n|---|---|---|---|\n", t.side);
-            for o in &t.older {
-                md += &format!("| {} | {} | {} | {} of {} |\n", o.task, o.passed(), o.after.len(), o.before.0, o.before.1);
-            }
-        }
-        md += &format!("\n{}\n\nTotal cost: {:.2} baht.\n", done.why, done.spent);
-        if let Some(why) = &done.stopped {
-            md += &format!("\n{why}\n");
-        }
-        if let Choice::Take(side) = done.choice {
-            md += &format!("\nNothing is used until the person says yes to version {side}.\n");
-        }
+        let proposal = done.proposal(&p.current);
+        let md = format!("Model `{model}` at {url}, {runs} run(s) a side, cap {cap:.2} baht, {}.\n\n{}", month(), proposal.to_markdown());
+        fs::write(out.join("proposal.json"), serde_json::to_string_pretty(&proposal.to_json()).unwrap()).map_err(|e| e.to_string())?;
         fs::write(out.join("practice.md"), &md).map_err(|e| e.to_string())?;
         println!("\n{md}");
         Ok(())

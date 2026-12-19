@@ -7,16 +7,20 @@
 //! setup in use does; then the task is run again with the version, and must pass at least as often
 //! as its saved runs did under today's checks. One that helps one task and breaks another is refused.
 //!
+//! The person sees what changed and the scores, then decides (16.5): [`Practiced::proposal`] gives a
+//! [`Proposal`], and only [`Proposal::decide`] with a yes gives the version to install.
+//!
 //! Practice is outside the kernel and does no I/O. It spends money only through the model it is
 //! given, and stops before `cap` would be passed, as the suite runner does. Nothing it finds is
 //! used: the person decides.
 
-use microagent::{Improvement, Improvements, Price};
+use microagent::{Improvement, Improvements, Price, Review};
+use serde_json::{json, Value};
 
 use crate::record::Recording;
 use crate::rehearse::{Model, Scripted};
 use crate::replay::replay;
-use crate::score::Score;
+use crate::score::{round2, Score};
 use crate::suite::{rescore, run_task, run_task_with, worst_request};
 use crate::tasks::EvalTask;
 
@@ -304,5 +308,101 @@ pub(crate) fn choose(tried: &mut [Tried], stopped: bool) -> (Choice, String) {
     match best {
         Some(t) => (Choice::Take(t.side), format!("Version {} passed {} of {} runs; the setup in use passed {now}.", t.side, t.passed(), t.target.len())),
         None => (Choice::Keep, format!("Neither version passed more runs than the setup in use ({now} of {}), so it stays.", tried[0].target.len())),
+    }
+}
+
+impl Practiced {
+    /// What the person is shown before anything is used: the version chosen, what changed against
+    /// the one they agreed to (as [`Improvement::review_among`] gives it), and every side's scores.
+    /// `current` is the improvements in use, as practised.
+    pub fn proposal(&self, current: &Improvements) -> Proposal {
+        let improvement = self.chosen().cloned();
+        let review = improvement.as_ref().map(|i| {
+            let agreed = current.list().iter().find(|c| c.name == i.name);
+            i.review_among(agreed, &current.names())
+        });
+        let mut scores = Vec::new();
+        for t in &self.tried {
+            let label = match &t.improvement {
+                None => "the setup in use".to_owned(),
+                Some(i) => format!("version {} ({} {})", t.side, i.name, i.version),
+            };
+            scores.push(format!("{label}: passed {} of {} runs of task {}, {:.2} a run{}", t.passed(), t.target.len(), self.task, t.mean_cost(), t.refused.as_ref().map(|r| format!("; not taken: {r}")).unwrap_or_default()));
+            for o in &t.older {
+                scores.push(format!("version {} on task {}: passed {} of {}; its saved runs {} of {}", t.side, o.task, o.passed(), o.after.len(), o.before.0, o.before.1));
+            }
+        }
+        Proposal { task: self.task, improvement, review, scores, why: self.why.clone(), spent: self.spent, stopped: self.stopped.clone() }
+    }
+}
+
+/// What practice proposes, for the person to decide. Nothing is used before their yes.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub task: u32,
+    /// The version proposed; none when practice says to keep the setup in use.
+    pub improvement: Option<Improvement>,
+    /// What it changes, against the version the person agreed to (or all of it, the first time).
+    pub review: Option<Review>,
+    /// Every side's scores, one line each, and each older task's.
+    pub scores: Vec<String>,
+    pub why: String,
+    pub spent: f64,
+    pub stopped: Option<String>,
+}
+
+impl Proposal {
+    /// Whether there is anything to say yes to.
+    pub fn needs_yes(&self) -> bool {
+        self.improvement.is_some()
+    }
+
+    /// The person's answer. On a yes, the version to install, which the host stores as what they
+    /// agreed to and passes to [`Improvements::install`]; on a no, or when practice proposed
+    /// nothing, nothing.
+    pub fn decide(self, yes: bool) -> Option<Improvement> {
+        if yes {
+            self.improvement
+        } else {
+            None
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "task": self.task,
+            "improvement": self.improvement.as_ref().map(Improvement::to_json),
+            "review": self.review.as_ref().map(|r| json!({"first": r.first, "more": r.more, "other": r.other, "warnings": r.warnings, "needs_yes": r.needs_yes()})),
+            "scores": self.scores,
+            "why": self.why,
+            "spent": round2(self.spent),
+            "stopped": self.stopped,
+        })
+    }
+
+    /// For the person to read.
+    pub fn to_markdown(&self) -> String {
+        let mut out = format!("# Practice on task {}\n\n{}\n", self.task, self.why);
+        if let (Some(i), Some(r)) = (&self.improvement, &self.review) {
+            out += &format!("\n## What would change: {} {}\n\n", i.name, i.version);
+            for line in r.more.iter().chain(&r.other) {
+                out += &format!("- {line}\n");
+            }
+            for w in &r.warnings {
+                out += &format!("- **Read with care:** {w}\n");
+            }
+        }
+        out += "\n## Scores\n\n";
+        for line in &self.scores {
+            out += &format!("- {line}\n");
+        }
+        out += &format!("\nCost: {:.2}.\n", self.spent);
+        if let Some(why) = &self.stopped {
+            out += &format!("\n{why}\n");
+        }
+        if self.needs_yes() {
+            out += "\nNothing is used until you say yes.\n";
+        }
+        out
     }
 }

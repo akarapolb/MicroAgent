@@ -1,7 +1,7 @@
 //! Part 16: practice. Two changed versions of an improvement, tried on the same task in rehearsal
 //! with written replies (no model is called), beside the setup in use.
 
-use microagent::{Improvement, Improvements, Marks, ModelRequest, Note, Price, Reply};
+use microagent::{Config, Improvement, Improvements, Marks, ModelRequest, Note, PluginError, Price, Reply};
 use microagent_evals::tasks::{self, fin, plan, tool, EvalTask};
 use microagent_evals::{Choice, Model, Practice, Recording, Saved, Scripted, SIDE_A, SIDE_B};
 use serde_json::json;
@@ -183,4 +183,58 @@ fn the_cap_holds_through_the_older_runs() {
     assert!(p.stopped.as_deref().unwrap_or("").contains("with version b"), "it stopped among the older tasks: {:?}", p.stopped);
     assert!(p.spent <= 2.0, "{}", p.spent);
     assert_eq!(p.choice, Choice::Keep, "not every older task was passed, so nothing is taken: {}", p.why);
+}
+
+// ---------------------------------------------------------------- 16.5
+
+#[test]
+fn the_person_sees_what_changed_and_the_scores_then_decides() {
+    let all = tasks::all();
+    let t = task(2);
+    // In use: version 1, with one note the person agreed to.
+    let v1 = version("1", &[("asked for a short summary", "keep it under 100 words")], "");
+    let mut current = Improvements::new();
+    current.install(v1.clone(), &v1).unwrap();
+    let mut v2 = v1.clone();
+    v2.version = "2".into();
+    v2.notes.push(Note::by_person("asked for a number of bullets", BULLET_NOTE, "2026-12-18 round 1 task 2"));
+    let p = Practice { current: current.clone(), older: saved(&all), ..practice(&t, version("3", &[("asked for a number of bullets", BULLET_NOTE)], HARM), v2.clone(), 100.0) };
+    let done = p.run(reads);
+    assert_eq!(done.choice, Choice::Take(SIDE_B), "{}", done.why);
+
+    let proposal = done.proposal(&current);
+    assert!(proposal.needs_yes());
+    let review = proposal.review.as_ref().unwrap();
+    assert!(!review.first && review.needs_yes());
+    assert!(review.more.iter().any(|m| m.starts_with("new note") && m.contains("its own line") && m.contains("2026-12-18 round 1 task 2")), "{review:?}");
+    assert!(review.other.iter().any(|o| o.contains("version 2 instead of 1")), "{review:?}");
+    assert!(proposal.scores.iter().any(|l| l.starts_with("the setup in use: passed 0 of 3")), "{:?}", proposal.scores);
+    assert!(proposal.scores.iter().any(|l| l.starts_with("version b (answers 2): passed 3 of 3")), "{:?}", proposal.scores);
+    assert!(proposal.scores.iter().any(|l| l.contains("not taken: it helps task 2 but breaks task 1")), "{:?}", proposal.scores);
+    assert!(proposal.scores.iter().any(|l| l.starts_with("version b on task 4: passed 3 of 3")), "{:?}", proposal.scores);
+    let md = proposal.to_markdown();
+    assert!(md.contains("Nothing is used until you say yes.") && md.contains("new note"), "{md}");
+    assert_eq!(proposal.to_json()["review"]["needs_yes"], true);
+
+    // Nothing is used before a yes: the version in use is unchanged, and the new one cannot be
+    // installed on the old yes.
+    assert_eq!(current.list(), std::slice::from_ref(&v1));
+    let mut on = current.clone();
+    assert!(matches!(on.install(v2.clone(), &v1), Err(PluginError::NeedsYes(_))));
+    assert!(!on.apply(Config::default()).instructions.contains(BULLET_NOTE));
+
+    assert_eq!(proposal.clone().decide(false), None, "a no changes nothing");
+    let agreed = proposal.decide(true).expect("a yes gives the version");
+    on.install(agreed.clone(), &agreed).unwrap();
+    assert!(on.apply(Config::default()).instructions.contains(BULLET_NOTE));
+    assert_eq!(on.list().len(), 1, "it took the place of version 1");
+}
+
+#[test]
+fn keeping_needs_no_yes() {
+    let t = task(1);
+    let done = practice(&t, version("2", &[], "Be brief."), version("3", &[], "Be kind."), 10.0).run(reads);
+    let proposal = done.proposal(&Improvements::new());
+    assert!(!proposal.needs_yes() && proposal.review.is_none());
+    assert_eq!(proposal.decide(true), None);
 }
