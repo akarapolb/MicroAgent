@@ -57,3 +57,20 @@ fn b2_unknown_or_missing_button_words_are_never_a_plain_act() {
     }
     assert_ne!(effects(&click("Sign in", "button")), [Effect::Sign]);
 }
+
+fn click_el(el: Value) -> Judged {
+    judge_once("browser_click", json!({"element": "e1"}), json!({"page": "https://mail.test/inbox", "element": el}), "Look at https://mail.test/inbox").unwrap()
+}
+
+/// B3: a yes for "Delete" on one row is not a yes for the same button on another row: the page and
+/// the row (or, with no row, the element) are facts of the click.
+#[test]
+fn b3_a_risky_click_is_tied_to_its_row() {
+    let a = click_el(json!({"id": "e4", "role": "button", "label": "Delete", "row": "Invoice 7 from Acme"}));
+    let b = click_el(json!({"id": "e4", "role": "button", "label": "Delete", "row": "Invoice 9 from Beta"}));
+    assert_ne!(a.judgement, b.judgement, "another row is another call");
+    assert!(a.judgement.facts.iter().any(|f| f.name == "Page" && f.value == "https://mail.test/inbox"));
+    let c = click_el(json!({"id": "e4", "role": "button", "label": "Delete"}));
+    let d = click_el(json!({"id": "e6", "role": "button", "label": "Delete"}));
+    assert_ne!(c.judgement, d.judgement, "with no row, another element is another call");
+}

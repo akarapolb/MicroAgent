@@ -14,7 +14,7 @@ fn a_purchase_is_recorded() {
     let has = |words: &str| lines.iter().any(|l| l.contains(words));
     assert!(has("approve (lead) [act] \"Open https://shop.test/\""), "{lines:#?}");
     assert!(has("hand over (lead) \"Fill in \"Card number\"\""), "{lines:#?}");
-    assert!(has("[buy] \"Click button \"Place order\"\" at https://shop.test {Button=Place order, Total=1,290.00 THB, Signed in=yes}"), "{lines:#?}");
+    assert!(has("[buy] \"Click button \"Place order\"\" at https://shop.test {Button=Place order, Total=1,290.00 THB, Page=https://shop.test/checkout, Element=e8, Signed in=yes}"), "{lines:#?}");
     assert!(has("run (lead) browser_click {\"element\":\"e8\"} (every_time)"), "{lines:#?}");
     assert!(lines.last().unwrap().starts_with("done: done after"));
     // Every reply, fact and result is there to play again.

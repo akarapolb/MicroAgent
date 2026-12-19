@@ -247,6 +247,17 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         }
         j
     };
+    // A click that buys, deletes, sends or signs is tied to its page and its row, so a yes for
+    // the "Delete" of one row never holds for the same button on another. With no row from the
+    // driver, the element itself is the fact, so a yes never moves to another element.
+    let tie = |j: Judgement| {
+        let row = ["row", "near"].iter().map(|k| text(el, k)).find(|t| !t.is_empty());
+        let j = j.fact("Page", &page.url);
+        match row {
+            Some(r) => j.fact("Row", r),
+            None => j.fact("Element", text(el, "id")),
+        }
+    };
     if el.get("download").is_some_and(|d| d.as_bool() != Some(false)) {
         // A download is not part of this release: it asks, and says so.
         return with(page.judgement(&title, &[Effect::Unclear])).fact("Downloads", "a file");
@@ -282,11 +293,11 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
             if !total().is_empty() {
                 j = j.fact("Total", total());
             }
-            j.sends(Sends::NotKnown)
+            tie(j).sends(Sends::NotKnown)
         }
-        Some(Says::Delete) => with(page.judgement(&title, &[Effect::Delete])).sends(Sends::NotKnown),
-        Some(Says::Sign) => with(page.judgement(&title, &[Effect::Sign])).sends(Sends::NotKnown),
-        Some(Says::Send) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
+        Some(Says::Delete) => tie(with(page.judgement(&title, &[Effect::Delete]))).sends(Sends::NotKnown),
+        Some(Says::Sign) => tie(with(page.judgement(&title, &[Effect::Sign]))).sends(Sends::NotKnown),
+        Some(Says::Send) => tie(with(page.judgement(&title, &[Effect::Send]))).sends(Sends::NotKnown),
         // A search sends its words to the site.
         _ if form_sends && is_search(el) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
         Some(Says::Search) if form_sends || el["inForm"].as_bool().unwrap_or(false) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
