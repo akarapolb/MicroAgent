@@ -430,8 +430,9 @@ pub(crate) fn merge(title: &str, w: &Win, parts: Vec<Judgement>) -> Judgement {
         }
         match &p.sends {
             Sends::Text(t) => sent.push(t.clone()),
-            Sends::NotKnown => unknown = true,
             Sends::Nothing => {}
+            // Not known, or a kind this version does not know.
+            _ => unknown = true,
         }
         secret.extend(p.secret.iter().cloned());
     }

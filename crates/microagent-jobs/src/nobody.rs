@@ -24,8 +24,9 @@ pub fn nobody_there(step: &Step) -> Option<String> {
             }
             match &j.sends {
                 Sends::Text(t) => text.push_str(&format!("\nIt would send: {t}")),
-                Sends::NotKnown => text.push_str("\nWhat it would send is not known."),
                 Sends::Nothing => {}
+                // Not known, or a kind this version does not know.
+                _ => text.push_str("\nWhat it would send is not known."),
             }
             Some(text)
         }

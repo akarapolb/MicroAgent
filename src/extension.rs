@@ -1,7 +1,9 @@
 //! The contract for an extension: a set of tools that knows what each call would do.
 //!
-//! Unstable until the browser, files and plugins all work on it. Every method has a careful
-//! default, so later versions can add one without breaking an extension.
+//! Stable: the browser, files, computer, terminal, mail and plugins all work on it as it is. Every
+//! method has a careful default, and a later version only adds a method with a careful default, so
+//! an extension written today keeps compiling and keeps its meaning. What the types it uses may
+//! gain is listed in `docs/promises.md`.
 
 use serde_json::Value;
 

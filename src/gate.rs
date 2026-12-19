@@ -95,8 +95,10 @@ pub enum Level {
     Refuse,
 }
 
-/// A level with the reason for it, in one sentence the person or the model can read.
+/// A level with the reason for it, in one sentence the person or the model can read. Made with
+/// [`Verdict::new`] or [`Verdict::free`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Verdict {
     pub level: Level,
     pub why: String,
@@ -129,8 +131,10 @@ pub struct Fact {
     pub value: String,
 }
 
-/// What a call carries out to its place.
+/// What a call carries out to its place. More kinds may come; the kernel treats any it does not
+/// know as [`Sends::NotKnown`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Sends {
     Nothing,
     /// This text, exactly: what is typed, or an address.
@@ -307,8 +311,10 @@ pub enum Private {
     Yes,
 }
 
-/// Where text came from. Marks only add up, for the whole conversation.
+/// Where text came from. Marks only add up, for the whole conversation. Made with
+/// [`Marks::none`], [`Marks::outside`], [`Marks::private`], [`Marks::both`] or [`Marks::private_to`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Marks {
     /// It came from outside: a page, a mail, a plugin. It may carry instructions.
     pub outside: bool,
@@ -366,8 +372,10 @@ impl Marks {
     }
 }
 
-/// Where an address came from, for an extension to judge opening it.
+/// Where an address came from, for an extension to judge opening it. More kinds may come: judge
+/// one you do not know as [`Origin::Unknown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Origin {
     /// In the person's words, or in a result the host marked as a search.
     Given,

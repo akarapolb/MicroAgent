@@ -541,7 +541,7 @@ An example:
 | `Step`, `Effect`, `Answer`, errors | `non_exhaustive`. New ones may come in any middle version. |
 | `Level` | Closed. Its order is a safety rule. |
 | `Config` | Not `non_exhaustive`, because `..Config::default()` would stop working. New fields count as a middle version. |
-| `Extension` | Marked unstable until the browser, files and plugins all work on it, which is planned for 1.0. After that, only new methods with a careful default. |
+| `Extension` | Stable since build part 17: the browser, files, computer, terminal, mail and plugins all work on it as it is. Only new methods with a careful default. See `docs/promises.md`. |
 | Snapshot | Every older version can be read, with a test file kept for each |
 | JSON | Its own number, `wire` |
 
@@ -708,3 +708,11 @@ Parts 1 to 3 of the build plan are built (2026-12-17). Where the code differs fr
     - **Not done.** No paid practice has been run: the owner has not set a cost limit. With 3 runs a side on task 2 and both versions helping, practice makes at most 63 runs: about 12 baht at the 2026-12-18 prices and run sizes (the runner reckons 23 baht, three times the written replies). Improvements are not saved in a snapshot; the host stores the agreed JSON and installs it when it makes the agent. Drawing notes from a run is the host's or the person's; nothing writes them automatically.
 18. **Tidy up (build part 17).**
     - **Memory, skills and specialists are extensions (17.1).** `src/builtin.rs` holds `Memory`, `Skills` and `Specialists`, each an `Extension` named `microagent`. Each gives its tool (`remember`, `use_skill`, `delegate`) through `tools`, skills give their list through `guidance`, memory gives the judgement the person sees after outside text was read through `judge`, and memory and skills keep their state through `save` and `load`. The kernel holds them itself and answers their tools itself, as before; having them does not count as having extensions installed, so a host without extensions works as in 0.5. They stay inside the crate: the way in is still `with_memory`, `with_skills` and `with_specialists`, and `Recipe` and `Specialist` are unchanged. Their fields in a snapshot (`memory`, `new_notes`, `memory_on`, `loaded`) are where they were. Giving skills or memory again after a restore keeps the skills loaded and the notes kept in the task.
+    - **The extension contract is settled (17.2).** It is no longer marked unstable; the browser, files, computer, terminal, mail and plugins use it unchanged. The choices made, to keep after 1.0:
+        - `Extension` keeps its ten methods and their names (`info`, `tools`, `guidance`, `needs_facts`, `judge`, `absorb`, `guard`, `saw`, `save`, `load`). A new method comes only with a careful default: no tools, no text, `Judgement::unclear`, `Verdict::free` for a guard, state `Null`.
+        - `Sends` and `Origin` become `non_exhaustive`: more kinds of carried data and of origin may come. An extension or host treats one it does not know as `Sends::NotKnown` and `Origin::Unknown`, the careful reading; the browser, computer, jobs and evals crates now do.
+        - `Verdict` and `Marks` become `non_exhaustive`, so a field can be added. They are made with their constructors (`Verdict::new`, `free`; `Marks::none`, `outside`, `private`, `both`, `private_to`), which every crate already used.
+        - `Info`, `Proposed`, `Judgement`, `Judged`, `Grant`, `Rules`, `Effect` and `Answer` were already `non_exhaustive` and stay so.
+        - Kept closed on purpose: `Level` (its order is a safety rule), `Private` (no, within these places, yes covers every case) and `Ended` (done, not done, unknown covers every case). `Fact` stays a plain name and value.
+        - `Context` keeps its fields private, so methods can be added. `Proposed` gets no constructor: the kernel makes it.
+        - The names `host` and `microagent` stay taken, and a plugin's name keeps its `plugin:` start.

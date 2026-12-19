@@ -169,7 +169,8 @@ pub(crate) fn open(url: &str, title: String, page: &Page, ctx: &Context) -> Judg
         // Shown by a page of the same site: the site learns nothing it did not write, but the
         // address still counts as text sent there (contract, section 4: addresses).
         Origin::SeenHere => j(Effect::Act).sends(Sends::Text(url.clone())),
-        Origin::SeenElsewhere | Origin::Unknown => j(Effect::Send).sends(Sends::Text(url.clone())),
+        // Seen elsewhere, unknown, or a kind of origin this version does not know: it may carry data.
+        _ => j(Effect::Send).sends(Sends::Text(url.clone())),
     }
 }
 
