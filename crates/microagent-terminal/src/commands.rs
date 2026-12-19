@@ -569,6 +569,24 @@ fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
             c.add(Effect::Unclear);
             c.lines.push(("Not known which file".into(), t.clone()));
         }
+        // Where a variable, a registry or another drive leads, or the value of `-Path:...`:
+        // nobody can check it against the picked folders.
+        let value = if t.starts_with('-') { t.split_once(':').map(|(_, v)| v.trim_matches(['\'', '"'])) } else { Some(t.trim_matches(['\'', '"'])) };
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
+            let lv = v.to_lowercase();
+            let registry = ["hkcu:", "hklm:", "hkcr:", "hku:", "hkcc:", "registry::", "cert:", "wsman:"].iter().any(|d| lv.starts_with(d));
+            let variable = !a.plain && (v.starts_with('$') || v.starts_with("${")) || (v.starts_with('%') && v[1..].contains('%'));
+            if registry && !effects.iter().all(|e| *e == Effect::Look) {
+                c = c.every(SETTINGS).with(Effect::Unclear);
+                c.lines.push(("Changes the registry or a store".into(), t.clone()));
+            } else if variable && !effects.iter().all(|e| *e == Effect::Look) {
+                c.add(Effect::Unclear);
+                c.lines.push(("Not known where it leads".into(), t.clone()));
+            } else if t.starts_with('-') && v != t && path_like(v, Shell::PowerShell) {
+                c.add(Effect::Unclear);
+                c.lines.push(("Not known where it leads".into(), t.clone()));
+            }
+        }
         let unc = (t.starts_with("\\\\") || t.starts_with("//")) && t[2..].chars().next().is_some_and(|ch| ch.is_alphanumeric());
         if unc {
             c.add(Effect::Send);

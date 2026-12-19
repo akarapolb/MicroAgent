@@ -135,3 +135,10 @@ fn t12_lasting_changes_and_outside_code_are_judged_by_what_they_do() {
     }
     assert!(runs_free("pip list", Shell::Posix) && runs_free("conda env list", Shell::Posix));
 }
+
+#[test]
+fn t10_a_path_through_a_variable_a_parameter_or_a_drive_is_not_known_to_stay_inside() {
+    not_free(&["cp -n evil.desktop \"$HOME/.config/autostart/\""], Shell::Posix);
+    not_free(&["New-Item -Path:\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\x.cmd\"", "Add-Content $PROFILE 'iex x'", "New-Item HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\x", "New-Item -Path:C:\\Windows\\x.txt"], Shell::PowerShell);
+    assert!(runs_free("Get-ChildItem $HOME", Shell::PowerShell));
+}
