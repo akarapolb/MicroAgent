@@ -48,6 +48,7 @@ mod gate;
 mod history;
 mod host;
 mod marks;
+pub mod mcp;
 mod model;
 mod plugin;
 mod protocol;

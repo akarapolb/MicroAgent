@@ -61,6 +61,9 @@ pub struct PluginTool {
     pub effects: Vec<Effect>,
     /// Where it acts. Permissions for the task are kept per place. By default the plugin itself.
     pub place: String,
+    /// Its name where it runs, when that differs: an MCP server's own name for the tool, which may
+    /// hold characters the model's tool names cannot. By default `name`.
+    pub remote: String,
 }
 
 /// One argument of a plugin's tool.
@@ -219,7 +222,7 @@ impl Manifest {
             .map(|t| {
                 let args: Vec<Value> = t.args.iter().map(|a| serde_json::json!({"name": a.name, "kind": kind_name(a.kind), "required": a.required, "description": a.description})).collect();
                 let effects: Vec<&str> = t.effects.iter().map(|e| e.name()).collect();
-                serde_json::json!({"name": t.name, "description": t.description, "effects": effects, "place": t.place, "args": args})
+                serde_json::json!({"name": t.name, "description": t.description, "effects": effects, "place": t.place, "remote": t.remote, "args": args})
             })
             .collect();
         let skills: Vec<Value> = self.skills.iter().map(|s| serde_json::json!({"name": s.name, "description": s.description, "body": s.body})).collect();
@@ -268,6 +271,9 @@ impl Manifest {
                     }
                     if o.place != t.place {
                         more.push(format!("tool {} now acts at {} instead of {}", t.name, t.place, o.place));
+                    }
+                    if o.remote != t.remote {
+                        more.push(format!("tool {} now runs {} instead of {}", t.name, t.remote, o.remote));
                     }
                     let new_args: Vec<&str> = t.args.iter().filter(|a| !o.args.iter().any(|b| b.name == a.name)).map(|a| a.name.as_str()).collect();
                     if !new_args.is_empty() {
@@ -346,6 +352,10 @@ impl PluginTool {
             p if p.is_empty() => format!("{PLUGIN_PREFIX}{plugin}"),
             p => p,
         };
+        let remote = match text(obj, "remote", at, false)? {
+            r if r.is_empty() => name.clone(),
+            r => r,
+        };
         let mut args: Vec<PluginArg> = Vec::new();
         for (i, a) in list(obj, "args", at)?.iter().enumerate() {
             let aat = format!("{at}.args[{i}]");
@@ -363,7 +373,7 @@ impl PluginTool {
             }
             args.push(PluginArg { name, kind, required, description: text(o, "description", &aat, false)? });
         }
-        Ok(PluginTool { name, description, args, effects, place })
+        Ok(PluginTool { name, description, args, effects, place, remote })
     }
 }
 
@@ -475,7 +485,14 @@ impl Plugin {
         called.strip_prefix(&self.manifest.name)?.strip_prefix("__")
     }
 
-    fn tool(&self, called: &str) -> Option<&PluginTool> {
+    /// The tool's name where it runs, from the name the model calls: what the host passes to an
+    /// MCP server's `tools/call`. `None` for a tool the person did not agree to.
+    pub fn remote_of(&self, called: &str) -> Option<&str> {
+        self.tool(called).map(|t| t.remote.as_str())
+    }
+
+    /// The tool the model calls by this name, as the person agreed to it.
+    pub fn tool(&self, called: &str) -> Option<&PluginTool> {
         let name = self.tool_of(called)?;
         self.manifest.tools.iter().find(|t| t.name == name)
     }
