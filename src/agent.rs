@@ -58,6 +58,7 @@ use crate::plan::PlanPlace;
 use crate::veil::Veil;
 use crate::tool_search::{find_tool, FIND_TOOL};
 use crate::reply_check::{CheckedStream, ReplyCheck};
+use crate::builtin::{Memory, Skills, Specialists};
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
 use crate::skill::Skill;
@@ -89,14 +90,6 @@ pub(crate) fn reserved(name: &str) -> bool {
 /// The name of the tool that asks the person a question. Reserved. The agent turns a call to it
 /// into [`Step::Question`]; see [`Agent::with_questions`].
 pub const ASK_USER: &str = "ask_user";
-
-/// The most skills one task may load, and the most of a skill's text given back at once.
-const MAX_SKILLS_LOADED: usize = 6;
-const MAX_SKILL_GIVEN: usize = 12_000;
-
-/// The most notes shown to the model, and the longest note.
-const MAX_NOTES_SHOWN: usize = 20;
-const MAX_NOTE_CHARS: usize = 300;
 
 /// The knobs. `Config::default()` is a sensible cautious setup.
 #[derive(Clone, Debug)]
@@ -549,13 +542,12 @@ enum Phase {
 pub struct Agent {
     cfg: Config,
     tools: Vec<Tool>,
-    specialists: Vec<Specialist>,
+    /// The kernel's own extensions: specialists, memory and skills ([`crate::builtin`]).
+    specialists: Specialists,
     /// The tools the lead model may see and call, when limited (specialists still get theirs).
     lead: Option<Vec<String>>,
     /// Notes kept from earlier tasks, shown to the model, and the ones it added in this one.
-    memory: Vec<String>,
-    new_notes: Vec<String>,
-    memory_on: bool,
+    memory: Memory,
     /// Whether the model may ask the person questions, and the reply that asked the open one.
     questions_on: bool,
     pending_raw: String,
@@ -563,8 +555,7 @@ pub struct Agent {
     final_data: Value,
     attachments: Vec<Attachment>,
     /// Skills the model may load, and the ones it has.
-    skills: Vec<Skill>,
-    loaded: Vec<String>,
+    skills: Skills,
     /// How many turns the history had right after the last summary, so summaries are not
     /// asked for on every step when single results are big.
     since_summary: usize,
@@ -678,17 +669,14 @@ impl Agent {
         Agent {
             cfg,
             tools,
-            specialists: Vec::new(),
+            specialists: Specialists::default(),
             lead: None,
-            memory: Vec::new(),
-            new_notes: Vec::new(),
-            memory_on: false,
+            memory: Memory::default(),
             questions_on: false,
             pending_raw: String::new(),
             final_data: Value::Null,
             attachments: Vec::new(),
-            skills: Vec::new(),
-            loaded: Vec::new(),
+            skills: Skills::default(),
             since_summary: 0,
             task: String::new(),
             context: String::new(),
@@ -778,62 +766,39 @@ impl Agent {
     /// Gives the agent specialists to hand work to. The model gets a `delegate` tool that
     /// names one of them; [`crate::run`] does the rest, or call [`Agent::start_child`] yourself.
     pub fn with_specialists(mut self, specialists: Vec<Specialist>) -> Agent {
+        self.specialists = Specialists { list: specialists };
         self.tools.retain(|t| t.name != DELEGATE);
-        if !specialists.is_empty() {
-            let names: Vec<String> = specialists.iter().map(|s| s.name.clone()).collect();
-            let list: Vec<String> = specialists.iter().map(|s| format!("{}: {}", s.name, s.help)).collect();
-            let known = names.clone();
-            self.tools.push(
-                Tool::new(DELEGATE, &format!("Hand a piece of the work to a specialist, who does it and reports back. Specialists: {}.", list.join("; ")))
-                    .arg("to", Kind::Text, "The specialist's name")
-                    .arg("task", Kind::Text, "What to do, in full: the specialist sees only this and the context")
-                    .opt("context", Kind::Text, "Anything the specialist needs to know")
-                    .risk(Risk::Read)
-                    .validate(move |a| {
-                        let to = a["to"].as_str().unwrap_or("");
-                        if known.iter().any(|n| n == to) { Ok(a.clone()) } else { Err(format!("there is no specialist called {to}; the specialists are {}", known.join(", "))) }
-                    }),
-            );
-        }
-        self.specialists = specialists;
+        self.tools.extend(self.specialists.tools());
         self
     }
 
     /// Gives the model what was remembered from earlier tasks, and a `remember` tool to keep
     /// more. Store [`Agent::new_notes`] when the task ends and pass them back next time.
     pub fn with_memory(mut self, notes: Vec<String>) -> Agent {
-        self.memory = notes;
+        // Notes kept in this task, as after a restore, stay.
+        let kept = std::mem::take(&mut self.memory.new_notes);
+        self.memory = Memory::new(notes);
+        self.memory.new_notes = kept;
         self.add_remember_tool();
         self
     }
 
     fn add_remember_tool(&mut self) {
-        self.memory_on = true;
+        self.memory.on = true;
         self.tools.retain(|t| t.name != REMEMBER);
-        self.tools.push(
-            Tool::new(REMEMBER, "Keep a short note for future tasks: a lasting fact about the person, their preferences or their files. Not for progress on this task.")
-                .arg("note", Kind::Text, "The note, one or two sentences")
-                .risk(Risk::Create)
-                .validate(|a| {
-                    let n = a["note"].as_str().unwrap_or("").trim();
-                    if n.is_empty() { Err("the note is empty".into()) } else { Ok(serde_json::json!({"note": n.chars().take(MAX_NOTE_CHARS).collect::<String>()})) }
-                }),
-        );
+        self.tools.extend(self.memory.tools());
     }
 
     /// Gives the model skills it can load with a `use_skill` tool. It is shown only each skill's
     /// name and description; the full text is read when the model asks for it. The agent handles
     /// the tool itself, so there is nothing for your app to run.
     pub fn with_skills(mut self, skills: Vec<Skill>) -> Agent {
-        self.skills = skills.into_iter().filter(|s| s.check().is_ok()).collect();
+        // The skills already loaded, as after a restore, stay loaded.
+        let loaded = std::mem::take(&mut self.skills.loaded);
+        self.skills = Skills::new(skills);
+        self.skills.loaded = loaded;
         self.tools.retain(|t| t.name != USE_SKILL);
-        if !self.skills.is_empty() {
-            self.tools.push(
-                Tool::new(USE_SKILL, "Read a skill: instructions for a kind of work, listed below. Load one when its description fits the task, before you start.")
-                    .arg("name", Kind::Text, "The skill's name")
-                    .risk(Risk::Read),
-            );
-        }
+        self.tools.extend(self.skills.tools());
         self
     }
 
@@ -864,12 +829,12 @@ impl Agent {
 
     /// What was remembered from earlier tasks (and anything added since).
     pub fn memory(&self) -> &[String] {
-        &self.memory
+        &self.memory.notes
     }
 
     /// The notes the model asked to keep during this task, for your app to store.
     pub fn new_notes(&self) -> &[String] {
-        &self.new_notes
+        &self.memory.new_notes
     }
 
     /// Limits what the lead model sees and may call to these tools (and `delegate`). Specialists
@@ -994,7 +959,7 @@ impl Agent {
     /// A specialist for this delegation, not yet started.
     fn make_child(&self, call: &ToolCall) -> Result<Agent, String> {
         let to = call.args["to"].as_str().unwrap_or("");
-        let sp = self.specialists.iter().find(|s| s.name == to).ok_or_else(|| format!("there is no specialist called {to}"))?;
+        let sp = self.specialists.find(to).ok_or_else(|| format!("there is no specialist called {to}"))?;
         let tools: Vec<Tool> = self.tools.iter().filter(|t| t.name != DELEGATE && sp.tools.contains(&t.name)).cloned().collect();
         let mut cfg = self.cfg.clone();
         cfg.require_plan = false;
@@ -1141,9 +1106,9 @@ impl Agent {
             self.marks.add(&task_marks);
             self.marks.add(&given);
             let (task, context) = (self.task.clone(), self.context.clone());
-            let memory = self.memory.join("\n");
+            let memory = self.memory.notes.join("\n");
             let mem_marks = self.rules.memory.clone();
-            if !self.memory.is_empty() {
+            if !self.memory.notes.is_empty() {
                 self.marks.add(&mem_marks);
             }
             for e in &mut self.exts {
@@ -1261,7 +1226,7 @@ impl Agent {
         // A skill whose text is no longer in front of the model is read again if it is wanted.
         let from = self.window_start();
         let turns = &self.turns;
-        self.loaded.retain(|n| turns.iter().skip(from).any(|t| matches!(t, Turn::Result(r, _) if r.starts_with(&format!("Skill {n}:")))));
+        self.skills.loaded.retain(|n| turns.iter().skip(from).any(|t| matches!(t, Turn::Result(r, _) if r.starts_with(&format!("Skill {n}:")))));
         self.ask()
     }
 
@@ -1443,7 +1408,7 @@ impl Agent {
             small_edits: self.cfg.small_edits,
             max_plan_steps: self.cfg.max_plan_steps,
             max_batch: self.cfg.max_batch,
-            skills: !self.skills.is_empty(),
+            skills: !self.skills.list.is_empty(),
             questions: self.questions_on,
         }
     }
@@ -2414,9 +2379,9 @@ impl Agent {
 
     /// A note for later tasks, after text from outside was read: the person sees it first.
     fn ask_to_remember(&mut self, args: Value) -> Step {
-        let note = args["note"].as_str().unwrap_or("").to_owned();
         let call = self.take_id();
-        let j = Judgement::new(&format!("Remember for later tasks: {note}"), "memory", &[Effect::Change]).fact("Note", &note);
+        let ctx = Context { agent: self.id, marks: &self.marks, seen: &self.seen, handed: &self.handed };
+        let j = self.memory.judge(&Proposed { agent: self.id, tool: REMEMBER.into(), args: args.clone() }, &Value::Null, &ctx);
         let why = "Text from outside was read in this task, and this note would be read in every later task.".to_owned();
         let judged = Judged { extension: "microagent".into(), tool: REMEMBER.into(), judgement: j, inspected: Value::Null, verdict: Verdict::new(Level::EveryTime, &why) };
         self.open = Some(Open { call, ext: None, tool: REMEMBER.into(), args, judged: Some(judged.clone()), approved: None, changes: 0, restored: false });
@@ -2515,8 +2480,7 @@ impl Agent {
             let open = self.open.take().expect("a call is open");
             let note = open.args["note"].as_str().unwrap_or("").to_owned();
             self.trace.push(Event { kind: "note", text: note.clone() });
-            self.memory.push(note.clone());
-            self.new_notes.push(note);
+            self.memory.keep(note);
             self.push_model(json!({"tool": REMEMBER, "args": open.args}).to_string());
             self.turns.push(told("Noted. It will be remembered for future tasks.".into()));
             return Ok(self.ask());
@@ -2868,23 +2832,12 @@ impl Agent {
                 if name == USE_SKILL {
                     // Read by the agent itself: it does not count against the call limit.
                     let wanted = args["name"].as_str().unwrap_or("").trim().to_lowercase();
-                    let reply = match self.skills.iter().find(|s| s.name == wanted) {
-                        None => {
-                            let names: Vec<&str> = self.skills.iter().map(|s| s.name.as_str()).collect();
-                            format!("There is no skill called {wanted}. The skills are {}.", names.join(", "))
-                        }
-                        // In a conversation the text may have left what the model is shown: then it is given again.
-                        Some(_) if self.loaded.contains(&wanted) && (!self.cfg.chat || self.skill_in_view(&wanted)) => format!("The skill {wanted} is already loaded; its instructions are above."),
-                        Some(_) if self.loaded.len() >= MAX_SKILLS_LOADED && !self.loaded.contains(&wanted) => format!("Enough skills are loaded ({MAX_SKILLS_LOADED}); carry on with what you have."),
-                        Some(s) => {
-                            if !self.loaded.contains(&wanted) {
-                                self.loaded.push(wanted.clone());
-                            }
-                            self.trace.push(Event { kind: "skill", text: wanted.clone() });
-                            let body: String = s.body.chars().take(MAX_SKILL_GIVEN).collect();
-                            format!("Skill {wanted}:\n{body}{}", if s.body.chars().count() > MAX_SKILL_GIVEN { "\n(cut here)" } else { "" })
-                        }
-                    };
+                    // In a conversation the text may have left what the model is shown: then it is given again.
+                    let in_view = !self.cfg.chat || self.skill_in_view(&wanted);
+                    let (reply, read) = self.skills.read(&wanted, in_view);
+                    if read {
+                        self.trace.push(Event { kind: "skill", text: wanted.clone() });
+                    }
                     self.push_model(raw.trim().to_owned());
                     self.turns.push(told(reply));
                     return self.ask();
@@ -2905,8 +2858,7 @@ impl Agent {
                     // Kept by the agent itself: no call to run, and it does not count against the limit.
                     let note = args["note"].as_str().unwrap_or("").to_owned();
                     self.trace.push(Event { kind: "note", text: note.clone() });
-                    self.memory.push(note.clone());
-                    self.new_notes.push(note);
+                    self.memory.keep(note);
                     self.push_model(raw.trim().to_owned());
                     self.turns.push(told("Noted. It will be remembered for future tasks.".into()));
                     return self.ask();
@@ -3235,14 +3187,7 @@ impl Agent {
         }
         // The notes from before this agent only: one kept during it is already in the history, and
         // the beginning must not change.
-        let before = &self.memory[..self.memory.len() - self.new_notes.len().min(self.memory.len())];
-        if !before.is_empty() {
-            s.push_str("\nRemembered from before (use it where it matters):\n");
-            let from = before.len().saturating_sub(MAX_NOTES_SHOWN);
-            for n in &before[from..] {
-                s.push_str(&format!("- {}\n", n.chars().take(MAX_NOTE_CHARS).collect::<String>()));
-            }
-        }
+        s.push_str(&Memory::text(self.memory.before()));
         s.trim().to_owned()
     }
 
@@ -3325,12 +3270,7 @@ impl Agent {
             s.push_str("\n\n");
         }
         s.push_str(&self.protocol.how_to_reply(&self.form()));
-        if !self.skills.is_empty() {
-            s.push_str("Skills you can load with use_skill:\n");
-            for k in &self.skills {
-                s.push_str(&format!("  - {}: {}\n", k.name, k.description.chars().take(400).collect::<String>()));
-            }
-        }
+        s.push_str(&self.skills.guidance());
         for g in &self.guidance {
             s.push_str(g);
             s.push('\n');
@@ -3361,13 +3301,7 @@ impl Agent {
             s.push_str(&self.context);
             s.push('\n');
         }
-        if !self.memory.is_empty() {
-            s.push_str("\nRemembered from before (use it where it matters):\n");
-            let from = self.memory.len().saturating_sub(MAX_NOTES_SHOWN);
-            for n in &self.memory[from..] {
-                s.push_str(&format!("- {}\n", n.chars().take(MAX_NOTE_CHARS).collect::<String>()));
-            }
-        }
+        s.push_str(&Memory::text(&self.memory.notes));
         if self.approved && !self.plan.is_empty() {
             s.push_str("\nApproved plan:\n");
             for (i, p) in self.plan.iter().enumerate() {
@@ -3506,7 +3440,7 @@ impl Agent {
             "task": self.task, "context": self.context, "plan": self.plan,
             "approved": self.approved, "confirmed": self.confirmed, "calls": self.calls,
             "calls_before_plan": self.calls_before_plan, "small_used": self.small_used,
-            "next_id": self.next_id, "bad": self.bad, "turns": turns, "summary": self.summary, "memory": self.memory, "new_notes": self.new_notes, "memory_on": self.memory_on, "since": self.since_summary, "loaded": self.loaded,
+            "next_id": self.next_id, "bad": self.bad, "turns": turns, "summary": self.summary, "since": self.since_summary,
             "batch_reply": self.batch_reply,
             "questions_on": self.questions_on, "pending_raw": self.pending_raw,
             "attachments": self.attachments.iter().map(|x| json!([x.name, x.mime, x.data])).collect::<Vec<_>>(),
@@ -3514,6 +3448,12 @@ impl Agent {
             "batch_done": self.batch_done.iter().map(|(c, r, pics)| json!({"id": c.id, "name": c.name, "args": c.args, "result": r, "pictures": pics.iter().map(|x| json!([x.name, x.mime, if self.ext_of(&c.name).is_some() { String::new() } else { data(&x.data) }])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "phase": phase, "call": call, "outcome": outcome,
         });
+        // The kernel's own extensions keep their fields at the top, where they always were.
+        for state in [self.memory.save(), self.skills.save()] {
+            if let (Some(to), Value::Object(from)) = (v.as_object_mut(), state) {
+                to.extend(from);
+            }
+        }
         self.save_talk(&mut v);
         if !self.found.is_empty() {
             v["found"] = json!(self.found);
@@ -3686,12 +3626,10 @@ impl Agent {
         a.next_id = v["next_id"].as_u64().unwrap_or(1) as u32;
         a.bad = v["bad"].as_u64().unwrap_or(0) as u32;
         a.summary = text("summary");
-        let notes = |k: &str| -> Vec<String> { v[k].as_array().map(|n| n.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
-        a.memory = notes("memory");
-        a.new_notes = notes("new_notes");
+        a.memory.load(env!("CARGO_PKG_VERSION"), v)?;
         a.since_summary = v["since"].as_u64().unwrap_or(0) as usize;
-        a.loaded = v["loaded"].as_array().map(|n| n.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-        if v["memory_on"].as_bool().unwrap_or(false) {
+        a.skills.load(env!("CARGO_PKG_VERSION"), v)?;
+        if a.memory.on {
             a.add_remember_tool();
         }
         a.batch_reply = text("batch_reply");

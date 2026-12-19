@@ -43,6 +43,7 @@
 //! MicroAgent is MIT licensed and has one dependency, `serde_json`.
 
 mod agent;
+mod builtin;
 mod extension;
 mod gate;
 mod history;
