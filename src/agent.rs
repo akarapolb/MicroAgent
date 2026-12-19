@@ -3580,6 +3580,7 @@ impl Agent {
             None => a,
         };
         let mut a = Agent::fill(a, &v).map_err(AgentError::BadSnapshot)?;
+        a.check_host_call();
         if v["child"].is_object() {
             let Phase::Tool(call) = a.phase.clone() else {
                 return Err(AgentError::BadSnapshot("a specialist is saved, but not the call that started it".into()));
@@ -3588,6 +3589,7 @@ impl Agent {
             child.id = AgentId(v["child"]["agent"].as_u64().unwrap_or(1) as u32);
             a.lend(&mut child);
             let mut child = Agent::fill(child, &v["child"]).map_err(AgentError::BadSnapshot)?;
+            child.check_host_call();
             child.next_id = child.next_id.max(a.next_id);
             a.child_name = v["child_name"].as_str().unwrap_or("").to_owned();
             if !with.sealed {
@@ -3604,6 +3606,17 @@ impl Agent {
             a.unseal();
         }
         Ok(a)
+    }
+
+    /// With [`Agent::open`], a host tool that was handed over and does more than read may have
+    /// happened: it comes back as [`Step::Check`], never as a second [`Step::Run`]. A read is safe
+    /// to run again, and a delegation is the agent's own.
+    pub(crate) fn check_host_call(&mut self) {
+        if let Phase::Tool(c) = &self.phase {
+            if !c.from_extension() && c.risk != Risk::Read && c.name != DELEGATE && c.name != HELPER {
+                self.phase = Phase::Check(c.clone());
+            }
+        }
     }
 
     /// Nothing in the snapshot can be trusted to give more than it takes: permissions, kept yeses,

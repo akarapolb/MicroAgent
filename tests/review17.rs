@@ -4,7 +4,7 @@
 mod common;
 
 use common::shop::{host_tools, Browser, Model, Shop};
-use microagent::{Agent, Answer, Config, Effect, Extension, Grant, Input, Kind, Level, Policy, Risk, Rules, Specialist, Step, Tool};
+use microagent::{Agent, Answer, Config, Effect, Ended, Extension, Grant, Input, Kind, Level, Policy, Reopen, Risk, Rules, Specialist, Step, Tool};
 
 const PLAN: &str = r#"{"plan":["do it"]}"#;
 
@@ -102,4 +102,28 @@ fn k2_revoke_reaches_a_specialist_at_work() {
     let step = a.decide(q.id, Answer::No).unwrap();
     until_person(&mut a, step, &mut shop, &mut Model::new(&[r#"{"final":"Could not open it."}"#, r#"{"final":"Done."}"#]));
     assert!(a.grants().is_empty(), "not handed back to the lead");
+}
+
+/// K3: after `open`, a host tool that was handed over and changes something comes back as `Check`,
+/// never as a second `Run`. A read is run again; the old `restore` is unchanged.
+#[test]
+fn k3_an_opened_host_call_that_changes_something_is_checked_not_run_again() {
+    let mut a = Agent::new(Config::default(), host_tools()).with_extensions(browser(), Rules::default(), vec![]).unwrap();
+    let first = a.begin(Input::new("Note it"));
+    let call = to_host_run(&mut a, first, &mut Shop::new(), &mut Model::new(&[PLAN, r#"{"tool":"note","args":{"text":"hello"}}"#]));
+    let snap = a.snapshot();
+    let mut b = Agent::open(Config::default(), host_tools(), &snap, Reopen::new(browser()).sealed(true)).unwrap();
+    let c = match b.resume() {
+        Step::Check(c) => c,
+        other => panic!("checked, not run again: {other:?}"),
+    };
+    assert_eq!((c.id, c.name.as_str()), (call.id, "note"));
+    let step = b.settle(c.id, Ended::Done).unwrap();
+    assert!(matches!(&step, Step::Ask(r) if r.prompt.contains("It was done")), "{step:?}");
+    // A search only reads: it is asked for again.
+    let mut a = Agent::new(Config::default(), host_tools()).with_extensions(browser(), Rules::default(), vec![]).unwrap();
+    let first = a.begin(Input::new("Find ink"));
+    to_host_run(&mut a, first, &mut Shop::new(), &mut Model::new(&[PLAN, r#"{"tool":"search","args":{"q":"ink"}}"#]));
+    let mut b = Agent::open(Config::default(), host_tools(), &a.snapshot(), Reopen::new(browser()).sealed(true)).unwrap();
+    assert!(matches!(b.resume(), Step::Run(c) if c.name == "search"));
 }
