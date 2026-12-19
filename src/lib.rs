@@ -84,7 +84,7 @@ pub use gate::{Answer, Effect, Ended, Fact, Grant, Judged, Judgement, Level, Mar
 pub use marks::{normalize_address, site_of};
 pub use model::{Block, Call, Job, Message, Reply, Role, Span, Usage};
 pub use plan::{PlanPlace, MAX_PLAN_PLACES};
-pub use plugin::{Ceiling, Manifest, ManifestError, Plugin, PluginArg, PluginError, PluginTool, Publishers, Review, Trust, Trusted, MAX_PLUGIN_NAME, PLUGIN_PREFIX};
+pub use plugin::{Ceiling, Manifest, ManifestError, Plugin, PluginArg, PluginError, PluginTool, Publishers, Review, Trust, Trusted, MAX_PLUGIN_NAME, PLUGIN_PREFIX, PLUGIN_SKILL};
 pub use protocol::{Form, Move, NativeProtocol, Protocol, TextProtocol, PROPOSE_PLAN};
 pub use tool_search::{FIND_TOOL, MAX_FOUND};
 pub use toolbox::Toolbox;

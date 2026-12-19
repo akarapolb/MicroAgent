@@ -128,8 +128,21 @@ pub(crate) struct Skills {
 
 impl Skills {
     /// Only the skills that pass [`Skill::check`] are kept.
+    /// When two have the same name, the first is kept: a plugin's skill never takes the place of
+    /// one the host gave before it.
     pub fn new(list: Vec<Skill>) -> Skills {
-        Skills { list: list.into_iter().filter(|s| s.check().is_ok()).collect(), loaded: Vec::new() }
+        let mut kept: Vec<Skill> = Vec::new();
+        for s in list.into_iter().filter(|s| s.check().is_ok()) {
+            if !kept.iter().any(|k| k.name == s.name) {
+                kept.push(s);
+            }
+        }
+        Skills { list: kept, loaded: Vec::new() }
+    }
+
+    /// Whether the skill of that name was written by a plugin.
+    pub fn from_plugin(&self, name: &str) -> bool {
+        self.list.iter().any(|s| s.name == name && s.body.starts_with(crate::plugin::PLUGIN_SKILL))
     }
 
     /// The answer to a `use_skill` call. `in_view` says whether a loaded skill's text is still in

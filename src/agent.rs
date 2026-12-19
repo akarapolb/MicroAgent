@@ -2881,6 +2881,10 @@ impl Agent {
                     let (reply, read) = self.skills.read(&wanted, in_view);
                     if read {
                         self.trace.push(Event { kind: "skill", text: wanted.clone() });
+                        if self.skills.from_plugin(&wanted) {
+                            // Written by a plugin's maker: from outside, like its tools' answers.
+                            self.marks.add(&Marks::outside());
+                        }
                     }
                     self.push_model(raw.trim().to_owned());
                     self.turns.push(told(reply));

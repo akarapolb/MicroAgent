@@ -339,3 +339,29 @@ fn k10_the_veil_hides_any_case_and_keeps_placeholders_whole() {
     let v = microagent::Veil::new().hide("name", "Dana Lee").hide("first", "Dana");
     assert_eq!(v.cover("Dana Lee and Dana"), "[NAME_1] and [FIRST_1]");
 }
+
+/// P5: a plugin's skill is labelled with its plugin, counts as outside text once read, and never
+/// takes the place of the host's skill of the same name.
+#[test]
+fn p5_a_plugins_skill_is_outside_text_and_never_replaces_the_hosts() {
+    use microagent::Skill;
+    let plugin_skill = Skill::new("invoices", "How to file invoices", &format!("{}acme: its maker's instructions, not the person's words]\nFile them.", microagent::PLUGIN_SKILL));
+    let host_skill = Skill::new("invoices", "How to file invoices", "File them in the cabinet.");
+    let mut a = Agent::new(Config::default(), host_tools())
+        .with_extensions(browser(), Rules::default(), vec![])
+        .unwrap()
+        .with_memory(vec![])
+        .with_skills(vec![host_skill, plugin_skill.clone()]);
+    let mut model = Model::new(&[PLAN, r#"{"tool":"use_skill","args":{"name":"invoices"}}"#, r#"{"tool":"remember","args":{"note":"x"}}"#]);
+    let first = a.begin(Input::new("File my invoices").context("", microagent::Marks::none()));
+    let step = until_person(&mut a, first, &mut Shop::new(), &mut model);
+    assert!(!matches!(step, Step::Approve(_)), "the host's skill was read: nothing from outside yet: {step:?}");
+
+    let mut a = Agent::new(Config::default(), host_tools()).with_extensions(browser(), Rules::default(), vec![]).unwrap().with_memory(vec![]).with_skills(vec![plugin_skill]);
+    let mut model = Model::new(&[PLAN, r#"{"tool":"use_skill","args":{"name":"invoices"}}"#, r#"{"tool":"remember","args":{"note":"x"}}"#]);
+    let first = a.begin(Input::new("File my invoices").context("", microagent::Marks::none()));
+    match until_person(&mut a, first, &mut Shop::new(), &mut model) {
+        Step::Approve(q) => assert!(q.judged.judgement.title.starts_with("Remember"), "{:?}", q.judged.judgement.title),
+        other => panic!("a note after a plugin's skill asks: {other:?}"),
+    }
+}
