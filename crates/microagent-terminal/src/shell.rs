@@ -124,7 +124,16 @@ impl Parsed {
 /// Reads a command line.
 pub fn parse(line: &str, shell: Shell) -> Parsed {
     let mut out = Parsed::default();
-    let chars: Vec<char> = line.chars().collect();
+    // PowerShell reads curly quotes as quotes and long dashes as dashes: read them as it does.
+    let chars: Vec<char> = line
+        .chars()
+        .map(|c| match (shell, c) {
+            (Shell::PowerShell, '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') => '\'',
+            (Shell::PowerShell, '\u{201C}' | '\u{201D}' | '\u{201E}') => '"',
+            (Shell::PowerShell, '\u{2013}' | '\u{2014}' | '\u{2015}') => '-',
+            _ => c,
+        })
+        .collect();
     Reader { c: &chars, shell, depth: 0 }.commands(&mut out);
     out
 }

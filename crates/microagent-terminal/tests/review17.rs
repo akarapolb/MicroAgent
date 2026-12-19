@@ -73,3 +73,14 @@ fn t6_setting_aliases_variables_and_defaults_is_not_free() {
         assert!(runs_free(c, Shell::PowerShell), "{c}");
     }
 }
+
+#[test]
+fn t7_powershell_curly_quotes_and_long_dashes_are_read_as_powershell_does() {
+    let f = assess("Write-Output 'x\u{2018}; Remove-Item -Recurse src; Write-Output '\u{2018}", Shell::PowerShell);
+    assert!(f.effects.contains(&Effect::Delete), "{:?}", f.effects);
+    let f = assess("Write-Output \u{201C}x\u{201D}; Remove-Item src", Shell::PowerShell);
+    assert!(f.effects.contains(&Effect::Delete), "{:?}", f.effects);
+    for c in ["New-Item notes.txt \u{2013}Force", "New-Item notes.txt \u{2014}Force"] {
+        assert!(assess(c, Shell::PowerShell).effects.contains(&Effect::Overwrite), "{c}");
+    }
+}
