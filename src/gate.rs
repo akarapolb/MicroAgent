@@ -615,8 +615,28 @@ pub(crate) fn judgement_from(v: &Value) -> Judgement {
 pub(crate) fn judged_json(j: &Judged) -> Value {
     serde_json::json!({
         "extension": j.extension, "tool": j.tool, "judgement": judgement_json(&j.judgement),
-        "inspected": j.inspected, "level": level_name(j.verdict.level), "why": j.verdict.why,
+        "inspected": without_pictures(&j.inspected), "level": level_name(j.verdict.level), "why": j.verdict.why,
     })
+}
+
+/// What a driver's facts are kept as: a picture, or any other long run of encoded data, a driver
+/// put in them is left out, so the library never stores one in a snapshot.
+pub(crate) const LEFT_OUT: &str = "(left out: a picture or other encoded data, which the library never stores)";
+
+pub(crate) fn without_pictures(v: &Value) -> Value {
+    match v {
+        Value::String(s) => {
+            let encoded = s.len() > 1024 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_' | b'\n' | b'\r'));
+            if s.starts_with("data:") || encoded {
+                Value::String(LEFT_OUT.into())
+            } else {
+                v.clone()
+            }
+        }
+        Value::Array(a) => Value::Array(a.iter().map(without_pictures).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), without_pictures(x))).collect()),
+        _ => v.clone(),
+    }
 }
 
 pub(crate) fn judged_from(v: &Value) -> Judged {

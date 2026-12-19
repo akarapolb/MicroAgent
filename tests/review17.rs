@@ -365,3 +365,41 @@ fn p5_a_plugins_skill_is_outside_text_and_never_replaces_the_hosts() {
         other => panic!("a note after a plugin's skill asks: {other:?}"),
     }
 }
+
+/// B6: a picture a driver put in its facts is never stored in a snapshot.
+#[test]
+fn b6_a_picture_in_a_drivers_facts_is_not_stored() {
+    let picture = format!("data:image/png;base64,{}", "iVBORw0KGgo".repeat(200));
+    let raw = "QUJD".repeat(600);
+    let mut a = Agent::new(Config::default(), host_tools()).with_extensions(browser(), Rules::default(), vec![]).unwrap();
+    let mut model = Model::new(&[PLAN, r#"{"tool":"browser_open","args":{"url":"https://shop.test/"}}"#, r#"{"tool":"browser_click","args":{"ref":"e1"}}"#]);
+    let mut shop = Shop::new();
+    let mut step = a.begin(Input::new("Look at the ink at https://shop.test"));
+    let mut inspected = false;
+    for _ in 0..20 {
+        step = match step {
+            Step::Ask(_) => a.reply(&model.next()),
+            Step::Plan(_) => a.approve_plan(true),
+            Step::Inspect(s) => {
+                let mut f = shop.inspect(&s.args).unwrap();
+                f["screenshot"] = serde_json::json!(picture);
+                f["raw"] = serde_json::json!(raw);
+                inspected = s.tool == "browser_click";
+                a.facts(s.id, Ok(f)).unwrap()
+            }
+            Step::Approve(q) if q.judged.tool == "browser_open" => a.decide(q.id, Answer::Task).unwrap(),
+            Step::Run(c) if c.name == "browser_open" => {
+                let out = shop.run(&c);
+                a.result(c.id, out)
+            }
+            other => {
+                step = other;
+                break;
+            }
+        };
+    }
+    assert!(inspected && matches!(step, Step::Run(_) | Step::Approve(_)), "{step:?}");
+    let snap = a.snapshot().to_string();
+    assert!(!snap.contains("iVBORw0KGgo") && !snap.contains("QUJDQUJD"), "no picture stored");
+    assert!(snap.contains("left out: a picture"));
+}
