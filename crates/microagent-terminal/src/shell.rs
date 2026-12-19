@@ -396,7 +396,8 @@ impl Reader<'_> {
                                 return;
                             }
                         } else if next == Some('&') {
-                            i = self.redirect(i + 2, Redir::Dup, &mut cmd, out);
+                            // `<&0` copies a stream; anything else after it is read.
+                            i = self.redirect_dup(i + 2, Redir::Read, &mut cmd, out);
                         } else if next == Some('>') {
                             i = self.redirect(i + 2, Redir::Write, &mut cmd, out);
                         } else {
@@ -405,7 +406,8 @@ impl Reader<'_> {
                     } else if next == Some('>') {
                         i = self.redirect(i + 2, Redir::Append, &mut cmd, out);
                     } else if next == Some('&') {
-                        i = self.redirect(i + 2, Redir::Dup, &mut cmd, out);
+                        // `2>&1` copies a stream, but in bash `>& notes.txt` writes the file.
+                        i = self.redirect_dup(i + 2, Redir::Write, &mut cmd, out);
                     } else if next == Some('|') {
                         i = self.redirect(i + 2, Redir::Write, &mut cmd, out);
                     } else {
@@ -427,7 +429,16 @@ impl Reader<'_> {
     }
 
     /// The word after a redirection: where it goes.
-    fn redirect(&self, mut i: usize, kind: Redir, cmd: &mut Simple, out: &mut Parsed) -> usize {
+    fn redirect(&self, i: usize, kind: Redir, cmd: &mut Simple, out: &mut Parsed) -> usize {
+        self.redirect_to(i, kind, false, cmd, out)
+    }
+
+    /// The word after `>&` or `<&`: a stream when it is a number or `-`, else a file.
+    fn redirect_dup(&self, i: usize, kind: Redir, cmd: &mut Simple, out: &mut Parsed) -> usize {
+        self.redirect_to(i, kind, true, cmd, out)
+    }
+
+    fn redirect_to(&self, mut i: usize, kind: Redir, dup: bool, cmd: &mut Simple, out: &mut Parsed) -> usize {
         while matches!(self.at(i), Some(' ' | '\t')) {
             i += 1;
         }
@@ -446,7 +457,7 @@ impl Reader<'_> {
         if target.text.is_empty() {
             out.not_sure("a redirection with nothing after it");
         }
-        let kind = if kind != Redir::Read && (target.text == "-" || (target.plain && !target.text.is_empty() && target.text.chars().all(|c| c.is_ascii_digit()))) { Redir::Dup } else { kind };
+        let kind = if dup && (target.text == "-" || (target.plain && !target.text.is_empty() && target.text.chars().all(|c| c.is_ascii_digit()))) { Redir::Dup } else { kind };
         cmd.redirects.push(Redirect { kind, target });
         i
     }

@@ -44,3 +44,20 @@ fn t4_tar_options_that_run_programs_are_found() {
     not_free(&["tar -tf a.tar --checkpoint=1 --checkpoint-action=exec='rm -rf src'", "tar -tf a.tar -I evil", "tar --list -f a.tar --use-compress-program=evil", "tar -tf a.tar --rsh-command=evil", "tar -tf a.tar -F script", "tar -tf a.tar --to-command=evil", "tar tIf evil a.tar"], Shell::Posix);
     assert!(runs_free("tar -tf a.tar", Shell::Posix));
 }
+
+#[test]
+fn t5_bash_redirect_of_both_streams_to_a_file_writes_it() {
+    for c in ["echo >& notes.txt", "ls >&notes.txt", "ls 2>& notes.txt"] {
+        let f = assess(c, Shell::Posix);
+        assert!(f.effects.contains(&Effect::Overwrite), "{c}: {:?}", f.effects);
+    }
+    assert!(assess("cat x >& .env", Shell::Posix).every_time.iter().any(|w| w.contains("secrets")));
+    for c in ["ls 2>&1", "ls >&2", "ls 2>&-"] {
+        assert!(runs_free(c, Shell::Posix), "{c}");
+    }
+}
+
+#[test]
+fn t5_a_file_named_by_digits_is_still_a_file() {
+    assert!(assess("echo x > 1", Shell::Posix).effects.contains(&Effect::Overwrite));
+}
