@@ -238,3 +238,28 @@ fn keeping_needs_no_yes() {
     assert!(!proposal.needs_yes() && proposal.review.is_none());
     assert_eq!(proposal.decide(true), None);
 }
+
+#[test]
+fn a_model_that_cannot_be_asked_stops_practice() {
+    let t = task(2);
+    let p = practice(&t, version("2", &[("asked for a number of bullets", BULLET_NOTE)], ""), version("3", &[], "Be brief."), 10.0);
+    let done = p.run(|_, _, _| |_: &ModelRequest| -> Result<Reply, String> { Err("Unauthorized".into()) });
+    assert!(done.stopped.as_deref().unwrap().contains("could not be asked (Unauthorized)"), "{:?}", done.stopped);
+    assert_eq!(done.choice, Choice::Keep);
+    assert!(done.why.contains("nothing was compared"), "{}", done.why);
+    assert_eq!(done.tried.iter().map(|s| s.target.len()).sum::<usize>(), 1, "it stops at the first such run");
+}
+
+#[test]
+fn the_improvements_the_owner_agreed_to_install_as_they_are() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/improvements/in-use.json")).unwrap();
+    let list: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    let mut on = Improvements::new();
+    for v in &list {
+        let agreed = Improvement::from_json(v).expect("an improvement");
+        on.install(agreed.clone(), &agreed).expect("installs on its own yes");
+    }
+    let cfg = on.apply(Config::default());
+    assert!(cfg.instructions.contains("[improvement answers 1-b]") && cfg.instructions.contains("exactly that many lines"), "{}", cfg.instructions);
+    assert_eq!(cfg.policy, Config::default().policy);
+}

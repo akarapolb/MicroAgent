@@ -1,0 +1,10 @@
+[
+  {
+    "description": "Lists the person can read at a glance",
+    "instructions": "When the person asks for a number of bullets, the final answer is exactly that many lines and nothing else. Each line starts with '- ' and holds one point.",
+    "name": "answers",
+    "notes": [],
+    "on": true,
+    "version": "1-b"
+  }
+]
