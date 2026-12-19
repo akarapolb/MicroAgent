@@ -59,7 +59,17 @@ impl FakeMailbox {
 
     pub fn facts(&self, _tool: &str, args: &Value) -> Result<Value, String> {
         let id = args["id"].as_str().unwrap_or("");
-        Ok(match self.find(id) {
+        let mut f = self.mail_facts(id);
+        // Each file to attach, as it is on the computer: the fake has no links.
+        let attached: Vec<Value> = args["attach"].as_array().into_iter().flatten().map(|a| json!({"real": a["host"], "bytes": 120})).collect();
+        if !attached.is_empty() {
+            f["attached"] = json!(attached);
+        }
+        Ok(f)
+    }
+
+    fn mail_facts(&self, id: &str) -> Value {
+        match self.find(id) {
             None => json!({"exists": false}),
             Some(m) => {
                 let mut f = json!({"exists": true, "to": m.to, "cc": m.cc, "subject": m.subject, "date": "2026-12-18 09:00", "box": m.mbox, "attachments": m.attachments});
@@ -68,7 +78,7 @@ impl FakeMailbox {
                 }
                 f
             }
-        })
+        }
     }
 
     pub fn run(&mut self, call: &ToolCall) -> ToolOutput {
