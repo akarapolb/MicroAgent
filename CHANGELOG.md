@@ -1,5 +1,17 @@
 # Changes
 
+## Toward 1.0 (build part 17, not released)
+
+- **Memory, skills and specialists are extensions** inside the kernel (`src/builtin.rs`). The old
+  ways in (`with_memory`, `with_skills`, `with_specialists`, `Recipe`, `Specialist`) are unchanged,
+  and so are their snapshot fields. Giving skills or memory again after a restore keeps the skills
+  loaded and the notes kept.
+- **The extension contract is stable.** `Sends`, `Origin`, `Verdict` and `Marks` become
+  `non_exhaustive`; match `Sends` and `Origin` with a careful `_` arm (`NotKnown`, `Unknown`).
+- **What 1.0 promises** is written in [`docs/promises.md`](docs/promises.md): the code API, snapshots,
+  the JSON wire format and manifests, each with a test in `tests/promises.rs` that reads files 0.6.0
+  wrote (`tests/promises/`).
+
 ## 0.6.0 (ready, not released)
 
 Browser use and plugins, natively, without the library doing any I/O. The design is in

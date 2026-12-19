@@ -1,0 +1,1 @@
+{"name":"monthly","params":[{"help":"Which month","name":"month"},{"help":"The spending limit","name":"limit"}],"task":"Summarise spending for {month} and flag anything over {limit}","tools":["lookup"]}

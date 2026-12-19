@@ -1,0 +1,13 @@
+{
+  "name": "ledger",
+  "version": "1.0.0",
+  "description": "Look up invoices in the company ledger.",
+  "needs": ["network: ledger.example.com"],
+  "tools": [
+    { "name": "find", "description": "Find an invoice by number", "effects": ["look"],
+      "args": [{ "name": "number", "kind": "text", "description": "The invoice number" }] },
+    { "name": "mark_paid", "description": "Mark an invoice as paid", "effects": ["change"], "place": "https://ledger.example.com",
+      "args": [{ "name": "number", "kind": "text" }] }
+  ],
+  "skills": [{ "name": "month-end", "description": "Use at month end.", "body": "Find every open invoice first." }]
+}
