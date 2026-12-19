@@ -207,11 +207,26 @@ fn type_in(control: Option<&Value>, typed: &str, w: &Win) -> Judgement {
                 // What would be typed is not shown either: it may be the secret itself.
                 return w.judgement(&format!("Fill in \"{shown}\""), &[Effect::Secret]).fact("Field", shown).fact("Kind", kind).secret(&[shown]);
             }
+            if formula_reaches_out(typed) {
+                // A formula that fetches an address sends what it is given to that address.
+                return w.judgement(&format!("Type a formula into \"{shown}\""), &[Effect::Send]).fact("Box", shown).fact("Formula", typed).sends(Sends::NotKnown);
+            }
             w.judgement(&format!("Type into \"{shown}\""), &[Effect::Act]).fact("Box", shown).fact("Text", typed).sends(Sends::Text(typed.to_owned()))
         }
         // Nobody can say where the keys go.
         None => w.judgement("Type where the keyboard is", &[Effect::Unclear]).fact("Text", typed).sends(Sends::Text(typed.to_owned())),
     }
+}
+
+/// Whether typed text is a spreadsheet formula that reaches another computer: it names an address,
+/// or a function that fetches one.
+fn formula_reaches_out(typed: &str) -> bool {
+    let t = typed.trim_start();
+    if !t.starts_with(['=', '+', '@']) {
+        return false;
+    }
+    let l = t.to_lowercase();
+    l.contains("://") || l.contains("\\\\") || ["webservice(", "hyperlink(", "importxml(", "importhtml(", "importdata(", "importfeed(", "importrange(", "image(", "filterxml(", "rtd(", "dde(", "call(", "register("].iter().any(|f| l.contains(f))
 }
 
 /// Keys that send what was written, in a mail or chat app.
