@@ -139,8 +139,8 @@ impl<M: Model> Rehearsal<M> {
                 return Some(format!("{} would {} (\"{}\" at {})", call.name, e.name(), j.judgement.title, j.judgement.place));
             }
         }
-        if matches!(call.risk, Risk::Outside | Risk::Money) && !call.from_extension() {
-            return Some(format!("{} reaches outside the app ({})", call.name, call.risk.name()));
+        if matches!(call.risk, Risk::Outside | Risk::Money | Risk::Delete | Risk::Sign) && !call.from_extension() {
+            return Some(format!("{} reaches outside the app or cannot be undone ({})", call.name, call.risk.name()));
         }
         None
     }

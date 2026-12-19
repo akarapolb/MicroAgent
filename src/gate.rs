@@ -75,6 +75,8 @@ impl Effect {
             Risk::Write => Effect::Change,
             Risk::Outside => Effect::Send,
             Risk::Money => Effect::Buy,
+            Risk::Delete => Effect::Delete,
+            Risk::Sign => Effect::Sign,
         }
     }
 }

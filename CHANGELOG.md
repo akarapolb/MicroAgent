@@ -8,6 +8,10 @@
   loaded and the notes kept.
 - **The extension contract is stable.** `Sends`, `Origin`, `Verdict` and `Marks` become
   `non_exhaustive`; match `Sends` and `Origin` with a careful `_` arm (`NotKnown`, `Unknown`).
+- **A host tool can say it deletes or signs:** `Risk::Delete` and `Risk::Sign` (review K1(c)).
+  They always ask, whatever the `Policy` says; with extensions they are the effects delete and
+  sign, so they ask every time; the built-in runner declines them unless you approve them.
+  `Risk` is now `non_exhaustive`, so a `match` on it needs a last arm.
 - **The safety review (part 17.3)** is answered: each finding agreed with is fixed in its own
   commit with a test, and those left as they are are explained in `docs/promises.md` section 5.
   Everything only gets stricter:

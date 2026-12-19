@@ -10,7 +10,10 @@ use crate::gate::{Judged, Marks};
 use crate::types::AgentId;
 
 /// How much a tool can hurt, from safest to riskiest. The [`Policy`] says which ones need a yes.
+///
+/// More kinds may come in later versions, so a `match` on it needs a last arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Risk {
     /// Looks at something and changes nothing.
     Read,
@@ -22,10 +25,15 @@ pub enum Risk {
     Outside,
     /// Moves money.
     Money,
+    /// Deletes something, or replaces it so the old one is lost. Always asks, every time.
+    Delete,
+    /// Signs, agrees or commits in the person's name (a contract, a form, an approval). Always
+    /// asks, every time.
+    Sign,
 }
 
 impl Risk {
-    /// Its name in JSON: `read`, `create`, `write`, `outside` or `money`.
+    /// Its name in JSON: `read`, `create`, `write`, `outside`, `money`, `delete` or `sign`.
     pub fn name(self) -> &'static str {
         match self {
             Risk::Read => "read",
@@ -33,6 +41,8 @@ impl Risk {
             Risk::Write => "write",
             Risk::Outside => "outside",
             Risk::Money => "money",
+            Risk::Delete => "delete",
+            Risk::Sign => "sign",
         }
     }
 
@@ -43,6 +53,8 @@ impl Risk {
             Risk::Write => "changes things",
             Risk::Outside => "acts outside the app",
             Risk::Money => "moves money",
+            Risk::Delete => "deletes things",
+            Risk::Sign => "signs in your name",
         }
     }
 }
@@ -54,7 +66,8 @@ pub struct Policy {
     pub create: bool,
     pub write: bool,
     pub outside: bool,
-    /// Money always asks, whatever you put here.
+    /// Money always asks, whatever you put here; so do [`Risk::Delete`] and [`Risk::Sign`], which
+    /// have no switch.
     pub money: bool,
 }
 
@@ -70,7 +83,7 @@ impl Policy {
             Risk::Create => self.create,
             Risk::Write => self.write,
             Risk::Outside => self.outside,
-            Risk::Money => true,
+            Risk::Money | Risk::Delete | Risk::Sign => true,
         }
     }
 }

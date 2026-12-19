@@ -45,7 +45,7 @@ That is everything. The rest is optional.
 Tool::new("send_invoice", "Email an invoice to a customer")
     .arg("customer", Kind::Text, "Customer id")        // required
     .opt("note", Kind::Text, "A line for the email")   // optional
-    .risk(Risk::Outside)                               // Read, Create, Write, Outside or Money
+    .risk(Risk::Outside)                               // Read, Create, Write, Outside, Money, Delete or Sign
     .validate(|args| { /* your own limits; return the args or a sentence for the model */ Ok(args.clone()) })
 ```
 
@@ -58,6 +58,8 @@ MicroAgent checks the arguments against what you declared (right names, right ty
 | `Write` | Changes something in your app | asks |
 | `Outside` | Acts outside your app (email, another service) | asks |
 | `Money` | Moves money | **always asks** |
+| `Delete` | Deletes something, or replaces it so the old one is lost | **always asks** |
+| `Sign` | Signs, agrees or commits in the person's name | **always asks** |
 
 `Policy::TRUSTING` lets `Write` run too. Build your own `Policy` for anything else.
 

@@ -67,6 +67,46 @@ fn k1_a_host_tool_that_sends_or_pays_gets_the_fixed_floor() {
     assert!(!call.ask && call.judged.is_none());
 }
 
+/// A host with only what it must have, to see the built-in runner's defaults.
+struct Bare;
+
+impl microagent::Host for Bare {
+    fn ask_model(&mut self, _: &microagent::ModelRequest) -> Result<String, String> {
+        Err("no model".into())
+    }
+    fn run_tool(&mut self, _: &microagent::ToolCall) -> microagent::ToolOutput {
+        microagent::ToolOutput::error("no tools")
+    }
+}
+
+/// K1(c): a host tool can say it deletes or signs. Such a call always asks: without extensions
+/// whatever the policy says, and with extensions every time. The built-in runner declines it by
+/// default.
+#[test]
+fn k1c_a_host_tool_that_deletes_or_signs_always_asks() {
+    let mut tools = host_tools();
+    tools.push(Tool::new("delete_invoice", "Deletes an invoice").arg("id", Kind::Text, "Which").risk(Risk::Delete));
+    tools.push(Tool::new("sign_contract", "Signs a contract").arg("id", Kind::Text, "Which").risk(Risk::Sign));
+    let lax = Policy { read: false, create: false, write: false, outside: false, money: false };
+    for (reply, effect) in [(r#"{"tool":"delete_invoice","args":{"id":"7"}}"#, Effect::Delete), (r#"{"tool":"sign_contract","args":{"id":"7"}}"#, Effect::Sign)] {
+        // Without extensions: the policy has no switch for these.
+        let mut a = Agent::new(Config { policy: lax, ..Config::default() }, tools.clone());
+        let first = a.begin(Input::new("Do it"));
+        let call = to_host_run(&mut a, first, &mut Shop::new(), &mut Model::new(&[PLAN, reply]));
+        assert!(call.ask, "{reply}");
+        assert!(!microagent::Host::approve_call(&mut Bare, &call), "the built-in runner declines {reply}");
+        // With extensions: every time, judged by its effect.
+        let mut a = Agent::new(Config { policy: lax, ..Config::default() }, tools.clone()).with_extensions(browser(), Rules::default(), vec![]).unwrap();
+        let first = a.begin(Input::new("Do it"));
+        let call = to_host_run(&mut a, first, &mut Shop::new(), &mut Model::new(&[PLAN, reply]));
+        let judged = call.judged.expect("judged");
+        assert!(call.ask, "{reply}");
+        assert_eq!(judged.verdict.level, Level::EveryTime, "{reply}");
+        assert!(judged.judgement.effects.contains(&effect), "{reply}");
+    }
+    assert_eq!((Risk::Delete.name(), Risk::Sign.name()), ("delete", "sign"));
+}
+
 /// Plays the model and the shop until the person is needed, or the model has nothing more to say.
 fn until_person(a: &mut Agent, mut step: Step, shop: &mut Shop, model: &mut Model) -> Step {
     for _ in 0..50 {

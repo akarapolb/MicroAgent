@@ -29,7 +29,7 @@ What a minor version (1.1, 1.2) may still add, so write code that allows it:
 
 - New public items, new methods, new constructors.
 - A new variant of a `non_exhaustive` enum: `Step`, `Effect`, `Answer`, `Sends`, `Origin`,
-  `AgentError` and the others marked so. Match them with a `_` arm that does the careful thing: an
+  `AgentError`, `Risk` and the others marked so. Match them with a `_` arm that does the careful thing: an
   unknown `Effect` is `Unclear`, an unknown `Sends` is `NotKnown`, an unknown `Origin` is `Unknown`.
 - A new field in a `non_exhaustive` struct. Make them with their constructors.
 - A new field in `Config`. `Config` is not `non_exhaustive`, so that `..Config::default()` keeps
@@ -90,7 +90,7 @@ What is left, in whole or in part, and why, is listed here.
 
 | Finding | What stays | Why |
 |---|---|---|
-| K1, part | A host tool's `Risk` has no kind for deleting or signing, and a `Read` tool that `sends_out` is judged by the data rule, not by the fixed floor | `Risk` is part of the code API: a new kind would be a new promise. A host tool that deletes or signs belongs in an extension, whose judgement can say so. A search that carries words out asks every time after private text was read, which is the data rule's job. |
+| K1, part | A `Read` tool that `sends_out` is judged by the data rule, not by the fixed floor | A search that carries words out asks every time after private text was read, which is the data rule's job. (K1(c), no kind for deleting or signing, is fixed: `Risk::Delete` and `Risk::Sign` always ask, every time with extensions, and `Risk` is `non_exhaustive`.) |
 | K3, part | `Agent::restore`, the old way back in, still gives a host call in progress back as a second `Step::Run` | It is the 0.5 promise for hosts without extensions. `Agent::open` gives `Step::Check`, and does so even for a read when the snapshot is not sealed (K6). |
 | P1, part | A manifest may still name a web origin as a tool's place | The ledger example and the fixtures do. A plugin's arguments always count as sent (P1's fix), so the place no longer lets private text through without a yes. |
 | P4 | `Notebook::from_json` reads `from` and `agreed` from the JSON it is given | The notebook is the host's own record. The host must build notes drawn from a run with `Note::from_run`, never from text a model or a page wrote. The contract says this. |
