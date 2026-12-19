@@ -101,3 +101,13 @@ fn b4_code_and_card_boxes_are_the_persons() {
         assert_eq!(effects(&type_into(el.clone(), "10110")), [Effect::Act], "{el}");
     }
 }
+
+#[test]
+fn b5_a_banner_buttons_words_count_too() {
+    let banner = |label: &str| click_el(json!({"id": "e1", "role": "button", "label": label, "banner": "consent"}));
+    assert_eq!(effects(&banner("Reject all")), vec![Effect::Act]);
+    assert_eq!(effects(&banner("Accept all")), vec![Effect::Sign]);
+    let subscribe = effects(&banner("Reject and subscribe"));
+    assert!(subscribe.iter().any(|e| matches!(e, Effect::Sign | Effect::Send | Effect::Buy)), "{subscribe:?}");
+    assert!(effects(&banner("Buy ad-free")).contains(&Effect::Buy));
+}

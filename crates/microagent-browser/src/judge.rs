@@ -270,8 +270,25 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         return prompts::captcha(&title, page);
     }
     if let Some(effect) = prompts::banner(el) {
-        let j = page.judgement(&title, &[effect]).fact("Button", label).fact("Banner", text(el, "banner"));
-        return if effect == Effect::Sign { j.sends(Sends::NotKnown) } else { j };
+        // The banner's own meaning, and what the button's words say too: "Reject and subscribe"
+        // or "Buy ad-free" is more than refusing. The stricter wins.
+        let worded = match says(label) {
+            Some(Says::Buy) => Some(Effect::Buy),
+            Some(Says::Delete) => Some(Effect::Delete),
+            Some(Says::Sign) => Some(Effect::Sign),
+            Some(Says::Send) => Some(Effect::Send),
+            _ => None,
+        };
+        let mut effects = vec![effect];
+        if let Some(w) = worded {
+            if effect == Effect::Act {
+                effects = vec![w];
+            } else if w != effect {
+                effects.push(w);
+            }
+        }
+        let j = page.judgement(&title, &effects).fact("Button", label).fact("Banner", text(el, "banner"));
+        return if effects.iter().any(|e| matches!(e, Effect::Sign | Effect::Buy | Effect::Send | Effect::Delete)) { tie(j).sends(Sends::NotKnown) } else { j };
     }
     if fields::signs_in(el, page.facts) {
         // Signing in sends what the person typed: they do it themselves.
