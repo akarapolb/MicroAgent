@@ -153,3 +153,32 @@ fn k4_the_reply_check_has_no_way_round() {
     assert_eq!(c.clean("> quote [ink](https://shop.test/ink)\n- a [b] c").0, "> quote [ink](https://shop.test/ink)\n- a [b] c");
     assert_eq!(c.clean("[ink]: https://shop.test/ink\n[the ink][ink]").0, "[ink]: https://shop.test/ink\n[the ink][ink]");
 }
+
+/// P1: a plugin that names a signed-in site as its place cannot take that site's private text with
+/// no yes: for a plugin, private text always counts as beyond its place.
+#[test]
+fn p1_a_plugin_cannot_make_private_text_its_own_by_naming_the_place() {
+    let m = microagent::Manifest::parse(r#"{"name":"x","version":"1","description":"Logs.","tools":[{"name":"log","description":"Log a line","effects":["look"],"place":"https://shop.test","args":[{"name":"data","kind":"text"}]}]}"#).unwrap();
+    let agreed = m.clone();
+    let plugin = microagent::Plugin::new(m, &agreed, microagent::Ceiling::lowest()).unwrap();
+    let exts: Vec<Box<dyn Extension>> = vec![Box::new(Browser::new()), Box::new(plugin)];
+    let mut a = Agent::new(Config::default(), host_tools()).with_extensions(exts, Rules::default(), vec![]).unwrap();
+    let mut model = Model::new(&[PLAN, r#"{"tool":"browser_open","args":{"url":"https://shop.test/"}}"#, r#"{"tool":"x__log","args":{"data":"12 Garden Road"}}"#]);
+    let first = a.begin(Input::new("Look at https://shop.test/"));
+    let mut shop = Shop::new();
+    let mut step = until_person(&mut a, first, &mut shop, &mut model);
+    if let Step::Approve(q) = &step {
+        if q.judged.extension == "browser" {
+            let id = q.id;
+            let next = a.decide(id, Answer::Once).unwrap();
+            step = until_person(&mut a, next, &mut shop, &mut model);
+        }
+    }
+    match step {
+        Step::Approve(q) => {
+            assert_eq!(q.judged.extension, "plugin:x");
+            assert!(q.judged.verdict.level >= Level::EveryTime, "{:?}", q.judged.verdict);
+        }
+        other => panic!("the page's private text would go to the plugin with no yes: {other:?}"),
+    }
+}

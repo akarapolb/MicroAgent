@@ -481,7 +481,10 @@ pub(crate) fn data_rule(j: &Judgement, marks: &Marks, rules: &Rules, plugin: boo
         (Sends::Nothing, true) => Sends::NotKnown,
         (s, _) => s.clone(),
     };
-    if sends == Sends::Nothing || !marks.private_beyond(&j.place) {
+    // A plugin's place is what its manifest says, so it cannot make private text its own: for a
+    // plugin, anything private read counts as beyond its place.
+    let beyond = if plugin { marks.private != Private::No } else { marks.private_beyond(&j.place) };
+    if sends == Sends::Nothing || !beyond {
         return None;
     }
     let place = if j.place.is_empty() { "another place" } else { j.place.as_str() };
