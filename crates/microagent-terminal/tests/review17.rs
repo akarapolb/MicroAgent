@@ -21,3 +21,11 @@ fn t1_sed_scripts_and_in_place_flags_are_found() {
     }
     assert!(assess("sed -i.bak s/a/b/ a.txt", Shell::Posix).effects.contains(&Effect::Change));
 }
+
+#[test]
+fn t2_awk_options_that_load_code_or_write_are_found() {
+    not_free(&["gawk -i inplace '{print \"\"}' notes.txt", "gawk --source='BEGIN{system(\"rm -rf src\")}' a.txt", "gawk --exec x.awk", "gawk -e 'BEGIN{}' a", "gawk -l filefuncs 'BEGIN{}'", "gawk --include x 'BEGIN{}'", "gawk -o out.awk '{print}' a", "awk -f prog.awk a", "awk '@load \"readfile\"; {print}' a"], Shell::Posix);
+    for c in ["awk '{print $1}' a.txt", "awk -F: '{print $1}' a.txt", "awk -F , -v n=2 '{print $n}' a.txt", "gawk --field-separator=: '{print}' a"] {
+        assert!(runs_free(c, Shell::Posix), "{c}");
+    }
+}

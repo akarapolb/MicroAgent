@@ -953,20 +953,47 @@ pub fn safe_sed(script: &str) -> bool {
     }
 }
 
+/// awk's long options that neither run more code nor write anything, written out in full.
+const AWK_PLAIN_LONG: &[&str] = &["--field-separator", "--assign", "--posix", "--traditional", "--re-interval", "--characters-as-bytes", "--sandbox", "--use-lc-numeric", "--non-decimal-data", "--csv", "--copyright", "--lint"];
+
 fn awk(args: &[Word]) -> Class {
-    if has_start(args, &["-f", "--file"]) {
-        return Class::unclear();
-    }
     let mut i = 0;
-    while i < args.len() && args[i].text.starts_with('-') {
-        if matches!(args[i].text.as_str(), "-F" | "-v") {
+    while i < args.len() && args[i].text.starts_with('-') && args[i].text != "-" {
+        let t = args[i].text.as_str();
+        if t == "--" {
             i += 1;
+            break;
+        }
+        if t.starts_with("--") {
+            let name = t.split('=').next().unwrap_or("");
+            if !AWK_PLAIN_LONG.contains(&name) {
+                // --source, --include, --load, --exec, --file, --profile and their short forms:
+                // more code, a library, or a file written.
+                return Class::unclear().every(RUNS_CODE);
+            }
+            if matches!(name, "--field-separator" | "--assign") && !t.contains('=') {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        match t.chars().nth(1) {
+            // A separator or a variable, joined or in the next word.
+            Some('F' | 'v') => {
+                if t.len() == 2 {
+                    i += 1;
+                }
+            }
+            Some('b' | 'c' | 'n' | 'N' | 'P' | 'r' | 's' | 'S' | 'k' | 'C') if t.len() == 2 => {}
+            // -f (a file of code), -i (a library, as in -i inplace), -e and -E (code), -l (a
+            // library), -o and -p (write a file), -D, -M, -O and the rest.
+            _ => return Class::unclear().every(RUNS_CODE),
         }
         i += 1;
     }
     let Some(script) = args.get(i) else { return Class::unclear() };
     let s = &script.text;
-    if !script.plain || ["system", "|", ">", "getline", "close(", "fflush"].iter().any(|x| s.contains(x)) {
+    if !script.plain || ["system", "|", ">", "getline", "close(", "fflush", "@load", "@include", "@namespace"].iter().any(|x| s.contains(x)) {
         return Class::unclear();
     }
     Class::look()
