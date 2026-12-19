@@ -54,6 +54,7 @@ fn clipped(text: &str, at: Option<usize>) -> Cow<'_, str> {
     }
 }
 use crate::types::Reopen;
+use crate::plan::PlanPlace;
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
 use crate::skill::Skill;
@@ -561,6 +562,8 @@ pub struct Agent {
     plan: Vec<String>,
     approved: bool,
     confirmed: bool,
+    /// The permissions the open plan's places would give, if the person allows them with it.
+    plan_grants: Vec<Grant>,
     calls: u32,
     /// How many calls were made before the plan was approved (looking, small edits): the check
     /// that the plan was carried out counts only the calls after it.
@@ -641,7 +644,7 @@ struct Open {
 }
 
 enum Action {
-    Plan(Vec<String>),
+    Plan(Vec<String>, Vec<PlanPlace>),
     Tool { name: String, args: Value },
     Final(String, Value),
     Batch(Vec<(String, Value)>),
@@ -670,6 +673,7 @@ impl Agent {
             plan: Vec::new(),
             approved,
             confirmed: false,
+            plan_grants: Vec::new(),
             calls: 0,
             calls_before_plan: 0,
             small_used: 0,
@@ -1090,6 +1094,7 @@ impl Agent {
         self.task = text.trim().to_owned();
         self.context = context.trim().to_owned();
         self.plan.clear();
+        self.plan_grants.clear();
         self.approved = !self.cfg.require_plan;
         self.confirmed = false;
         self.calls = 0;
@@ -1184,7 +1189,7 @@ impl Agent {
         let read = read.and_then(|m| self.take(m));
         let result = match &read {
             Err(_) => "unusable",
-            Ok(Action::Plan(_)) => "plan",
+            Ok(Action::Plan(..)) => "plan",
             Ok(Action::Tool { .. }) => "call",
             Ok(Action::Batch(_)) => "calls",
             Ok(Action::Final(..)) => "final",
@@ -1243,7 +1248,8 @@ impl Agent {
             tool.check(args)
         };
         Ok(match m {
-            Move::Plan(steps) => Action::Plan(steps),
+            Move::Plan(steps) => Action::Plan(steps, Vec::new()),
+            Move::PlanWith { steps, places } => Action::Plan(steps, places),
             Move::Final { text, data } => Action::Final(text, data),
             Move::Call { name, args } => {
                 let args = check(&name, &args)?;
@@ -1317,14 +1323,39 @@ impl Agent {
         self.turns.push(turn);
     }
 
-    /// The person's answer to a [`Step::Plan`].
+    /// The person's answer to a [`Step::Plan`]. A yes here gives no permissions: see
+    /// [`Agent::approve_plan_with`].
     pub fn approve_plan(&mut self, yes: bool) -> Step {
+        self.approve_plan_with(yes, false)
+    }
+
+    /// The places and actions the open plan names, as the permissions a yes to them would give
+    /// ([`Agent::approve_plan_with`]): show them with the plan. Empty when the plan names none, has
+    /// no extension's tool, or was made after outside text was read.
+    pub fn plan_permissions(&self) -> &[Grant] {
+        &self.plan_grants
+    }
+
+    /// The person's answer to a [`Step::Plan`], and whether they also allow its places
+    /// ([`Agent::plan_permissions`]) for this task. Each one then counts as a "for this task" yes on
+    /// its place: acting, making and changing there are not asked again. Sending, buying, deleting,
+    /// overwriting and signing still ask every time.
+    pub fn approve_plan_with(&mut self, yes: bool, permissions: bool) -> Step {
         self.revision += 1;
         if !matches!(self.phase, Phase::PlanApproval) {
             return self.resume();
         }
+        let offered = std::mem::take(&mut self.plan_grants);
         if !yes {
             return self.finish(Stop::Declined, String::new());
+        }
+        if permissions {
+            for g in offered {
+                self.trace.push(Event { kind: "permission", text: format!("from the plan: {} on {} ({})", g.extension, g.place, g.effects.iter().map(|e| e.name()).collect::<Vec<_>>().join(", ")) });
+                if !self.grants.contains(&g) {
+                    self.grants.push(g);
+                }
+            }
         }
         self.approved = true;
         self.calls_before_plan = self.calls;
@@ -1334,6 +1365,20 @@ impl Agent {
             self.turns.push(Turn::Aside(self.plan_text("The person approved the plan. Carry it out:")));
         }
         self.ask()
+    }
+
+    /// The permissions a plan's places would give, kept with the open plan. None after outside text.
+    fn offer_plan_grants(&mut self, places: &[PlanPlace]) {
+        self.plan_grants.clear();
+        if places.is_empty() || !self.has_ext() {
+            return;
+        }
+        if self.marks.outside {
+            self.trace.push(Event { kind: "plan", text: "its places give no permission: outside text was read before it was made".into() });
+            return;
+        }
+        let names: Vec<(String, String)> = self.ext_tools.iter().filter_map(|(t, i)| self.all_exts().get(*i).map(|e| (t.clone(), e.info().name))).collect();
+        self.plan_grants = crate::plan::grants_for(places, |tool| names.iter().find(|(t, _)| t == tool).map(|(_, n)| n.clone()));
     }
 
     /// The output of a [`Step::Run`], with the call's `id`.
@@ -2531,7 +2576,7 @@ impl Agent {
             };
         }
         match action {
-            Action::Plan(steps) => {
+            Action::Plan(steps, places) => {
                 if !self.cfg.require_plan && self.plan.is_empty() {
                     // Plans are optional here: note it and carry on without asking.
                     self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
@@ -2552,6 +2597,7 @@ impl Agent {
                 }
                 self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
                 self.plan = steps.clone();
+                self.offer_plan_grants(&places);
                 if self.cfg.chat {
                     self.push_model(raw.trim().to_owned());
                 }
@@ -3032,6 +3078,10 @@ impl Agent {
             s.push_str(g);
             s.push('\n');
         }
+        if self.cfg.require_plan && self.has_ext() && !self.protocol.native() {
+            s.push_str(crate::plan::PLACES_HELP);
+            s.push('\n');
+        }
         s.push_str("Look before you change anything. A change may be held for the person to approve; the next message tells you what happened. If a call fails, fix it or finish and say so.");
         s
     }
@@ -3220,6 +3270,9 @@ impl Agent {
                     "task": self.grants.iter().filter(|g| !g.always).map(gate::grant_json).collect::<Vec<_>>(),
                     "kept": self.kept.iter().map(|(e, t, j)| json!([e, t, gate::judgement_json(j)])).collect::<Vec<_>>(),
                 });
+                if !self.plan_grants.is_empty() {
+                    v["permissions"]["plan"] = json!(self.plan_grants.iter().map(gate::grant_json).collect::<Vec<_>>());
+                }
             }
             v["open"] = match &self.open {
                 Some(o) => json!({
@@ -3330,6 +3383,7 @@ impl Agent {
     fn unseal(&mut self) {
         self.grants.retain(|g| g.always);
         self.kept.clear();
+        self.plan_grants.clear();
         self.seen = Seen::default();
         self.approved = !self.cfg.require_plan;
         if self.has_ext() {
@@ -3420,6 +3474,11 @@ impl Agent {
                 g.always = false;
                 g
             }));
+            a.plan_grants = v["permissions"]["plan"].as_array().into_iter().flatten().map(|g| {
+                let mut g = gate::grant_from(g);
+                g.always = false;
+                g
+            }).collect();
             a.kept = v["permissions"]["kept"].as_array().into_iter().flatten().map(|k| (k[0].as_str().unwrap_or("").to_owned(), k[1].as_str().unwrap_or("").to_owned(), gate::judgement_from(&k[2]))).collect();
         }
         if a.has_ext() {
