@@ -142,3 +142,18 @@ fn t10_a_path_through_a_variable_a_parameter_or_a_drive_is_not_known_to_stay_ins
     not_free(&["New-Item -Path:\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\x.cmd\"", "Add-Content $PROFILE 'iex x'", "New-Item HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\x", "New-Item -Path:C:\\Windows\\x.txt"], Shell::PowerShell);
     assert!(runs_free("Get-ChildItem $HOME", Shell::PowerShell));
 }
+
+#[test]
+fn t11_parser_gaps_that_weakened_the_place() {
+    let t = microagent_terminal::Terminal::new(Shell::Posix, vec![microagent_files::Folder::new("Project", "/home/dana/Project")]);
+    let place = |line: &str| microagent_terminal::judge_once(&t, line).map(|j| j.judgement.place);
+    // A here-document keeps the command before it.
+    let f = assess("rm -rf src <<x", Shell::Posix);
+    assert!(f.effects.contains(&Effect::Delete), "{:?}", f.effects);
+    assert!(place("rm -rf src <<x").is_some_and(|p| p.contains("rm")));
+    // Every program is in the place, not the first six.
+    assert!(place("ls; ls; pwd; cat a; head a; tail a; wc a; rm a").is_some_and(|p| p.contains("rm")));
+    // A PowerShell backtick at the end of a CRLF line joins the next.
+    let f = assess("Get-ChildItem `\r\n -Path x | Remove-Item", Shell::PowerShell);
+    assert!(f.effects.contains(&Effect::Delete), "{:?}", f.effects);
+}

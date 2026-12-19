@@ -401,6 +401,8 @@ impl Reader<'_> {
                                     r.target.text = String::from("(text)");
                                 }
                             } else {
+                                // The text after it is not read, but the command before it is.
+                                end_cmd(&mut cmd, out, false, self.depth);
                                 out.not_sure("a here-document");
                                 return;
                             }
@@ -487,6 +489,8 @@ impl Reader<'_> {
                 }
                 i + 2
             }
+            // A backtick at the end of a line joins the next line, written with CRLF or LF.
+            (Shell::PowerShell, '`') if next == Some('\r') && self.at(i + 2) == Some('\n') => i + 3,
             (Shell::PowerShell, '`') => {
                 if let Some(c) = next {
                     if "0abefnrtuv".contains(c) {
