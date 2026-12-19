@@ -56,6 +56,7 @@ fn clipped(text: &str, at: Option<usize>) -> Cow<'_, str> {
 use crate::types::Reopen;
 use crate::plan::PlanPlace;
 use crate::veil::Veil;
+use crate::reply_check::{CheckedStream, ReplyCheck};
 use crate::recipe::Specialist;
 use crate::types::{AgentError, AgentId, Approval, HandOver, Input, Inspect};
 use crate::skill::Skill;
@@ -883,6 +884,24 @@ impl Agent {
         }
         r.tools = r.tools.iter().map(|t| v.cover_value(t)).collect();
         r
+    }
+
+    /// With extensions, the check for what the model writes for the person: a picture or a link to
+    /// an address the task never met is taken out ([`ReplyCheck`]). The final answer is checked
+    /// already; use this for anything else of the model's that the app shows. `None` without
+    /// extensions.
+    pub fn reply_check(&self) -> Option<ReplyCheck> {
+        if !self.has_ext() {
+            return None;
+        }
+        Some(ReplyCheck::new(self.lent_seen().all()))
+    }
+
+    /// The final answer as it streams in, with pictures and links held until they are checked
+    /// ([`CheckedStream`]). Make one for each [`Step::Ask`] whose reply is streamed. Without
+    /// extensions it is [`crate::FinalStream`] alone.
+    pub fn reply_stream(&self) -> CheckedStream {
+        CheckedStream::new(self.reply_check())
     }
 
     /// Words for the person, with the placeholders the model used put back.
@@ -1992,6 +2011,15 @@ impl Agent {
             summary = v.uncover_known(&summary);
             data = crate::veil::map_known(v, &data);
         }
+        if let Some(check) = self.reply_check().filter(|_| !self.talk.helper) {
+            // The person's app may show the answer: no picture or link the task never met.
+            let (clean, mut removed) = check.clean(&summary);
+            summary = clean;
+            data = check.clean_value(&data, &mut removed);
+            if !removed.is_empty() {
+                self.trace.push(Event { kind: "removed", text: format!("from the answer, addresses the task never met: {}", removed.join(" ")) });
+            }
+        }
         let o = Outcome { stop, summary, calls: self.calls, data, unsettled: None };
         if !self.talk.helper {
             // The task's permissions end with the task, not with a specialist's piece of it.
@@ -2013,6 +2041,14 @@ impl Agent {
         match &self.child {
             Some(c) if self.exts.is_empty() => c.all_exts(),
             _ => &self.exts,
+        }
+    }
+
+    /// The addresses met, wherever they are now: here, or lent to the specialist at work.
+    fn lent_seen(&self) -> &Seen {
+        match &self.child {
+            Some(c) if self.exts.is_empty() => c.lent_seen(),
+            _ => &self.seen,
         }
     }
 
