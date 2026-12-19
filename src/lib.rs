@@ -69,7 +69,7 @@ mod veil;
 mod wire;
 
 pub use agent::{Agent, Attachment, Config, Price, Event, ModelRequest, Outcome, Part, Placed, Ready, Step, Stop, Team, ASK_USER, DELEGATE, HELPER, REMEMBER, USE_SKILL};
-pub use improve::{Improvement, Improvements, IMPROVEMENT_PREFIX, MAX_IMPROVEMENT_CHARS};
+pub use improve::{Improvement, Improvements, Note, Notebook, Source, IMPROVEMENT_PREFIX, MAX_IMPROVEMENT_CHARS};
 pub use history::{estimate_tokens, newest_that_fit, too_long, Chunks, History, Window};
 pub use host::{run, say, Host};
 pub use reply_check::{CheckedStream, ReplyCheck};
