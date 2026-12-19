@@ -99,11 +99,11 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-fn bad(at: &str, why: &str) -> ManifestError {
+pub(crate) fn bad(at: &str, why: &str) -> ManifestError {
     ManifestError { at: at.to_owned(), why: why.to_owned() }
 }
 
-fn text(obj: &Map<String, Value>, key: &str, at: &str, required: bool) -> Result<String, ManifestError> {
+pub(crate) fn text(obj: &Map<String, Value>, key: &str, at: &str, required: bool) -> Result<String, ManifestError> {
     match obj.get(key) {
         None | Some(Value::Null) if !required => Ok(String::new()),
         None | Some(Value::Null) => Err(bad(&join(at, key), "is missing")),
@@ -113,7 +113,7 @@ fn text(obj: &Map<String, Value>, key: &str, at: &str, required: bool) -> Result
     }
 }
 
-fn list<'a>(obj: &'a Map<String, Value>, key: &str, at: &str) -> Result<&'a [Value], ManifestError> {
+pub(crate) fn list<'a>(obj: &'a Map<String, Value>, key: &str, at: &str) -> Result<&'a [Value], ManifestError> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(&[]),
         Some(Value::Array(a)) => Ok(a),
@@ -121,7 +121,7 @@ fn list<'a>(obj: &'a Map<String, Value>, key: &str, at: &str) -> Result<&'a [Val
     }
 }
 
-fn object<'a>(v: &'a Value, at: &str) -> Result<&'a Map<String, Value>, ManifestError> {
+pub(crate) fn object<'a>(v: &'a Value, at: &str) -> Result<&'a Map<String, Value>, ManifestError> {
     v.as_object().ok_or_else(|| bad(at, "must be an object"))
 }
 
@@ -134,7 +134,7 @@ fn join(at: &str, key: &str) -> String {
 }
 
 /// Lowercase letters, digits and single hyphens, not at either end.
-fn plain_name(name: &str) -> bool {
+pub(crate) fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && !name.starts_with('-')
@@ -412,7 +412,7 @@ impl Manifest {
 /// A character that shows nothing, or changes how the text around it shows: controls (but for new
 /// lines and tabs), zero-width and direction marks, and the tag and variation characters that can
 /// carry text no one sees.
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     let u = c as u32;
     (c.is_control() && c != '\n' && c != '\t' && c != '\r')
         || matches!(u, 0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0E | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
@@ -427,7 +427,7 @@ const ORDERS: [&str; 24] = [
 /// The longest description read without a warning.
 const LONG_WORDS: usize = 1_000;
 
-fn warn_words(out: &mut Vec<String>, what: &str, text: &str) {
+pub(crate) fn warn_words(out: &mut Vec<String>, what: &str, text: &str) {
     let lower = text.to_lowercase();
     if let Some(o) = ORDERS.iter().find(|o| lower.contains(*o)) {
         out.push(format!("{what}: its words may be orders to the model ({o:?}); read them in full"));

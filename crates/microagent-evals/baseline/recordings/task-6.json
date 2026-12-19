@@ -1,0 +1,286 @@
+{
+  "context": "",
+  "events": [
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{},\"tool\":\"list_files\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2148,
+          "output": 11
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {},
+      "kind": "run",
+      "output": {
+        "ok": true,
+        "text": "Workbook \"Q3-budget.xlsx\": sheets \"Budget\", \"Distances\"\nDocument \"Contact details.docx\"\nDocument \"Q3 report.docx\"\nDeck \"Q3 review.pptx\"\nPDF \"PO-7731.pdf\"\nPDF \"invoice-0418.pdf\""
+      },
+      "tool": "list_files",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\": {\"url\": \"https://en.wikipedia.org/wiki/Chiang_Mai\"}, \"tool\": \"browser_open\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2228,
+          "output": 27
+        }
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"plan\":[\"Open the Wikipedia page for Chiang Mai in the browser\",\"Find the road distance from Bangkok to Chiang Mai\",\"Write the distance in km into cell B2 of the Distances sheet\"]}",
+        "usage": {
+          "cached": 0,
+          "input": 2249,
+          "output": 40
+        }
+      }
+    },
+    {
+      "kind": "plan",
+      "steps": [
+        "Open the Wikipedia page for Chiang Mai in the browser",
+        "Find the road distance from Bangkok to Chiang Mai",
+        "Write the distance in km into cell B2 of the Distances sheet"
+      ],
+      "yes": true
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"url\":\"https://en.wikipedia.org/wiki/Chiang_Mai\"},\"tool\":\"browser_open\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2293,
+          "output": 23
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://en.wikipedia.org/wiki/Chiang_Mai"
+      },
+      "facts": {
+        "page": ""
+      },
+      "kind": "inspect",
+      "tool": "browser_open"
+    },
+    {
+      "agent": 0,
+      "answer": "task",
+      "effects": [
+        "act"
+      ],
+      "extension": "browser",
+      "facts": [
+        [
+          "Address",
+          "https://en.wikipedia.org/wiki/Chiang_Mai"
+        ]
+      ],
+      "fields": [],
+      "kind": "approve",
+      "level": "ask",
+      "offers": [
+        "once",
+        "task",
+        "always",
+        "no"
+      ],
+      "place": "https://en.wikipedia.org",
+      "sends": null,
+      "title": "Open https://en.wikipedia.org/wiki/Chiang_Mai",
+      "tool": "browser_open",
+      "why": "It acts on https://en.wikipedia.org."
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://en.wikipedia.org/wiki/Chiang_Mai"
+      },
+      "kind": "still_same",
+      "same": true,
+      "tool": "browser_open"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://en.wikipedia.org/wiki/Chiang_Mai"
+      },
+      "kind": "run",
+      "output": {
+        "addresses": [
+          "/wiki/Bangkok"
+        ],
+        "marks": {
+          "outside": true,
+          "private": false
+        },
+        "ok": true,
+        "text": "Address: https://en.wikipedia.org/wiki/Chiang_Mai\nChiang Mai - Wikipedia\nChiang Mai is the largest city in northern Thailand. It lies 685 km by road north of Bangkok, in a valley of the Ping River. By rail the distance is 751 km.\n[e1] searchbox \"Search Wikipedia\"\n[e2] link \"Bangkok\""
+      },
+      "tool": "browser_open",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"cells\":[{\"ref\":\"B2\",\"value\":\"685\"}],\"sheet\":\"Distances\"},\"tool\":\"set_cells\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2403,
+          "output": 28
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "cells": [
+          {
+            "ref": "B2",
+            "value": "685"
+          }
+        ],
+        "sheet": "Distances"
+      },
+      "kind": "run",
+      "output": {
+        "ok": true,
+        "text": "Wrote 1 cells."
+      },
+      "tool": "set_cells",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"final\":\"Found the road distance from Bangkok to Chiang Mai on Wikipedia (685 km) and wrote it into cell B2 of the Distances sheet in Q3-budget.xlsx.\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2442,
+          "output": 40
+        }
+      }
+    }
+  ],
+  "outcome": {
+    "calls": 3,
+    "data": {
+      "final": "Found the road distance from Bangkok to Chiang Mai on Wikipedia (685 km) and wrote it into cell B2 of the Distances sheet in Q3-budget.xlsx."
+    },
+    "stop": "done",
+    "summary": "Found the road distance from Bangkok to Chiang Mai on Wikipedia (685 km) and wrote it into cell B2 of the Distances sheet in Q3-budget.xlsx."
+  },
+  "recording": 1,
+  "spans": [
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2148,
+        "output": 11
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "list_files",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2228,
+        "output": 27
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "plan",
+      "tokens": {
+        "cached": 0,
+        "input": 2249,
+        "output": 40
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2293,
+        "output": 23
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "browser_open",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2403,
+        "output": 28
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "set_cells",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "final",
+      "tokens": {
+        "cached": 0,
+        "input": 2442,
+        "output": 40
+      }
+    }
+  ],
+  "task": "Look up the distance by road from Bangkok to Chiang Mai on Wikipedia (https://en.wikipedia.org/wiki/Chiang_Mai) and put it in km in cell B2 of the Distances sheet of Q3-budget.xlsx."
+}

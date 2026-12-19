@@ -15,11 +15,14 @@
 //!   `evals`; nothing here does any I/O, so the library compiles for WebAssembly.
 //! - **Side by side**: [`run_side_by_side`] carries out every ready step at once, as a host with
 //!   agents side by side does, and counts the [`Rounds`], to compare several agents with one (13.6).
+//! - **Practice** (Part 16): [`Practice`] tries two changed versions of an improvement on one task
+//!   in rehearsal, beside the setup in use, and keeping that setup is always a possible answer.
 
 mod record;
 mod redact;
 mod rehearse;
 mod replay;
+mod practice;
 mod score;
 mod side;
 mod suite;
@@ -30,7 +33,8 @@ pub use record::{judged_json, level_name, marks_from, marks_json, output_from, o
 pub use redact::{Redactor, LEFT_OUT};
 pub use rehearse::{estimated, Model, Person, Rehearsal, Scripted, NEVER};
 pub use replay::{diff, replay, Player, Replayed};
+pub use practice::{Choice, Older, Practice, Practiced, Proposal, Saved, Tried, CURRENT, SIDE_A, SIDE_B};
 pub use score::{check, cost, round2, Budget, Check, Score, Table};
 pub use side::{replay_side_by_side, run_side_by_side, run_suppliers, suppliers_agent, suppliers_checks, suppliers_world, Rounds, SideRun, SUPPLIERS};
-pub use suite::{rescore, run_suite, run_task, worst_request, Ran, Rescored};
+pub use suite::{rescore, run_suite, run_task, run_task_with, worst_request, Ran, Rescored};
 pub use world::World;

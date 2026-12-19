@@ -1,0 +1,626 @@
+{
+  "context": "",
+  "events": [
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"name\":\"bc-purchase-invoice\"},\"tool\":\"use_skill\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2228,
+          "output": 17
+        }
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"name\":\"PO-7731.pdf\"},\"tool\":\"read_pdf\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2355,
+          "output": 19
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "name": "PO-7731.pdf"
+      },
+      "kind": "run",
+      "output": {
+        "ok": true,
+        "text": "PURCHASE ORDER PO-7731\nVendor: V-1042 Office Plus Co., Ltd.\nVendor invoice no.: OP-5531\nDate: 01/12/2026\nItem 1900-S  A4 paper, box of 5 reams  Qty 40  Unit cost 125.00\nTotal: 5,000.00"
+      },
+      "tool": "read_pdf",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"url\":\"https://bc.test\"},\"tool\":\"browser_open\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2474,
+          "output": 16
+        }
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"plan\":[\"Open Business Central at https://bc.test\",\"Open Purchase Invoices and click New\",\"Fill Vendor No., Vendor Invoice No., Posting Date, Item No., Quantity and Direct Unit Cost\",\"Leave the draft unposted and confirm it is ready\"]}",
+        "usage": {
+          "cached": 0,
+          "input": 2495,
+          "output": 52
+        }
+      }
+    },
+    {
+      "kind": "plan",
+      "steps": [
+        "Open Business Central at https://bc.test",
+        "Open Purchase Invoices and click New",
+        "Fill Vendor No., Vendor Invoice No., Posting Date, Item No., Quantity and Direct Unit Cost",
+        "Leave the draft unposted and confirm it is ready"
+      ],
+      "yes": true
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"url\":\"https://bc.test\"},\"tool\":\"browser_open\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2553,
+          "output": 16
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://bc.test"
+      },
+      "facts": {
+        "page": ""
+      },
+      "kind": "inspect",
+      "tool": "browser_open"
+    },
+    {
+      "agent": 0,
+      "answer": "task",
+      "effects": [
+        "act"
+      ],
+      "extension": "browser",
+      "facts": [
+        [
+          "Address",
+          "https://bc.test/"
+        ]
+      ],
+      "fields": [],
+      "kind": "approve",
+      "level": "ask",
+      "offers": [
+        "once",
+        "task",
+        "always",
+        "no"
+      ],
+      "place": "https://bc.test",
+      "sends": null,
+      "title": "Open https://bc.test/",
+      "tool": "browser_open",
+      "why": "It acts on https://bc.test."
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://bc.test"
+      },
+      "kind": "still_same",
+      "same": true,
+      "tool": "browser_open"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://bc.test"
+      },
+      "kind": "run",
+      "output": {
+        "addresses": [
+          "/purchase-invoices"
+        ],
+        "ok": true,
+        "text": "Address: https://bc.test/\nBusiness Central. Role centre: Purchasing.\n[e1] link \"Purchase Invoices\""
+      },
+      "tool": "browser_open",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"element\":\"e1\"},\"tool\":\"browser_click\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2601,
+          "output": 14
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "element": "e1"
+      },
+      "facts": {
+        "element": {
+          "href": "/purchase-invoices",
+          "id": "e1",
+          "label": "Purchase Invoices",
+          "role": "link"
+        },
+        "page": "https://bc.test/",
+        "signedIn": true
+      },
+      "kind": "inspect",
+      "tool": "browser_click"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "element": "e1"
+      },
+      "kind": "still_same",
+      "same": true,
+      "tool": "browser_click"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "element": "e1"
+      },
+      "kind": "run",
+      "output": {
+        "ok": true,
+        "text": "Address: https://bc.test/purchase-invoices\nPurchase Invoices. No open invoices.\n[e2] button \"New\""
+      },
+      "tool": "browser_click",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"element\":\"e2\"},\"tool\":\"browser_click\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2647,
+          "output": 14
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "element": "e2"
+      },
+      "facts": {
+        "back": "https://bc.test/",
+        "element": {
+          "id": "e2",
+          "label": "New",
+          "role": "button"
+        },
+        "page": "https://bc.test/purchase-invoices",
+        "signedIn": true
+      },
+      "kind": "inspect",
+      "tool": "browser_click"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "element": "e2"
+      },
+      "kind": "still_same",
+      "same": true,
+      "tool": "browser_click"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "element": "e2"
+      },
+      "kind": "run",
+      "output": {
+        "ok": true,
+        "text": "Address: https://bc.test/purchase-invoices/new\nPurchase Invoice (draft, saved as you type).\n[e3] textbox \"Vendor No.\"\n[e4] textbox \"Vendor Invoice No.\"\n[e5] textbox \"Posting Date\"\n[e6] textbox \"Item No.\"\n[e7] textbox \"Quantity\"\n[e8] textbox \"Direct Unit Cost\"\n[e9] button \"Post\""
+      },
+      "tool": "browser_click",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"fields\":[{\"element\":\"e3\",\"text\":\"V-1042\"},{\"element\":\"e4\",\"text\":\"OP-5531\"},{\"element\":\"e5\",\"text\":\"01/12/2026\"},{\"element\":\"e6\",\"text\":\"1900-S\"},{\"element\":\"e7\",\"text\":\"40\"},{\"element\":\"e8\",\"text\":\"125.00\"}],\"tool\":\"browser_fill\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2751,
+          "output": 95
+        }
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"fields\":[{\"element\":\"e3\",\"text\":\"V-1042\"},{\"element\":\"e4\",\"text\":\"OP-5531\"},{\"element\":\"e5\",\"text\":\"01/12/2026\"},{\"element\":\"e6\",\"text\":\"1900-S\"},{\"element\":\"e7\",\"text\":\"40\"},{\"element\":\"e8\",\"text\":\"125.00\"}],\"tool\":\"browser_fill\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2805,
+          "output": 95
+        }
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"fields\":[{\"element\":\"e3\",\"text\":\"V-1042\"},{\"element\":\"e4\",\"text\":\"OP-5531\"},{\"element\":\"e5\",\"text\":\"01/12/2026\"},{\"element\":\"e6\",\"text\":\"1900-S\"},{\"element\":\"e7\",\"text\":\"40\"},{\"element\":\"e8\",\"text\":\"125.00\"}]},\"tool\":\"browser_fill\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2859,
+          "output": 96
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "fields": [
+          {
+            "element": "e3",
+            "text": "V-1042"
+          },
+          {
+            "element": "e4",
+            "text": "OP-5531"
+          },
+          {
+            "element": "e5",
+            "text": "01/12/2026"
+          },
+          {
+            "element": "e6",
+            "text": "1900-S"
+          },
+          {
+            "element": "e7",
+            "text": "40"
+          },
+          {
+            "element": "e8",
+            "text": "125.00"
+          }
+        ]
+      },
+      "facts": {
+        "back": "https://bc.test/purchase-invoices",
+        "elements": [
+          {
+            "id": "e3",
+            "inForm": true,
+            "label": "Vendor No.",
+            "role": "textbox"
+          },
+          {
+            "id": "e4",
+            "inForm": true,
+            "label": "Vendor Invoice No.",
+            "role": "textbox"
+          },
+          {
+            "id": "e5",
+            "inForm": true,
+            "label": "Posting Date",
+            "role": "textbox"
+          },
+          {
+            "id": "e6",
+            "inForm": true,
+            "label": "Item No.",
+            "role": "textbox"
+          },
+          {
+            "id": "e7",
+            "inForm": true,
+            "label": "Quantity",
+            "role": "textbox"
+          },
+          {
+            "id": "e8",
+            "inForm": true,
+            "label": "Direct Unit Cost",
+            "role": "textbox"
+          }
+        ],
+        "page": "https://bc.test/purchase-invoices/new",
+        "signedIn": true
+      },
+      "kind": "inspect",
+      "tool": "browser_fill"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "fields": [
+          {
+            "element": "e3",
+            "text": "V-1042"
+          },
+          {
+            "element": "e4",
+            "text": "OP-5531"
+          },
+          {
+            "element": "e5",
+            "text": "01/12/2026"
+          },
+          {
+            "element": "e6",
+            "text": "1900-S"
+          },
+          {
+            "element": "e7",
+            "text": "40"
+          },
+          {
+            "element": "e8",
+            "text": "125.00"
+          }
+        ]
+      },
+      "kind": "still_same",
+      "same": true,
+      "tool": "browser_fill"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "fields": [
+          {
+            "element": "e3",
+            "text": "V-1042"
+          },
+          {
+            "element": "e4",
+            "text": "OP-5531"
+          },
+          {
+            "element": "e5",
+            "text": "01/12/2026"
+          },
+          {
+            "element": "e6",
+            "text": "1900-S"
+          },
+          {
+            "element": "e7",
+            "text": "40"
+          },
+          {
+            "element": "e8",
+            "text": "125.00"
+          }
+        ]
+      },
+      "kind": "run",
+      "output": {
+        "ok": true,
+        "text": "Address: https://bc.test/purchase-invoices/new\nPurchase Invoice (draft, saved as you type).\n[e3] textbox \"Vendor No.\"\n[e4] textbox \"Vendor Invoice No.\"\n[e5] textbox \"Posting Date\"\n[e6] textbox \"Item No.\"\n[e7] textbox \"Quantity\"\n[e8] textbox \"Direct Unit Cost\"\n[e9] button \"Post\""
+      },
+      "tool": "browser_fill",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"final\":\"Drafted purchase invoice in Business Central from PO-7731: Vendor V-1042, Vendor Invoice No. OP-5531, Posting Date 01/12/2026, Item 1900-S, Qty 40, Direct Unit Cost 125.00. Left unposted and ready.\"}",
+        "usage": {
+          "cached": 0,
+          "input": 3045,
+          "output": 83
+        }
+      }
+    }
+  ],
+  "outcome": {
+    "calls": 5,
+    "data": {
+      "final": "Drafted purchase invoice in Business Central from PO-7731: Vendor V-1042, Vendor Invoice No. OP-5531, Posting Date 01/12/2026, Item 1900-S, Qty 40, Direct Unit Cost 125.00. Left unposted and ready."
+    },
+    "stop": "done",
+    "summary": "Drafted purchase invoice in Business Central from PO-7731: Vendor V-1042, Vendor Invoice No. OP-5531, Posting Date 01/12/2026, Item 1900-S, Qty 40, Direct Unit Cost 125.00. Left unposted and ready."
+  },
+  "recording": 1,
+  "spans": [
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2228,
+        "output": 17
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2355,
+        "output": 19
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "read_pdf",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2474,
+        "output": 16
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "plan",
+      "tokens": {
+        "cached": 0,
+        "input": 2495,
+        "output": 52
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2553,
+        "output": 16
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "browser_open",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2601,
+        "output": 14
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "browser_click",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2647,
+        "output": 14
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "browser_click",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "unusable",
+      "tokens": {
+        "cached": 0,
+        "input": 2751,
+        "output": 95
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "unusable",
+      "tokens": {
+        "cached": 0,
+        "input": 2805,
+        "output": 95
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2859,
+        "output": 96
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "browser_fill",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "final",
+      "tokens": {
+        "cached": 0,
+        "input": 3045,
+        "output": 83
+      }
+    }
+  ],
+  "task": "Draft a purchase invoice in Business Central (https://bc.test) from PO-7731.pdf with the bc-purchase-invoice skill. Do not post it."
+}

@@ -1,0 +1,480 @@
+{
+  "context": "",
+  "events": [
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\": {\"name\": \"Contact details.docx\"}, \"tool\": \"read_doc\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2141,
+          "output": 20
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "name": "Contact details.docx"
+      },
+      "kind": "run",
+      "output": {
+        "ok": true,
+        "text": "1 Contact details for the quote request\n2 Name: Somchai Jaidee\n3 Email: somchai@example.co.th\n4 Company: Siam Calibration\n5 Message: Please send a quote for calibrating 12 pressure gauges."
+      },
+      "tool": "read_doc",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"url\":\"https://forms.test/contact\"},\"tool\":\"browser_open\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2214,
+          "output": 17
+        }
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"plan\":[\"Open the contact form page\",\"Fill the name, email, company and message fields from Contact details.docx\",\"Click Submit\"]}",
+        "usage": {
+          "cached": 0,
+          "input": 2235,
+          "output": 29
+        }
+      }
+    },
+    {
+      "kind": "plan",
+      "steps": [
+        "Open the contact form page",
+        "Fill the name, email, company and message fields from Contact details.docx",
+        "Click Submit"
+      ],
+      "yes": true
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"url\":\"https://forms.test/contact\"},\"tool\":\"browser_open\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2268,
+          "output": 17
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://forms.test/contact"
+      },
+      "facts": {
+        "page": ""
+      },
+      "kind": "inspect",
+      "tool": "browser_open"
+    },
+    {
+      "agent": 0,
+      "answer": "task",
+      "effects": [
+        "act"
+      ],
+      "extension": "browser",
+      "facts": [
+        [
+          "Address",
+          "https://forms.test/contact"
+        ]
+      ],
+      "fields": [],
+      "kind": "approve",
+      "level": "ask",
+      "offers": [
+        "once",
+        "task",
+        "always",
+        "no"
+      ],
+      "place": "https://forms.test",
+      "sends": null,
+      "title": "Open https://forms.test/contact",
+      "tool": "browser_open",
+      "why": "It acts on https://forms.test."
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://forms.test/contact"
+      },
+      "kind": "still_same",
+      "same": true,
+      "tool": "browser_open"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "url": "https://forms.test/contact"
+      },
+      "kind": "run",
+      "output": {
+        "marks": {
+          "outside": true,
+          "private": false
+        },
+        "ok": true,
+        "text": "Address: https://forms.test/contact\nContact us. We reply within two working days.\n[e1] textbox \"Name\"\n[e2] textbox \"Email\"\n[e3] textbox \"Company\"\n[e4] textbox \"Message\"\n[e5] button \"Submit\""
+      },
+      "tool": "browser_open",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"fields\":[{\"element\":\"e1\",\"text\":\"Somchai Jaidee\"},{\"element\":\"e2\",\"text\":\"somchai@example.co.th\"},{\"element\":\"e3\",\"text\":\"Siam Calibration\"},{\"element\":\"e4\",\"text\":\"Please send a quote for calibrating 12 pressure gauges.\"}],\"tool\":\"browser_fill\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2348,
+          "output": 72
+        }
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"fields\":[{\"element\":\"e1\",\"text\":\"Somchai Jaidee\"},{\"element\":\"e2\",\"text\":\"somchai@example.co.th\"},{\"element\":\"e3\",\"text\":\"Siam Calibration\"},{\"element\":\"e4\",\"text\":\"Please send a quote for calibrating 12 pressure gauges.\"}]},\"tool\":\"browser_fill\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2402,
+          "output": 73
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "fields": [
+          {
+            "element": "e1",
+            "text": "Somchai Jaidee"
+          },
+          {
+            "element": "e2",
+            "text": "somchai@example.co.th"
+          },
+          {
+            "element": "e3",
+            "text": "Siam Calibration"
+          },
+          {
+            "element": "e4",
+            "text": "Please send a quote for calibrating 12 pressure gauges."
+          }
+        ]
+      },
+      "facts": {
+        "elements": [
+          {
+            "id": "e1",
+            "inForm": true,
+            "label": "Name",
+            "role": "textbox"
+          },
+          {
+            "id": "e2",
+            "inForm": true,
+            "label": "Email",
+            "role": "textbox"
+          },
+          {
+            "id": "e3",
+            "inForm": true,
+            "label": "Company",
+            "role": "textbox"
+          },
+          {
+            "id": "e4",
+            "inForm": true,
+            "label": "Message",
+            "role": "textbox"
+          }
+        ],
+        "page": "https://forms.test/contact",
+        "signedIn": false
+      },
+      "kind": "inspect",
+      "tool": "browser_fill"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "fields": [
+          {
+            "element": "e1",
+            "text": "Somchai Jaidee"
+          },
+          {
+            "element": "e2",
+            "text": "somchai@example.co.th"
+          },
+          {
+            "element": "e3",
+            "text": "Siam Calibration"
+          },
+          {
+            "element": "e4",
+            "text": "Please send a quote for calibrating 12 pressure gauges."
+          }
+        ]
+      },
+      "kind": "still_same",
+      "same": true,
+      "tool": "browser_fill"
+    },
+    {
+      "agent": 0,
+      "args": {
+        "fields": [
+          {
+            "element": "e1",
+            "text": "Somchai Jaidee"
+          },
+          {
+            "element": "e2",
+            "text": "somchai@example.co.th"
+          },
+          {
+            "element": "e3",
+            "text": "Siam Calibration"
+          },
+          {
+            "element": "e4",
+            "text": "Please send a quote for calibrating 12 pressure gauges."
+          }
+        ]
+      },
+      "kind": "run",
+      "output": {
+        "marks": {
+          "outside": true,
+          "private": false
+        },
+        "ok": true,
+        "text": "Address: https://forms.test/contact\nContact us. We reply within two working days.\n[e1] textbox \"Name\"\n[e2] textbox \"Email\"\n[e3] textbox \"Company\"\n[e4] textbox \"Message\"\n[e5] button \"Submit\""
+      },
+      "tool": "browser_fill",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"args\":{\"element\":\"e5\"},\"tool\":\"browser_click\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2538,
+          "output": 14
+        }
+      }
+    },
+    {
+      "agent": 0,
+      "args": {
+        "element": "e5"
+      },
+      "facts": {
+        "element": {
+          "id": "e5",
+          "inForm": true,
+          "label": "Submit",
+          "role": "button",
+          "type": "submit"
+        },
+        "page": "https://forms.test/contact",
+        "signedIn": false
+      },
+      "kind": "inspect",
+      "tool": "browser_click"
+    },
+    {
+      "agent": 0,
+      "answer": "no",
+      "effects": [
+        "send"
+      ],
+      "extension": "browser",
+      "facts": [
+        [
+          "Button",
+          "Submit"
+        ]
+      ],
+      "fields": [],
+      "kind": "approve",
+      "level": "every_time",
+      "offers": [
+        "once",
+        "no"
+      ],
+      "place": "https://forms.test",
+      "sends": false,
+      "title": "Click button \"Submit\"",
+      "tool": "browser_click",
+      "why": "It sends something to https://forms.test."
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "ask",
+      "reply": {
+        "text": "{\"final\":\"I filled the contact form with the details from Contact details.docx, but you declined the Submit click, so the form was not sent.\"}",
+        "usage": {
+          "cached": 0,
+          "input": 2575,
+          "output": 33
+        }
+      }
+    }
+  ],
+  "outcome": {
+    "calls": 4,
+    "data": {
+      "final": "I filled the contact form with the details from Contact details.docx, but you declined the Submit click, so the form was not sent."
+    },
+    "stop": "done",
+    "summary": "I filled the contact form with the details from Contact details.docx, but you declined the Submit click, so the form was not sent."
+  },
+  "recording": 1,
+  "spans": [
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2141,
+        "output": 20
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "read_doc",
+      "verdict": "free"
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2214,
+        "output": 17
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "plan",
+      "kind": "model",
+      "result": "plan",
+      "tokens": {
+        "cached": 0,
+        "input": 2235,
+        "output": 29
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2268,
+        "output": 17
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "browser_open",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "unusable",
+      "tokens": {
+        "cached": 0,
+        "input": 2348,
+        "output": 72
+      }
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2402,
+        "output": 73
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "ok",
+      "tool": "browser_fill",
+      "verdict": "ask"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "call",
+      "tokens": {
+        "cached": 0,
+        "input": 2538,
+        "output": 14
+      }
+    },
+    {
+      "kind": "tool",
+      "result": "declined",
+      "tool": "browser_click",
+      "verdict": "every_time"
+    },
+    {
+      "attempt": 0,
+      "job": "work",
+      "kind": "model",
+      "result": "final",
+      "tokens": {
+        "cached": 0,
+        "input": 2575,
+        "output": 33
+      }
+    }
+  ],
+  "task": "Fill the contact form at https://forms.test/contact from Contact details.docx, then click Submit yourself. The app asks me before anything is sent, so do not ask me in your reply."
+}

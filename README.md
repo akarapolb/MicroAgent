@@ -330,6 +330,28 @@ Each is off until your app uses it.
   `tools.list()` and `tools.run(&mut app, &call)`), and `agent.tools_without_code(&tools.names())`
   finds a tool you forgot to write, before the task starts.
 
+## Learning from past runs (new)
+
+An improvement is a plugin made only of text: instructions and notes from past runs, with a
+version, and it can be turned off. It cannot add a tool or a permission, and the gate never reads
+it, so it can never make anything milder than your policy.
+
+```rust
+let better = Improvement::parse(&json)?;          // tools, needs or permissions: refused
+show(better.review(agreed.as_ref()));             // every new word needs the person's yes
+improvements.install(better, &what_they_agreed_to)?;
+let agent = Agent::new(improvements.apply(cfg), tools);
+```
+
+- A `Note` says when it applies, what to do and which run showed it. One drawn from a run that
+  read a web page, a mail or any outside or private text is kept only after the person's yes.
+- `microagent-evals` practises: `Practice` tries two changed versions of an improvement on one
+  task in rehearsal, beside what is in use, and keeps what is in use unless a version passes more
+  runs and still passes every older task's saved run. Its `Proposal` shows what would change and
+  every score; nothing is used before `proposal.decide(true)`.
+- `evals practice --task 2 --a a.json --b b.json --price-in 10 --price-out 40` says what a run
+  would cost and calls no model; it runs only with `--cap <baht> --yes`.
+
 ## Checking your product
 
 `microagent-testkit` runs the contract's sequences and a few attacks against what your product
@@ -352,12 +374,12 @@ product passes too.
 
 | Crate | What it is |
 |---|---|
-| `microagent` | The kernel: the loop, the gate, plugins. No I/O, one dependency. |
+| `microagent` | The kernel: the loop, the gate, plugins, improvements. No I/O, one dependency. |
 | `microagent-browser` | The browser's tools and rules |
 | `microagent-files` | Files in the folders the person picked |
 | `microagent-computer` | Apps with no browser |
 | `microagent-jobs` | Tasks that wait, repeat, or start when something happens |
-| `microagent-evals` | Record, replay and score runs |
+| `microagent-evals` | Record, replay, score and practise runs |
 | `microagent-testkit` | The checks above |
 | `microagent-terminal` | One shell, in a folder the person picked |
 | `microagent-mail` | Reading, sending and deleting mail |

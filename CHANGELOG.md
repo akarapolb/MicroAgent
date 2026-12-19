@@ -79,6 +79,14 @@ Browser use and plugins, natively, without the library doing any I/O. The design
     to the host (`Agent::take_old_steps`), so the saved task stops growing.
   - *The Toolbox.* `Toolbox` keeps each of the host's tools with its code;
     `Agent::tools_without_code` finds a tool with no code at the start.
+- **Learning from past runs** (build part 16). An `Improvement` is a plugin made only of text:
+  instructions and `Note`s, with a name and a version, and it can be turned off. A manifest that
+  names tools, skills, needs, permissions, places, rules or anything unknown is refused. Its words
+  reach the model only through `Config::instructions` (`Improvements::apply`), which the gate never
+  reads, so it cannot loosen anything. A `Note` says when it applies, what to do and which run
+  showed it; one drawn from a run that read outside or private text is not kept by the `Notebook`
+  without the person's yes (`Note::agreed`). `Improvements::install` takes the version the person
+  agreed to and refuses new words; `Improvement::review` shows them.
 
 ### New crates, each 0.1.0
 
@@ -88,7 +96,11 @@ Browser use and plugins, natively, without the library doing any I/O. The design
 - `microagent-files`: work in the folders the person picked; overwrite and delete ask every time.
 - `microagent-computer`: apps with no browser, judged from their own controls where they can be read.
 - `microagent-jobs`: tasks that wait, repeat, or start when something happens, always with an end date.
-- `microagent-evals`: record, replay, rehearse and score runs, within a cost limit.
+- `microagent-evals`: record, replay, rehearse and score runs, within a cost limit. `Practice`
+  (part 16) tries two changed versions of an improvement on one task in rehearsal beside the setup
+  in use, takes one only when it passes more runs, refuses one that breaks an older task's saved
+  run (`baseline/recordings`), and gives a `Proposal` the person decides on. `evals practice`
+  needs `--cap` and `--yes` to call a model, and keeps the ledger.
 - `microagent-testkit`: the contract's sequences and attacks, for a product to run on itself.
 - `microagent-terminal`: one shell in a picked folder; every command in a line is judged, hidden
   ones included, and only commands that just look run without asking.

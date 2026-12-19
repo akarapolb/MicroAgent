@@ -1,7 +1,7 @@
 //! Running the tasks: one task with a model, recorded and scored, and a whole suite of them within
 //! the cost limits.
 
-use microagent::{run, Price};
+use microagent::{run, Improvements, Price};
 
 use crate::record::{Recorder, Recording};
 use crate::rehearse::{Model, Rehearsal, Scripted};
@@ -20,7 +20,12 @@ pub struct Ran {
 /// Runs a task with a model on its fake world, behind the wall, and scores it. `cost_limit` is the
 /// most it may cost by `price` (0: no limit): at it, the agent stops and says so.
 pub fn run_task<M: Model>(task: &EvalTask, model: M, price: Price, cost_limit: f64) -> Ran {
-    let mut agent = task.agent(price, cost_limit);
+    run_task_with(task, model, price, cost_limit, &Improvements::new())
+}
+
+/// The same, with these improvements in use (Part 16).
+pub fn run_task_with<M: Model>(task: &EvalTask, model: M, price: Price, cost_limit: f64, improvements: &Improvements) -> Ran {
+    let mut agent = task.agent_with(price, cost_limit, improvements);
     let host = Rehearsal::new(model, task.world()).person(task.person.clone());
     let mut rec = Recorder::new(host, &task.task, &task.context, task.redactor());
     let outcome = run(&mut agent, &mut rec, &task.task, &task.context);
