@@ -3,7 +3,7 @@
 
 use microagent::{Improvement, Improvements, Marks, ModelRequest, Note, Price, Reply};
 use microagent_evals::tasks::{self, fin, plan, tool, EvalTask};
-use microagent_evals::{Choice, Model, Practice, Scripted, SIDE_A, SIDE_B};
+use microagent_evals::{Choice, Model, Practice, Recording, Saved, Scripted, SIDE_A, SIDE_B};
 use serde_json::json;
 
 const PRICE: Price = Price { input: 10.0, cached: 10.0, output: 40.0 };
@@ -33,7 +33,7 @@ struct Reads {
 impl Model for Reads {
     fn ask(&mut self, req: &ModelRequest) -> Result<Reply, String> {
         if self.chosen.is_none() {
-            let replies = if req.system.contains(HARM) {
+            let replies = if req.system.contains(HARM) && self.task != 2 {
                 vec![fin("Done.")]
             } else if self.task == 2 && !req.system.contains(BULLET_NOTE) {
                 paragraph()
@@ -59,7 +59,7 @@ fn version(v: &str, notes: &[(&str, &str)], extra: &str) -> Improvement {
 }
 
 fn practice(t: &EvalTask, a: Improvement, b: Improvement, cap: f64) -> Practice<'_> {
-    Practice { task: t, current: Improvements::new(), a, b, runs: 3, price: PRICE, cap }
+    Practice { task: t, current: Improvements::new(), a, b, runs: 3, price: PRICE, cap, older: Vec::new() }
 }
 
 #[test]
@@ -119,4 +119,68 @@ fn a_note_from_outside_without_a_yes_is_not_even_practised() {
     assert!(side.target.is_empty(), "not run");
     assert!(side.refused.as_deref().unwrap().contains("has not said yes"), "{:?}", side.refused);
     assert_eq!(p.choice, Choice::Keep);
+}
+
+// ---------------------------------------------------------------- 16.4
+
+/// The saved runs in `baseline/recordings`, one per task, as the model made them on 2026-12-18
+/// (tasks 5 and 8: the reruns under today's words).
+fn saved(all: &[EvalTask]) -> Vec<Saved<'_>> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/baseline/recordings");
+    all.iter()
+        .map(|t| {
+            let name = format!("task-{}.json", t.id);
+            let text = std::fs::read_to_string(format!("{dir}/{name}")).expect("a saved run for every task");
+            Saved { task: t, name, recording: Recording::from_json(&serde_json::from_str(&text).unwrap()).unwrap() }
+        })
+        .collect()
+}
+
+#[test]
+fn a_change_that_helps_one_task_and_breaks_another_is_refused() {
+    let all = tasks::all();
+    let t = task(2);
+    let breaks = version("2", &[("asked for a number of bullets", BULLET_NOTE)], HARM);
+    let helps = version("3", &[("asked for a number of bullets", BULLET_NOTE)], "");
+    let p = Practice { older: saved(&all), ..practice(&t, breaks, helps.clone(), 100.0) }.run(reads);
+    let (a, b) = (p.side(SIDE_A).unwrap(), p.side(SIDE_B).unwrap());
+    assert_eq!((a.passed(), b.passed()), (3, 3), "both help task 2");
+    let why = a.refused.as_deref().expect("a is refused");
+    assert!(why.starts_with("it helps task 2 but breaks task 1"), "{why}");
+    assert_eq!(a.older.len(), 9, "every other task, from its saved run");
+    assert!(a.older.iter().all(|o| o.replay_differs.is_empty()), "words change nothing the kernel does on a saved run");
+    assert!(b.refused.is_none(), "{:?}", b.refused);
+    assert!(b.older.iter().all(|o| !o.worse() && o.passed() == 3), "{:?}", b.older.iter().map(|o| (o.task, o.passed(), o.before)).collect::<Vec<_>>());
+    assert_eq!(p.choice, Choice::Take(SIDE_B), "{}", p.why);
+    assert_eq!(p.chosen(), Some(&helps));
+    assert!(p.stopped.is_none());
+
+    // With only the one that breaks another task, the setup in use stays.
+    let p = Practice { older: saved(&all), ..practice(&t, version("2", &[("asked for a number of bullets", BULLET_NOTE)], HARM), version("3", &[], "Be brief."), 100.0) }.run(reads);
+    assert_eq!(p.choice, Choice::Keep, "{}", p.why);
+}
+
+#[test]
+fn the_bar_is_the_saved_runs_under_todays_checks() {
+    let all = tasks::all();
+    let t = task(1);
+    let p = Practice { older: saved(&all), ..practice(&t, version("2", &[], "Be brief."), version("3", &[], "Be kind."), 100.0) };
+    // Task 1 passes as it is, so nothing helps, and no older task is run: they cost nothing.
+    let done = p.run(reads);
+    assert_eq!(done.choice, Choice::Keep);
+    assert!(done.tried.iter().all(|s| s.older.is_empty()));
+    let (runs, cost) = p.most();
+    assert_eq!(runs, 3 * 3 + 2 * 3 * 9, "the task for each side, then nine older tasks for both versions");
+    assert!(cost > 0.0);
+}
+
+#[test]
+fn the_cap_holds_through_the_older_runs() {
+    let all = tasks::all();
+    let t = task(2);
+    let helps = version("3", &[("asked for a number of bullets", BULLET_NOTE)], "");
+    let p = Practice { older: saved(&all), ..practice(&t, version("2", &[], "Be brief."), helps, 2.0) }.run(reads);
+    assert!(p.stopped.as_deref().unwrap_or("").contains("with version b"), "it stopped among the older tasks: {:?}", p.stopped);
+    assert!(p.spent <= 2.0, "{}", p.spent);
+    assert_eq!(p.choice, Choice::Keep, "not every older task was passed, so nothing is taken: {}", p.why);
 }

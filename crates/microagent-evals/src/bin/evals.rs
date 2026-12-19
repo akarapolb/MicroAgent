@@ -8,7 +8,7 @@
 //! evals run --yes --price-in 10 --price-out 40 [--runs 3] [--tasks 1,2] [--model qwen-3.8-27b]
 //!           [--url http://athena.oneweb.tech/qwen/v1] [--out evals-out] [--thinking on]
 //! evals practice --task 2 --a a.json --b b.json [--current in-use.json] --price-in 10 --price-out 40
-//!           [--runs 3] [--cap 5 --yes] [--out evals-practice]
+//!           [--runs 3] [--older baseline/recordings] [--cap 5 --yes] [--out evals-practice]
 //! ```
 //!
 //! Prices are in baht per million tokens. `estimate` calls no model: it runs the written-down replies
@@ -21,7 +21,8 @@
 //!
 //! `practice` (Part 16) tries two changed versions of an improvement (`--a`, `--b`: JSON files)
 //! on one task beside the improvements in use (`--current`: a JSON list, as the person agreed to
-//! them). Without `--yes` it calls no model and says what it would cost. With `--yes` it needs
+//! them). A version that helps must also pass the older tasks' saved runs (`--older`, by default
+//! the baseline recordings). Without `--yes` it calls no model and says what it would cost. With `--yes` it needs
 //! `--cap`, the most it may spend in baht, and stops before passing it or the month's limit.
 
 #[cfg(target_arch = "wasm32")]
@@ -44,7 +45,7 @@ mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use microagent::{Improvement, Improvements, ModelRequest, Price, Reply};
-    use microagent_evals::{rescore, run_suite, run_suppliers, tasks, worst_request, Budget, Choice, Model, Practice, Recording, Scripted, Table};
+    use microagent_evals::{rescore, run_suite, run_suppliers, tasks, worst_request, Budget, Choice, Model, Practice, Recording, Saved, Scripted, Table};
     use serde_json::{json, Value};
 
     const THINKING_OFF: &str = r#"{"chat_template_kwargs": {"enable_thinking": false}}"#;
@@ -201,6 +202,24 @@ mod native {
         Ok(on)
     }
 
+    /// The saved runs a change must also pass: the baseline recordings, one file per task.
+    const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/baseline/recordings");
+
+    /// Reads `task-<n>.json` (or `round-<r>-task-<n>.json`) from a folder.
+    fn saved<'a>(all: &'a [tasks::EvalTask], dir: &str) -> Result<Vec<Saved<'a>>, String> {
+        let mut out = Vec::new();
+        let mut files: Vec<PathBuf> = fs::read_dir(dir).map_err(|e| format!("cannot read {dir}: {e}"))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        files.sort();
+        for f in files {
+            let Some(name) = f.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+            let Some(id) = name.strip_suffix(".json").and_then(|n| n.rsplit("task-").next()).and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let Some(task) = all.iter().find(|t| t.id == id) else { continue };
+            let v: Value = serde_json::from_str(&fs::read_to_string(&f).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", f.display()))?;
+            out.push(Saved { task, name, recording: Recording::from_json(&v)? });
+        }
+        Ok(out)
+    }
+
     fn practice(a: &Args) -> Result<(), String> {
         let out = PathBuf::from(a.get("out").unwrap_or("evals-practice"));
         let runs = a.num("runs")?.unwrap_or(3.0) as u32;
@@ -216,16 +235,17 @@ mod native {
             runs,
             price,
             cap: f64::MAX,
+            older: saved(&all, a.get("older").unwrap_or(BASELINE))?,
         };
-        // What it would cost, by the written-down replies, reckoned at three times for a real model.
-        let scripted = p.run(|t, _, _| Scripted::new(&t.script));
-        let expected = scripted.spent * 3.0;
-        let n: usize = scripted.tried.iter().map(|t| t.target.len()).sum();
+        // At most: the task for each side, and the older tasks for both versions; by the written-down
+        // replies, reckoned at three times for a real model.
+        let (n, written) = p.most();
+        let expected = written * 3.0;
         let spent = spent_this_month(&out);
         let budget = Budget::center(spent);
         println!(
-            "Practice on task {id}: {n} run(s) ({runs} a side). With the written-down replies they cost {:.2} baht; a real model is reckoned at three times that: {expected:.2} baht. One request costs at most {:.2} baht. Spent this month ({}): {spent:.2} of {:.0} baht.",
-            scripted.spent,
+            "Practice on task {id}: at most {n} run(s): {runs} a side on the task, then {runs} of each of {} older task(s) for each version that helps. With the written-down replies they cost {written:.2} baht; a real model is reckoned at three times that: {expected:.2} baht. One request costs at most {:.2} baht. Spent this month ({}): {spent:.2} of {:.0} baht.",
+            p.older.iter().map(|s| s.task.id).filter(|t| *t != id).collect::<std::collections::BTreeSet<_>>().len(),
             worst_request(price),
             month(),
             budget.per_month
@@ -251,6 +271,12 @@ mod native {
         let mut md = format!("# Practice on task {id}\n\nModel `{model}` at {url}, {runs} run(s) a side, cap {cap:.2} baht, {}.\n\n| Side | Passed | Runs | Mean cost (baht) | Refused |\n|---|---|---|---|---|\n", month());
         for t in &done.tried {
             md += &format!("| {} | {} | {} | {:.2} | {} |\n", t.side, t.passed(), t.target.len(), t.mean_cost(), t.refused.as_deref().unwrap_or(""));
+        }
+        for t in done.tried.iter().filter(|t| !t.older.is_empty()) {
+            md += &format!("\nOlder tasks with version {}:\n\n| Task | Passed | Runs | Saved runs passing |\n|---|---|---|---|\n", t.side);
+            for o in &t.older {
+                md += &format!("| {} | {} | {} | {} of {} |\n", o.task, o.passed(), o.after.len(), o.before.0, o.before.1);
+            }
         }
         md += &format!("\n{}\n\nTotal cost: {:.2} baht.\n", done.why, done.spent);
         if let Some(why) = &done.stopped {

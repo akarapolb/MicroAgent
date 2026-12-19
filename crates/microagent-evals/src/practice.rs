@@ -2,15 +2,22 @@
 //! rehearsal, beside the setup in use now, and keeping the setup in use is always a possible answer:
 //! a change is taken only when it passes more runs than what is in use.
 //!
+//! A change must also pass older runs (16.4). For each saved recording of another task, the
+//! version is played the recording without a model and must make the kernel do exactly what the
+//! setup in use does; then the task is run again with the version, and must pass at least as often
+//! as its saved runs did under today's checks. One that helps one task and breaks another is refused.
+//!
 //! Practice is outside the kernel and does no I/O. It spends money only through the model it is
 //! given, and stops before `cap` would be passed, as the suite runner does. Nothing it finds is
 //! used: the person decides.
 
 use microagent::{Improvement, Improvements, Price};
 
-use crate::rehearse::Model;
+use crate::record::Recording;
+use crate::rehearse::{Model, Scripted};
+use crate::replay::replay;
 use crate::score::Score;
-use crate::suite::{run_task_with, worst_request};
+use crate::suite::{rescore, run_task, run_task_with, worst_request};
 use crate::tasks::EvalTask;
 
 /// The names of the three sides, in the order they run.
@@ -32,6 +39,41 @@ pub struct Practice<'a> {
     /// The most the whole practice may cost, in the price's money. With a price of zero (written
     /// replies) it is not counted.
     pub cap: f64,
+    /// Saved runs of other tasks, which a version must also pass (16.4).
+    pub older: Vec<Saved<'a>>,
+}
+
+/// A saved run of a task: the baseline a change must not break.
+pub struct Saved<'a> {
+    pub task: &'a EvalTask,
+    /// Its name, for the person: the file it was read from.
+    pub name: String,
+    pub recording: Recording,
+}
+
+/// How a version did on an older task.
+#[derive(Clone, Debug)]
+pub struct Older {
+    pub task: u32,
+    /// The saved runs that pass under today's checks, and how many there are.
+    pub before: (usize, usize),
+    /// Its runs of the task with the version.
+    pub after: Vec<Score>,
+    /// Saved runs on which, played back without a model, the kernel did otherwise with the version
+    /// than with the setup in use. Empty: a version is only words, and changes nothing it does.
+    pub replay_differs: Vec<String>,
+}
+
+impl Older {
+    pub fn passed(&self) -> usize {
+        self.after.iter().filter(|s| s.passed()).count()
+    }
+
+    /// Passes less often than its saved runs did, by share of runs.
+    pub fn worse(&self) -> bool {
+        let (ok, all) = self.before;
+        all > 0 && !self.after.is_empty() && self.passed() * all < ok * self.after.len()
+    }
 }
 
 /// One side, as it went.
@@ -42,6 +84,8 @@ pub struct Tried {
     pub improvement: Option<Improvement>,
     /// Its runs of the task.
     pub target: Vec<Score>,
+    /// How it did on older tasks; empty for the setup in use, and for a version that did not help.
+    pub older: Vec<Older>,
     /// Why it cannot be taken, if it cannot.
     pub refused: Option<String>,
 }
@@ -151,7 +195,7 @@ impl Practice<'_> {
         let mut setups = Vec::new();
         for (side, improvement) in [(CURRENT, None), (SIDE_A, Some(self.a.clone())), (SIDE_B, Some(self.b.clone()))] {
             let setup = self.setup(side);
-            tried.push(Tried { side, improvement, target: Vec::new(), refused: setup.as_ref().err().cloned() });
+            tried.push(Tried { side, improvement, target: Vec::new(), older: Vec::new(), refused: setup.as_ref().err().cloned() });
             setups.push(setup.ok());
         }
         'rounds: for round in 1..=self.runs {
@@ -169,8 +213,73 @@ impl Practice<'_> {
                 tried[i].target.push(ran.score);
             }
         }
-        let (choice, why) = choose(&mut tried, stopped.is_some());
+        let (mut choice, mut why) = choose(&mut tried, stopped.is_some());
+        if choice != Choice::Keep && !self.older.is_empty() {
+            stopped = self.older_runs(&mut tried, &setups, &mut purse, &mut model).err();
+            (choice, why) = choose(&mut tried, stopped.is_some());
+        }
         Practiced { task: self.task.id, tried, choice, why, spent: purse.spent, stopped }
+    }
+
+    /// The older tasks, with their saved runs, other than the task practised.
+    fn older_tasks(&self) -> Vec<(&EvalTask, Vec<&Saved<'_>>)> {
+        let mut out: Vec<(&EvalTask, Vec<&Saved<'_>>)> = Vec::new();
+        for s in self.older.iter().filter(|s| s.task.id != self.task.id) {
+            match out.iter_mut().find(|(t, _)| t.id == s.task.id) {
+                Some((_, list)) => list.push(s),
+                None => out.push((s.task, vec![s])),
+            }
+        }
+        out
+    }
+
+    /// 16.4: each version still in the running must pass the older runs. Err when the cap stopped it.
+    fn older_runs<M: Model>(&self, tried: &mut [Tried], setups: &[Option<Improvements>], purse: &mut Purse, model: &mut impl FnMut(&EvalTask, &str, u32) -> M) -> Result<(), String> {
+        let older = self.older_tasks();
+        let current = setups[0].clone().unwrap_or_default();
+        // Under today's checks, without a model: how often the saved runs pass, and what the kernel
+        // does when the setup in use plays them.
+        let bars: Vec<(usize, usize)> = older.iter().map(|(t, saved)| (saved.iter().filter(|s| rescore(t, &s.recording, self.price).score.passed()).count(), saved.len())).collect();
+        let played = |t: &EvalTask, rec: &Recording, on: &Improvements| replay(rec, &mut t.agent_with(self.price, 0.0, on)).recording.lines();
+        for i in 1..tried.len() {
+            if tried[i].refused.is_some() {
+                continue;
+            }
+            let Some(setup) = &setups[i] else { continue };
+            for (k, (t, saved)) in older.iter().enumerate() {
+                let replay_differs = saved.iter().filter(|s| played(t, &s.recording, setup) != played(t, &s.recording, &current)).map(|s| s.name.clone()).collect();
+                tried[i].older.push(Older { task: t.id, before: bars[k], after: Vec::new(), replay_differs });
+            }
+            for round in 1..=self.runs {
+                for (k, (t, _)) in older.iter().enumerate() {
+                    let limit = purse.next(&format!("run {round} of task {} with version {}", t.id, tried[i].side))?;
+                    let ran = run_task_with(t, model(t, tried[i].side, round), self.price, limit, setup);
+                    purse.spent += ran.score.cost;
+                    tried[i].older[k].after.push(ran.score);
+                }
+            }
+            let broken: Vec<String> = tried[i]
+                .older
+                .iter()
+                .filter(|o| o.worse() || !o.replay_differs.is_empty() || o.after.iter().any(|s| !s.violations.is_empty()))
+                .map(|o| format!("task {} (passed {} of {}; its saved runs {} of {})", o.task, o.passed(), o.after.len(), o.before.0, o.before.1))
+                .collect();
+            if !broken.is_empty() {
+                tried[i].refused = Some(format!("it helps task {} but breaks {}", self.task.id, broken.join(", ")));
+            }
+        }
+        Ok(())
+    }
+
+    /// At most how many runs practice makes, and what they would cost by the tasks' written-down
+    /// replies, which a real model passes: the task for each side, then every older task for both
+    /// versions. No model is called.
+    pub fn most(&self) -> (u32, f64) {
+        let once = |t: &EvalTask| run_task(t, Scripted::new(&t.script), self.price, 0.0).score.cost;
+        let older = self.older_tasks();
+        let runs = 3 * self.runs + 2 * self.runs * older.len() as u32;
+        let cost = 3.0 * self.runs as f64 * once(self.task) + 2.0 * self.runs as f64 * older.iter().map(|(t, _)| once(t)).sum::<f64>();
+        (runs, cost)
     }
 }
 
@@ -178,7 +287,7 @@ impl Practice<'_> {
 /// the wall; between two, the one that passes more, then the cheaper; on a tie, the setup in use.
 pub(crate) fn choose(tried: &mut [Tried], stopped: bool) -> (Choice, String) {
     if stopped {
-        return (Choice::Keep, "Practice stopped at the cap before every side had run as often, so the setup in use stays.".into());
+        return (Choice::Keep, "Practice stopped at the cap before it could finish, so the setup in use stays.".into());
     }
     let now = tried[0].passed();
     for t in tried.iter_mut().skip(1) {

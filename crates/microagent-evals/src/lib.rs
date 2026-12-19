@@ -33,7 +33,7 @@ pub use record::{judged_json, level_name, marks_from, marks_json, output_from, o
 pub use redact::{Redactor, LEFT_OUT};
 pub use rehearse::{estimated, Model, Person, Rehearsal, Scripted, NEVER};
 pub use replay::{diff, replay, Player, Replayed};
-pub use practice::{Choice, Practice, Practiced, Tried, CURRENT, SIDE_A, SIDE_B};
+pub use practice::{Choice, Older, Practice, Practiced, Saved, Tried, CURRENT, SIDE_A, SIDE_B};
 pub use score::{check, cost, round2, Budget, Check, Score, Table};
 pub use side::{replay_side_by_side, run_side_by_side, run_suppliers, suppliers_agent, suppliers_checks, suppliers_world, Rounds, SideRun, SUPPLIERS};
 pub use suite::{rescore, run_suite, run_task, run_task_with, worst_request, Ran, Rescored};
