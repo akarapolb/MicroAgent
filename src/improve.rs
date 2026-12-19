@@ -39,6 +39,9 @@ pub const IMPROVEMENT_PREFIX: &str = "improvement:";
 pub const MAX_IMPROVEMENT_CHARS: usize = 4_000;
 
 /// The keys an improvement may have. Anything else is refused.
+/// The longest version an improvement may have.
+pub const MAX_VERSION: usize = 32;
+
 const KEYS: [&str; 6] = ["name", "version", "description", "instructions", "notes", "on"];
 
 /// Keys a plugin may have that would give an improvement more than words.
@@ -102,6 +105,12 @@ impl Improvement {
 
     /// Whether it can be used as it is: some words for the model, none hidden, not too long.
     pub fn check(&self) -> Result<(), ManifestError> {
+        // The version is shown to the model beside the words the person agreed to, and a new
+        // one needs no new yes: it may only be a version number.
+        let v = &self.version;
+        if v.is_empty() || v.len() > MAX_VERSION || !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
+            return Err(bad("version", &format!("must be 1 to {MAX_VERSION} letters, digits, dots, hyphens or plus signs, like 1.2.0: {v:?}")));
+        }
         if self.instructions.trim().is_empty() && self.notes.is_empty() {
             return Err(bad("", "has no instructions and no notes"));
         }
