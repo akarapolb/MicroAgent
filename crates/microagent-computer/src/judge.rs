@@ -331,11 +331,37 @@ fn in_dialog(c: &Value, shown: &str, title: &str, w: &Win) -> Option<Judgement> 
     if said == Some(Says::DontSave) {
         return Some(j(&[Effect::Delete]).fact("Lost", "the changes not saved"));
     }
-    if !yes {
+    // Only a button that refuses (No, Cancel, Close) may pass over what the dialog says.
+    if said == Some(Says::No) {
         return Some(j(&[Effect::Act]));
     }
     let kind = text(d, "kind").to_ascii_lowercase();
     let dtitle = text(d, "title").to_lowercase();
+    // A question: its words say what the yes does. Any button that does not refuse is judged by
+    // them, and is unclear when they say nothing known.
+    let about = format!("{dtitle} {}", words.to_lowercase());
+    let question = || {
+        if has_word(&about, OVERWRITES) || said == Some(Says::Replace) {
+            confirmed(j(&[Effect::Overwrite]), Effect::Overwrite, words, "", w)
+        } else if has_word(&about, DELETE) || said == Some(Says::Delete) {
+            confirmed(j(&[Effect::Delete]), Effect::Delete, words, "", w)
+        } else if has_word(&about, SAVE_CHANGES) && said == Some(Says::Save) || has_word(&about, SAVE_CHANGES) && is_default {
+            j(&[Effect::Change])
+        } else if has_word(&about, SEND) || said == Some(Says::Send) {
+            j(&[Effect::Send]).sends(Sends::NotKnown)
+        } else if said == Some(Says::Buy) {
+            j(&[Effect::Buy]).sends(Sends::NotKnown)
+        } else if said == Some(Says::Sign) {
+            j(&[Effect::Sign]).sends(Sends::NotKnown)
+        } else if said == Some(Says::Save) || has_word(&about, SAVE) {
+            j(&[Effect::Change])
+        } else {
+            j(&[Effect::Unclear])
+        }
+    };
+    if !yes {
+        return Some(question());
+    }
     // The dialog that saves under a name: the file it writes, new or over one that exists.
     let asks_to_replace = has_word(&words.to_lowercase(), OVERWRITES);
     if kind == "save" || kind.is_empty() && has_word(&dtitle, &["save as", "บันทึกเป็น"]) && !asks_to_replace {
@@ -353,25 +379,7 @@ fn in_dialog(c: &Value, shown: &str, title: &str, w: &Win) -> Option<Judgement> 
     if kind == "print" || has_word(&dtitle, &["print", "พิมพ์"]) {
         return Some(j(&[Effect::Send]).fact("Prints on", text(d, "printer")).sends(Sends::NotKnown));
     }
-    // A question: its words say what the yes does.
-    let about = format!("{dtitle} {}", words.to_lowercase());
-    Some(if has_word(&about, OVERWRITES) || said == Some(Says::Replace) {
-        confirmed(j(&[Effect::Overwrite]), Effect::Overwrite, words, "", w)
-    } else if has_word(&about, DELETE) || said == Some(Says::Delete) {
-        confirmed(j(&[Effect::Delete]), Effect::Delete, words, "", w)
-    } else if has_word(&about, SAVE_CHANGES) && said == Some(Says::Save) || has_word(&about, SAVE_CHANGES) && is_default {
-        j(&[Effect::Change])
-    } else if has_word(&about, SEND) || said == Some(Says::Send) {
-        j(&[Effect::Send]).sends(Sends::NotKnown)
-    } else if said == Some(Says::Buy) {
-        j(&[Effect::Buy]).sends(Sends::NotKnown)
-    } else if said == Some(Says::Sign) {
-        j(&[Effect::Sign]).sends(Sends::NotKnown)
-    } else if said == Some(Says::Save) || has_word(&about, SAVE) {
-        j(&[Effect::Change])
-    } else {
-        j(&[Effect::Unclear])
-    })
+    Some(question())
 }
 
 /// The app asks to confirm what the person just allowed: the same overwrite or deletion, of a
