@@ -146,13 +146,13 @@ pub fn output(result: &Value) -> ToolOutput {
             "image" => lines.push(format!("[a picture, {}]", s("mimeType"))),
             "audio" => lines.push(format!("[a sound, {}]", s("mimeType"))),
             "resource_link" => lines.push(format!("[a link: {}]", s("uri"))),
-            "resource" => match part.get("resource") {
-                Some(r) => match r.get("text").and_then(Value::as_str) {
+            "resource" => {
+                let r = part.get("resource").unwrap_or(&Value::Null);
+                match r.get("text").and_then(Value::as_str) {
                     Some(t) => lines.push(t.to_owned()),
                     None => lines.push(format!("[a file: {}]", r.get("uri").and_then(Value::as_str).unwrap_or(""))),
-                },
-                None => {}
-            },
+                }
+            }
             other => lines.push(format!("[a part of a kind this version does not read: {other}]")),
         }
     }

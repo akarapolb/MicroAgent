@@ -29,6 +29,18 @@ Browser use and plugins, natively, without the library doing any I/O. The design
   `Manifest::review` lists what the person agrees to at install and what an update adds;
   `Plugin::new` refuses a manifest that asks for more than the one agreed to. Every argument to a
   plugin counts as sent, and its results as outside and private.
+- **Plugins from others** (build part 12). `mcp::manifest` turns an MCP server's `initialize` and
+  `tools/list` pages into a `Manifest`; `mcp::call` and `mcp::output` carry a judged call to
+  `tools/call` and its answer back, with no I/O in the library. Every MCP tool's effect is
+  unclear, so it asks; a "read-only" hint is shown (`PluginTool::said`) but never trusted, and only
+  a stricter hint (destructive) is taken. Trust is checked by the host: it passes a `Trust`, and
+  `Publishers` gives a known publisher's ceiling only when its signature covers this very
+  manifest (`Manifest::signed_text`); anything else stays at `Ceiling::lowest()`. `Sandbox` is a
+  trait the host implements to run a plugin's code within `Limits`; `Plugin::run_in` runs only a
+  call the kernel judged as that plugin's. A plugin's answer is now outside and private however
+  it was marked. A tool's new words, or new code under the same name, need a new yes;
+  `Manifest::review_among` warns about names that copy or look like installed ones and words that
+  read like orders (`Review::warnings`); characters nobody can see refuse the manifest.
 - **Several agents side by side** (off unless the host gives `Agent::with_team(Team)`).
   `Agent::ready()` lists every step that is ready, and each answer finds its agent by its number.
   The first agent to change a place claims it; the person sees one ask at a time, naming its
