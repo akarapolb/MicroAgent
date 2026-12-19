@@ -72,7 +72,7 @@ pub use extension::{Context, Extension, Info, Proposed};
 pub use gate::{Answer, Effect, Ended, Fact, Grant, Judged, Judgement, Level, Marks, Origin, Private, Rules, Sends, Verdict};
 pub use marks::{normalize_address, site_of};
 pub use model::{Block, Call, Job, Message, Reply, Role, Span, Usage};
-pub use plugin::{Ceiling, Manifest, ManifestError, Plugin, PluginArg, PluginError, PluginTool, Review, MAX_PLUGIN_NAME, PLUGIN_PREFIX};
+pub use plugin::{Ceiling, Manifest, ManifestError, Plugin, PluginArg, PluginError, PluginTool, Publishers, Review, Trust, Trusted, MAX_PLUGIN_NAME, PLUGIN_PREFIX};
 pub use protocol::{Form, Move, NativeProtocol, Protocol, TextProtocol, PROPOSE_PLAN};
 pub use tool::{Arg, Kind, Policy, Risk, Tool, ToolCall, ToolOutput};
 pub use types::{AgentError, AgentId, Approval, HandOver, Input, Inspect, Reopen};

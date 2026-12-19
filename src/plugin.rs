@@ -232,6 +232,14 @@ impl Manifest {
         serde_json::json!({"name": self.name, "version": self.version, "description": self.description, "tools": tools, "skills": skills, "needs": self.needs})
     }
 
+    /// The text a publisher signs, and the host checks a signature against: the manifest as
+    /// JSON with its keys in order and no spaces, so the same manifest always gives the same text.
+    pub fn signed_text(&self) -> String {
+        let mut out = String::new();
+        canonical(&self.to_json(), &mut out);
+        out
+    }
+
     /// Its extension name: `plugin:<name>`.
     pub fn extension_name(&self) -> String {
         format!("{PLUGIN_PREFIX}{}", self.name)
@@ -313,6 +321,36 @@ impl Manifest {
             }
         }
         Review { first: false, more, other }
+    }
+}
+
+fn canonical(v: &Value, out: &mut String) {
+    match v {
+        Value::Object(o) => {
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String((*k).clone()).to_string());
+                out.push(':');
+                canonical(&o[*k], out);
+            }
+            out.push('}');
+        }
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical(x, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
     }
 }
 
@@ -442,6 +480,66 @@ impl Ceiling {
 
     pub fn effects(&self) -> &[Effect] {
         &self.effects
+    }
+}
+
+/// What the host found when it checked a plugin's signature. The library checks no signature and
+/// holds no keys: the host does, with whatever scheme it trusts, and passes the result in. A
+/// manifest that says it is signed or trusted is not believed; only this counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// No signature, or the host did not check one.
+    Unknown,
+    /// The host checked a signature by `by` over exactly `text`, which must be the manifest's
+    /// [`Manifest::signed_text`]: a manifest changed after it was signed is not covered.
+    Signed { by: String, text: String },
+    /// There was a signature, and it did not hold. Why, for the person.
+    Failed(String),
+}
+
+/// The publishers this app trusts, each with the ceiling the host gives its plugins. Set by the
+/// host, never by a plugin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Publishers {
+    known: Vec<(String, Ceiling)>,
+}
+
+/// A plugin's standing in this app: the ceiling to install it under, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Trusted {
+    pub ceiling: Ceiling,
+    /// The publisher, when a signature by one this app trusts covers the manifest.
+    pub by: Option<String>,
+    /// Why, in one sentence for the person.
+    pub why: String,
+}
+
+impl Publishers {
+    pub fn new() -> Publishers {
+        Publishers::default()
+    }
+
+    /// Trusts plugins signed by `by` up to `ceiling`.
+    pub fn trust(mut self, by: &str, ceiling: Ceiling) -> Publishers {
+        self.known.retain(|(b, _)| b != by);
+        self.known.push((by.to_owned(), ceiling));
+        self
+    }
+
+    /// The ceiling for this manifest, given what the host found about its signature. Anything
+    /// short of a signature by a known publisher over this very manifest gets [`Ceiling::lowest`].
+    pub fn ceiling(&self, manifest: &Manifest, trust: &Trust) -> Trusted {
+        let lowest = |why: String| Trusted { ceiling: Ceiling::lowest(), by: None, why };
+        match trust {
+            Trust::Unknown => lowest(format!("The plugin {} is not signed by anyone this app knows, so it may only look.", manifest.name)),
+            Trust::Failed(why) => lowest(format!("The signature of the plugin {} did not hold ({why}), so it may only look.", manifest.name)),
+            Trust::Signed { by, text } => match self.known.iter().find(|(b, _)| b == by) {
+                None => lowest(format!("The plugin {} is signed by {by}, whom this app does not know, so it may only look.", manifest.name)),
+                Some(_) if *text != manifest.signed_text() => lowest(format!("The plugin {} was changed after {by} signed it, so it may only look.", manifest.name)),
+                Some((_, ceiling)) => Trusted { ceiling: ceiling.clone(), by: Some(by.clone()), why: format!("The plugin {} is signed by {by}.", manifest.name) },
+            },
+        }
     }
 }
 
