@@ -126,6 +126,9 @@ fn text_of(t: &str, what: &str) -> Result<(), String> {
     if t.is_empty() || t.chars().count() > MAX_TEXT {
         return Err(format!("{what} must be 1 to {MAX_TEXT} characters"));
     }
+    if t.contains(['\r', '\n']) {
+        return Err(format!("{what} has a line break, which would press Enter: type one line, then press enter with computer_key, which is judged on its own"));
+    }
     if has_placeholder(t) {
         return Err(format!("{what} has a placeholder like [EMAIL_1]; never type one"));
     }

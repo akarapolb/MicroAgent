@@ -200,7 +200,7 @@ impl Computer {
 
     /// Whether the agent may only look at this app.
     pub fn looks_only(&self, app: &str) -> bool {
-        apps::is_browser(app) || self.view_only.contains(&apps::plain(app))
+        apps::is_browser(app) || apps::is_terminal(app) || self.view_only.contains(&apps::plain(app))
     }
 }
 
@@ -244,7 +244,13 @@ impl Extension for Computer {
             return Verdict::new(Level::Refuse, &why);
         }
         if self.looks_only(app) && !call.judgement.only_looks() {
-            let why = if apps::is_browser(app) { "it is a browser: the agent only looks at it. Use the browser's own tools for a web page" } else { "the person allowed the agent only to look at it" };
+            let why = if apps::is_browser(app) {
+                "it is a browser: the agent only looks at it. Use the browser's own tools for a web page"
+            } else if apps::is_terminal(app) {
+                "it is a terminal or a shell: what is typed there runs. Use the terminal's own tools"
+            } else {
+                "the person allowed the agent only to look at it"
+            };
             return Verdict::new(Level::Refuse, &format!("{app} is view only: {why}"));
         }
         // While a dialog is open, the app answers nothing else: a click behind it would land on

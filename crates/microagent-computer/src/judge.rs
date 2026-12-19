@@ -3,7 +3,7 @@
 use microagent::{Effect, Judgement, Proposed, Sends};
 use serde_json::Value;
 
-use crate::fields;
+use crate::{apps, fields};
 use crate::words::{says, Says, DELETE, SAVE, SEND};
 use crate::{app_place, Confirm};
 use microagent_browser::has_word;
@@ -256,6 +256,13 @@ fn key(control: Option<&Value>, k: &str, w: &Win) -> Judgement {
                 "listitem" | "treeitem" | "dataitem" if k == "enter" && !edits_text(control, w.facts) => return click(c, "Open", w).fact("Key", k),
                 _ => {}
             }
+        }
+        // Enter in a box sends what is in it in a messenger, and may run or submit it elsewhere.
+        if k == "enter" && control.is_some_and(|c| matches!(text(c, "role"), "edit" | "document" | "text" | "combobox" | "pane" | "group" | "custom" | "")) && !apps::enter_edits(&w.app) {
+            if apps::is_messenger(&w.app) {
+                return at(w.judgement(&format!("Press enter in {}: sends what was typed", w.app), &[Effect::Send]).fact("Key", k).sends(Sends::NotKnown));
+            }
+            return at(w.judgement(&title, &[Effect::Unclear]).fact("Key", k));
         }
         return at(w.judgement(&title, &[if control.is_some() { Effect::Act } else { Effect::Unclear }]).fact("Key", k));
     }
