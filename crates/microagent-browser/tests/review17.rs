@@ -8,6 +8,21 @@ fn effects(j: &Judged) -> Vec<Effect> {
     j.judgement.effects.clone()
 }
 
+fn typed(el: Value, enter: bool) -> Judged {
+    judge_once("browser_type", json!({"element": "e2", "text": "see you at 5", "enter": enter}), json!({"page": "https://chat.test/room", "element": el}), "Chat at https://chat.test").unwrap()
+}
+
+/// B1: Enter in a chat or mail box with no form sends the message; only a driver that knows Enter
+/// does not send there makes it an ordinary act.
+#[test]
+fn b1_enter_in_a_box_with_no_form_sends() {
+    let compose = json!({"id": "e2", "role": "textbox", "label": "Type a message", "contenteditable": true});
+    assert_eq!(effects(&typed(compose.clone(), true)), [Effect::Send]);
+    assert_eq!(effects(&typed(compose, false)), [Effect::Act], "typing alone only acts on the box");
+    let notes = json!({"id": "e2", "role": "textbox", "label": "Notes", "enterSends": false});
+    assert_eq!(effects(&typed(notes, true)), [Effect::Act]);
+}
+
 fn click(label: &str, role: &str) -> Judged {
     judge_once("browser_click", json!({"element": "e1"}), json!({"page": "https://bank.test/transfer", "element": {"id": "e1", "role": role, "label": label}}), "Look at https://bank.test/transfer").unwrap()
 }

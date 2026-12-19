@@ -315,8 +315,10 @@ fn type_in(el: &Value, a: &Value, page: &Page) -> Judgement {
         return page.judgement(&format!("Fill in \"{label}\""), &[Effect::Secret]).fact("Field", label).fact("Kind", kind).secret(&[label]);
     }
     let enter = flag(a, "enter");
-    // Enter in a form, or in a search box, sends what was typed to the site.
-    let sends_form = enter && (flag(el, "inForm") || is_search(el));
+    // Enter sends what was typed to the site: in a form, a search box, or a chat or mail box that
+    // has no form at all. Only a driver that knows Enter does not send here (`enterSends: false`)
+    // makes it an ordinary act.
+    let sends_form = enter && (flag(el, "inForm") || is_search(el) || el["enterSends"].as_bool() != Some(false));
     let title = if enter { format!("Type into \"{label}\" and press Enter") } else { format!("Type into \"{label}\"") };
     let effect = if sends_form { Effect::Send } else { Effect::Act };
     page.judgement(&title, &[effect]).fact("Box", label).fact("Text", typed).sends(Sends::Text(typed.to_owned()))
