@@ -84,3 +84,27 @@ fn t7_powershell_curly_quotes_and_long_dashes_are_read_as_powershell_does() {
         assert!(assess(c, Shell::PowerShell).effects.contains(&Effect::Overwrite), "{c}");
     }
 }
+
+#[test]
+fn t8_new_item_f_and_git_case_and_shortened_options() {
+    assert!(assess("New-Item notes.txt -f", Shell::PowerShell).effects.contains(&Effect::Overwrite));
+    for (c, e) in [
+        ("git branch -M main", Effect::Overwrite),
+        ("git switch -C main", Effect::Overwrite),
+        ("git checkout -B main", Effect::Overwrite),
+        ("git branch --dele x", Effect::Delete),
+        ("git tag --del v1", Effect::Delete),
+        ("git reset --har", Effect::Overwrite),
+        ("git push --forc", Effect::Overwrite),
+        ("git checkout src/app.rs", Effect::Overwrite),
+        ("git checkout main src", Effect::Overwrite),
+        ("git checkout -- x", Effect::Overwrite),
+    ] {
+        let f = assess(c, Shell::Posix);
+        assert!(f.effects.contains(&e), "{c}: {:?}", f.effects);
+    }
+    for c in ["git checkout main", "git checkout -b topic", "git branch -m old new", "git branch -c a b"] {
+        let f = assess(c, Shell::Posix);
+        assert!(!f.effects.iter().any(|e| matches!(e, Effect::Overwrite | Effect::Delete)), "{c}: {:?}", f.effects);
+    }
+}

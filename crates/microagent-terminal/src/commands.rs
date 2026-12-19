@@ -457,6 +457,11 @@ fn long(args: &[Word], full: &str, min: usize) -> bool {
     })
 }
 
+/// One of these words exactly, case counting: git's `-D` is not its `-d`.
+fn has_cs(args: &[Word], any: &[&str]) -> bool {
+    args.iter().any(|a| any.contains(&a.text.as_str()))
+}
+
 /// A short flag in a cluster, like the `f` in `-rf`.
 fn short(args: &[Word], flag: char) -> bool {
     args.iter().any(|a| a.text.starts_with('-') && !a.text.starts_with("--") && a.text.len() > 1 && a.text[1..].chars().all(|c| c.is_ascii_alphanumeric()) && a.text[1..].contains(flag))
@@ -1207,11 +1212,11 @@ fn git(args: &[Word]) -> Class {
             }
         }
         "branch" => {
-            if has(rest, &["-d", "-D", "--delete"]) || short(rest, 'd') || short(rest, 'D') {
+            if short(rest, 'd') || short(rest, 'D') || long(rest, "--delete", 4) {
                 Class::of(&[Delete])
-            } else if has(rest, &["-f", "--force", "-M", "-C"]) {
+            } else if short(rest, 'f') || short(rest, 'M') || short(rest, 'C') || long(rest, "--force", 4) {
                 Class::of(&[Overwrite])
-            } else if has(rest, &["-m", "-c", "--move", "--copy", "-u", "--unset-upstream", "--edit-description"]) || has_start(rest, &["--set-upstream-to"]) {
+            } else if short(rest, 'm') || short(rest, 'c') || short(rest, 'u') || ["--move", "--copy", "--unset-upstream", "--edit-description", "--set-upstream-to", "--track", "--no-track"].iter().any(|o| long(rest, o, 4)) {
                 Class::of(&[Change])
             } else if !rpos.is_empty() && !has(rest, &["--list", "-l", "--contains", "--merged", "--no-merged", "--points-at"]) {
                 Class::of(&[Make])
@@ -1220,13 +1225,13 @@ fn git(args: &[Word]) -> Class {
             }
         }
         "tag" => {
-            if has(rest, &["-d", "--delete"]) {
+            if short(rest, 'd') || long(rest, "--delete", 4) {
                 Class::of(&[Delete])
-            } else if rpos.is_empty() || has(rest, &["-l", "--list", "--contains", "--points-at"]) {
+            } else if rpos.is_empty() || has_cs(rest, &["-l"]) || ["--list", "--contains", "--points-at"].iter().any(|o| long(rest, o, 4)) {
                 Class::look()
-            } else if has(rest, &["-f", "--force"]) {
+            } else if short(rest, 'f') || long(rest, "--force", 4) {
                 Class::of(&[Overwrite])
-            } else if has(rest, &["-s", "--sign", "-u"]) || has_start(rest, &["--local-user"]) {
+            } else if short(rest, 's') || short(rest, 'u') || long(rest, "--sign", 4) || long(rest, "--local-user", 4) {
                 Class::of(&[Make, Sign])
             } else {
                 Class::of(&[Make])
@@ -1255,12 +1260,16 @@ fn git(args: &[Word]) -> Class {
         "add" | "commit" | "merge" | "rebase" | "cherry-pick" | "revert" | "mv" | "apply" | "am" | "notes" | "bisect" | "submodule" | "gc" | "repack" | "maintenance" | "sparse-checkout" | "lfs" => Class::of(&[Change]),
         "pull" => Class::of(&[Change, Act]),
         "fetch" => Class::of(&[Act]),
-        "switch" if has(rest, &["-f", "--force", "--discard-changes", "-C", "--force-create"]) => Class::of(&[Overwrite]),
+        "switch" if short(rest, 'f') || short(rest, 'C') || ["--force", "--discard-changes", "--force-create"].iter().any(|o| long(rest, o, 4)) => Class::of(&[Overwrite]),
         "switch" => Class::of(&[Change]),
-        "checkout" if has(rest, &["-f", "--force", "--", ".", "-B", "--ours", "--theirs", "-p", "--patch"]) => Class::of(&[Overwrite]),
-        "checkout" => Class::of(&[Change]),
+        "checkout" if has_cs(rest, &["--", "."]) || short(rest, 'f') || short(rest, 'B') || short(rest, 'p') || ["--force", "--ours", "--theirs", "--patch", "--pathspec-from-file", "--overlay"].iter().any(|o| long(rest, o, 4)) => Class::of(&[Overwrite]),
+        // A new branch, or one branch by a plain name, keeps the edits. Anything else may be
+        // files, whose edits it throws away: `git checkout src/app.rs`.
+        "checkout" if short(rest, 'b') || long(rest, "--orphan", 4) => Class::of(&[Change]),
+        "checkout" if rpos.len() <= 1 && rpos.iter().all(|r| r == "-" || !r.contains(['.', '/', '\\', '*', '?', '[', ':'])) => Class::of(&[Change]),
+        "checkout" => Class::of(&[Overwrite]),
         "restore" => Class::of(&[Overwrite]),
-        "reset" if has(rest, &["--hard", "--keep", "--merge"]) => Class::of(&[Overwrite]),
+        "reset" if ["--hard", "--keep", "--merge"].iter().any(|o| long(rest, o, 4)) => Class::of(&[Overwrite]),
         "reset" => Class::of(&[Change]),
         "init" | "clone" | "format-patch" | "bundle" => Class::of(&[Make]),
         "archive" if has_start(rest, &["-o", "--output"]) => Class::of(&[Overwrite]),
@@ -1269,10 +1278,10 @@ fn git(args: &[Word]) -> Class {
         "clean" | "rm" | "prune" => Class::of(&[Delete]),
         "push" => {
             let mut c = Class::of(&[Send]);
-            if has_start(rest, &["-f", "--force", "--mirror", "--prune"]) || rpos.iter().any(|r| r.starts_with('+')) {
+            if short(rest, 'f') || ["--force", "--force-with-lease", "--force-if-includes", "--mirror", "--prune"].iter().any(|o| long(rest, o, 4)) || rpos.iter().any(|r| r.starts_with('+')) {
                 c.add(Overwrite);
             }
-            if has(rest, &["-d", "--delete"]) || rpos.iter().any(|r| r.starts_with(':')) {
+            if short(rest, 'd') || long(rest, "--delete", 4) || long(rest, "--mirror", 4) || rpos.iter().any(|r| r.starts_with(':')) {
                 c.add(Delete);
             }
             c
@@ -1484,7 +1493,7 @@ fn ps_cmdlet(name: &str, args: &[Word], depth: u32, f: &mut Found) -> Option<Cla
         "copy-item" => Class::of(&[Overwrite]),
         "move-item" if p("force", 1) => Class::of(&[Change, Overwrite]),
         "move-item" | "rename-item" => Class::of(&[Change]),
-        "new-item" if p("force", 2) => Class::of(&[Overwrite]),
+        "new-item" if p("force", 1) => Class::of(&[Overwrite]),
         "new-item" | "new-temporaryfile" => Class::of(&[Make]),
         "set-variable" | "new-variable" | "set-alias" | "new-alias" | "import-alias" => Class::unclear().every(ENV),
         "set-location" | "push-location" | "pop-location" | "set-strictmode" | "set-psdebug" | "start-sleep" | "wait-job" | "receive-job" | "wait-process" | "wait-event" => Class::look(),
