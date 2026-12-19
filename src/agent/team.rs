@@ -539,6 +539,7 @@ impl Agent {
             child.crowd.side = Some(name.clone());
             self.lend(&mut child);
             let mut child = Agent::fill(child, &t["agent"]).map_err(AgentError::BadSnapshot)?;
+            child.check_host_call();
             if !sealed {
                 child.unseal();
             }

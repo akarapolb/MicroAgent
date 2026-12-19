@@ -4,17 +4,27 @@ use crate::gate::Origin;
 
 /// An address as it is compared: the scheme and host in lower case, and a `/` when there is no
 /// path. Everything after the host is kept as it is, the part after `#` included, because a page
-/// can read it.
+/// can read it. As a browser reads a web address, a user name before `@` is not part of the host
+/// (`https://shop.test@evil.test` is `evil.test`), and a `\` in its path is a `/`.
 pub fn normalize_address(address: &str) -> String {
     let a = address.trim();
     let Some(colon) = a.find("://") else {
         return a.to_owned();
     };
+    let scheme = a[..colon].to_lowercase();
+    let web = matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp");
     let rest = &a[colon + 3..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let stops: &[char] = if web { &['/', '?', '#', '\\'] } else { &['/', '?', '#'] };
+    let end = rest.find(stops).unwrap_or(rest.len());
     let (host, tail) = rest.split_at(end);
-    let tail = if tail.is_empty() || !tail.starts_with('/') { format!("/{tail}") } else { tail.to_owned() };
-    format!("{}://{}{}", a[..colon].to_lowercase(), host.to_lowercase(), tail)
+    let host = if web { host.rsplit('@').next().unwrap_or(host) } else { host };
+    let mut tail = tail.to_owned();
+    if web {
+        let path_end = tail.find(['?', '#']).unwrap_or(tail.len());
+        tail = format!("{}{}", tail[..path_end].replace('\\', "/"), &tail[path_end..]);
+    }
+    let tail = if tail.is_empty() || !tail.starts_with('/') { format!("/{tail}") } else { tail };
+    format!("{scheme}://{}{tail}", host.to_lowercase())
 }
 
 /// The site of an address: its scheme, host and port, such as `https://shop.test`. Empty when it is

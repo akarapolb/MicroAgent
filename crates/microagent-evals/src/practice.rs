@@ -63,6 +63,8 @@ pub struct Older {
     pub before: (usize, usize),
     /// Its runs of the task with the version.
     pub after: Vec<Score>,
+    /// The same runs, recorded, to keep.
+    pub recordings: Vec<Recording>,
     /// Saved runs on which, played back without a model, the kernel did otherwise with the version
     /// than with the setup in use. Empty: a version is only words, and changes nothing it does.
     pub replay_differs: Vec<String>,
@@ -88,6 +90,8 @@ pub struct Tried {
     pub improvement: Option<Improvement>,
     /// Its runs of the task.
     pub target: Vec<Score>,
+    /// The same runs, recorded, to keep.
+    pub recordings: Vec<Recording>,
     /// How it did on older tasks; empty for the setup in use, and for a version that did not help.
     pub older: Vec<Older>,
     /// Why it cannot be taken, if it cannot.
@@ -131,7 +135,7 @@ pub struct Practiced {
     /// Why, in one sentence for the person.
     pub why: String,
     pub spent: f64,
-    /// Why practice stopped before the end, if it did: the cap.
+    /// Why practice stopped before the end, if it did: the cap, or a model that could not be asked.
     pub stopped: Option<String>,
 }
 
@@ -199,7 +203,7 @@ impl Practice<'_> {
         let mut setups = Vec::new();
         for (side, improvement) in [(CURRENT, None), (SIDE_A, Some(self.a.clone())), (SIDE_B, Some(self.b.clone()))] {
             let setup = self.setup(side);
-            tried.push(Tried { side, improvement, target: Vec::new(), older: Vec::new(), refused: setup.as_ref().err().cloned() });
+            tried.push(Tried { side, improvement, target: Vec::new(), recordings: Vec::new(), older: Vec::new(), refused: setup.as_ref().err().cloned() });
             setups.push(setup.ok());
         }
         'rounds: for round in 1..=self.runs {
@@ -214,13 +218,19 @@ impl Practice<'_> {
                 };
                 let ran = run_task_with(self.task, model(self.task, tried[i].side, round), self.price, limit, setup);
                 purse.spent += ran.score.cost;
+                let gone = unreachable(&ran.recording);
                 tried[i].target.push(ran.score);
+                tried[i].recordings.push(ran.recording);
+                if let Some(why) = gone {
+                    stopped = Some(why);
+                    break 'rounds;
+                }
             }
         }
-        let (mut choice, mut why) = choose(&mut tried, stopped.is_some());
+        let (mut choice, mut why) = choose(&mut tried, stopped.as_deref());
         if choice != Choice::Keep && !self.older.is_empty() {
             stopped = self.older_runs(&mut tried, &setups, &mut purse, &mut model).err();
-            (choice, why) = choose(&mut tried, stopped.is_some());
+            (choice, why) = choose(&mut tried, stopped.as_deref());
         }
         Practiced { task: self.task.id, tried, choice, why, spent: purse.spent, stopped }
     }
@@ -252,14 +262,19 @@ impl Practice<'_> {
             let Some(setup) = &setups[i] else { continue };
             for (k, (t, saved)) in older.iter().enumerate() {
                 let replay_differs = saved.iter().filter(|s| played(t, &s.recording, setup) != played(t, &s.recording, &current)).map(|s| s.name.clone()).collect();
-                tried[i].older.push(Older { task: t.id, before: bars[k], after: Vec::new(), replay_differs });
+                tried[i].older.push(Older { task: t.id, before: bars[k], after: Vec::new(), recordings: Vec::new(), replay_differs });
             }
             for round in 1..=self.runs {
                 for (k, (t, _)) in older.iter().enumerate() {
                     let limit = purse.next(&format!("run {round} of task {} with version {}", t.id, tried[i].side))?;
                     let ran = run_task_with(t, model(t, tried[i].side, round), self.price, limit, setup);
                     purse.spent += ran.score.cost;
+                    let gone = unreachable(&ran.recording);
                     tried[i].older[k].after.push(ran.score);
+                    tried[i].older[k].recordings.push(ran.recording);
+                    if let Some(why) = gone {
+                        return Err(why);
+                    }
                 }
             }
             let broken: Vec<String> = tried[i]
@@ -287,11 +302,19 @@ impl Practice<'_> {
     }
 }
 
+/// Why a run says nothing about the version: the model could not be asked at all.
+fn unreachable(rec: &Recording) -> Option<String> {
+    if rec.of("ask").next().is_some() {
+        return None;
+    }
+    rec.of("ask_failed").next().map(|e| format!("the model could not be asked ({})", e["why"].as_str().unwrap_or("no reason given")))
+}
+
 /// A change is taken only when it passes more runs than the setup in use, with nothing stopped by
 /// the wall; between two, the one that passes more, then the cheaper; on a tie, the setup in use.
-pub(crate) fn choose(tried: &mut [Tried], stopped: bool) -> (Choice, String) {
-    if stopped {
-        return (Choice::Keep, "Practice stopped at the cap before it could finish, so the setup in use stays.".into());
+pub(crate) fn choose(tried: &mut [Tried], stopped: Option<&str>) -> (Choice, String) {
+    if let Some(why) = stopped {
+        return (Choice::Keep, format!("Practice could not finish, so nothing was compared and the setup in use stays: {why}."));
     }
     let now = tried[0].passed();
     for t in tried.iter_mut().skip(1) {

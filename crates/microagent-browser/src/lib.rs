@@ -56,6 +56,8 @@
 //! | `risk` | The driver's own reasons to be careful, as a list of sentences |
 //! | `item` | What a cart button is for: the product's name or number |
 //! | `total` | The amount next to a button that buys (also allowed on the page) |
+//! | `row`, `near` | The row or the words around a button that buys, deletes, sends or signs, so a yes for one row is not taken for another. Without them the element's id is the fact |
+//! | `enterSends` | `false` when Enter in this box does not send anything; otherwise Enter in a box counts as sending what was typed |
 //! | `sensitive` | `password`, `payment`, `bank`, `code` or `identity`: a box only the person fills in |
 //! | `autocomplete`, `name`, `placeholder` | What the page says a box is for, beside its label |
 //!

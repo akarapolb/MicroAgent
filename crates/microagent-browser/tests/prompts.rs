@@ -18,7 +18,7 @@ fn a_dialog_is_answered_first_and_by_its_words() {
     let cart = page(
         "Cart: 3 items.",
         vec![
-            el("e1", json!({"role": "button", "label": "Empty"}), Does::Dialog(json!({"kind": "confirm", "text": "Delete all 3 items from your cart?"}))),
+            el("e1", json!({"role": "button", "label": "Edit cart"}), Does::Dialog(json!({"kind": "confirm", "text": "Delete all 3 items from your cart?"}))),
             el("e2", json!({"role": "link", "label": "Home", "href": "/"}), Does::Go("https://shop.test/".into())),
         ],
     );

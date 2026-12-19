@@ -95,8 +95,10 @@ pub enum Level {
     Refuse,
 }
 
-/// A level with the reason for it, in one sentence the person or the model can read.
+/// A level with the reason for it, in one sentence the person or the model can read. Made with
+/// [`Verdict::new`] or [`Verdict::free`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Verdict {
     pub level: Level,
     pub why: String,
@@ -129,8 +131,10 @@ pub struct Fact {
     pub value: String,
 }
 
-/// What a call carries out to its place.
+/// What a call carries out to its place. More kinds may come; the kernel treats any it does not
+/// know as [`Sends::NotKnown`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Sends {
     Nothing,
     /// This text, exactly: what is typed, or an address.
@@ -253,6 +257,9 @@ pub struct Grant {
     /// Only `Act`, `Make`, `Change` or `Unclear`.
     pub effects: Vec<Effect>,
     pub always: bool,
+    /// The one tool it covers, or empty for any tool of the extension. A permission for `Unclear`
+    /// covers only the tool it was given for: nobody can say what another unclear call does.
+    pub tool: String,
 }
 
 impl Grant {
@@ -260,13 +267,20 @@ impl Grant {
     /// `Change` and `Unclear` are dropped, since no permission may cover them.
     pub fn new(extension: &str, place: &str, effects: &[Effect], always: bool) -> Grant {
         let effects = effects.iter().copied().filter(|e| matches!(e, Effect::Act | Effect::Make | Effect::Change | Effect::Unclear)).collect();
-        Grant { extension: extension.to_owned(), place: place.to_owned(), effects, always }
+        Grant { extension: extension.to_owned(), place: place.to_owned(), effects, always, tool: String::new() }
+    }
+
+    /// The same permission, for this one tool only.
+    pub fn for_tool(mut self, tool: &str) -> Grant {
+        self.tool = tool.to_owned();
+        self
     }
 
     /// Whether this permission covers every effect of the call, other than looking.
     pub(crate) fn covers(&self, judged: &Judged) -> bool {
         let acting = judged.judgement.acting();
-        !self.place.is_empty() && self.extension == judged.extension && self.place == judged.judgement.place && !acting.is_empty() && acting.iter().all(|e| self.effects.contains(e))
+        let tool_ok = if acting.contains(&Effect::Unclear) { !self.tool.is_empty() && self.tool == judged.tool } else { self.tool.is_empty() || self.tool == judged.tool };
+        !self.place.is_empty() && self.extension == judged.extension && self.place == judged.judgement.place && !acting.is_empty() && acting.iter().all(|e| self.effects.contains(e)) && tool_ok
     }
 }
 
@@ -307,8 +321,10 @@ pub enum Private {
     Yes,
 }
 
-/// Where text came from. Marks only add up, for the whole conversation.
+/// Where text came from. Marks only add up, for the whole conversation. Made with
+/// [`Marks::none`], [`Marks::outside`], [`Marks::private`], [`Marks::both`] or [`Marks::private_to`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Marks {
     /// It came from outside: a page, a mail, a plugin. It may carry instructions.
     pub outside: bool,
@@ -366,8 +382,10 @@ impl Marks {
     }
 }
 
-/// Where an address came from, for an extension to judge opening it.
+/// Where an address came from, for an extension to judge opening it. More kinds may come: judge
+/// one you do not know as [`Origin::Unknown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Origin {
     /// In the person's words, or in a result the host marked as a search.
     Given,
@@ -473,7 +491,10 @@ pub(crate) fn data_rule(j: &Judgement, marks: &Marks, rules: &Rules, plugin: boo
         (Sends::Nothing, true) => Sends::NotKnown,
         (s, _) => s.clone(),
     };
-    if sends == Sends::Nothing || !marks.private_beyond(&j.place) {
+    // A plugin's place is what its manifest says, so it cannot make private text its own: for a
+    // plugin, anything private read counts as beyond its place.
+    let beyond = if plugin { marks.private != Private::No } else { marks.private_beyond(&j.place) };
+    if sends == Sends::Nothing || !beyond {
         return None;
     }
     let place = if j.place.is_empty() { "another place" } else { j.place.as_str() };
@@ -594,8 +615,28 @@ pub(crate) fn judgement_from(v: &Value) -> Judgement {
 pub(crate) fn judged_json(j: &Judged) -> Value {
     serde_json::json!({
         "extension": j.extension, "tool": j.tool, "judgement": judgement_json(&j.judgement),
-        "inspected": j.inspected, "level": level_name(j.verdict.level), "why": j.verdict.why,
+        "inspected": without_pictures(&j.inspected), "level": level_name(j.verdict.level), "why": j.verdict.why,
     })
+}
+
+/// What a driver's facts are kept as: a picture, or any other long run of encoded data, a driver
+/// put in them is left out, so the library never stores one in a snapshot.
+pub(crate) const LEFT_OUT: &str = "(left out: a picture or other encoded data, which the library never stores)";
+
+pub(crate) fn without_pictures(v: &Value) -> Value {
+    match v {
+        Value::String(s) => {
+            let encoded = s.len() > 1024 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_' | b'\n' | b'\r'));
+            if s.starts_with("data:") || encoded {
+                Value::String(LEFT_OUT.into())
+            } else {
+                v.clone()
+            }
+        }
+        Value::Array(a) => Value::Array(a.iter().map(without_pictures).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), without_pictures(x))).collect()),
+        _ => v.clone(),
+    }
 }
 
 pub(crate) fn judged_from(v: &Value) -> Judged {
@@ -628,11 +669,15 @@ pub(crate) fn marks_from(v: &Value) -> Marks {
 }
 
 pub(crate) fn grant_json(g: &Grant) -> Value {
-    serde_json::json!({"extension": g.extension, "place": g.place, "effects": effects_json(&g.effects), "always": g.always})
+    let mut v = serde_json::json!({"extension": g.extension, "place": g.place, "effects": effects_json(&g.effects), "always": g.always});
+    if !g.tool.is_empty() {
+        v["tool"] = serde_json::json!(g.tool);
+    }
+    v
 }
 
 pub(crate) fn grant_from(v: &Value) -> Grant {
-    Grant::new(v["extension"].as_str().unwrap_or(""), v["place"].as_str().unwrap_or(""), &effects_from(&v["effects"]), v["always"].as_bool().unwrap_or(false))
+    Grant::new(v["extension"].as_str().unwrap_or(""), v["place"].as_str().unwrap_or(""), &effects_from(&v["effects"]), v["always"].as_bool().unwrap_or(false)).for_tool(v["tool"].as_str().unwrap_or(""))
 }
 
 #[cfg(test)]

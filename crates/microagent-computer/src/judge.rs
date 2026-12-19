@@ -3,7 +3,7 @@
 use microagent::{Effect, Judgement, Proposed, Sends};
 use serde_json::Value;
 
-use crate::fields;
+use crate::{apps, fields};
 use crate::words::{says, Says, DELETE, SAVE, SEND};
 use crate::{app_place, Confirm};
 use microagent_browser::has_word;
@@ -31,7 +31,17 @@ impl Win<'_> {
 }
 
 /// Programs a double-click or Enter would start: nobody can say what they do.
-const RUNS: &[&str] = &["exe", "bat", "cmd", "com", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "scr", "pif", "lnk", "hta", "cpl", "reg", "jar", "appref-ms", "application"];
+const RUNS: &[&str] = &[
+    "exe", "bat", "cmd", "com", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "scr", "pif", "lnk", "url", "website", "hta", "cpl", "reg", "jar", "appref-ms", "application", "chm", "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "iso", "img", "vhd", "vhdx", "py", "pyw", "sh", "settingcontent-ms", "library-ms", "search-ms", "scf", "inf", "msc", "gadget", "diagcab", "rdp",
+];
+
+/// Whether a double-click in Explorer opens something nobody can name: a name with no extension
+/// (Explorer hides the known ones) that the driver does not call a folder.
+fn hidden_kind(c: &Value, w: &Win) -> bool {
+    let name = [text(c, "path"), text(c, "name")].into_iter().find(|p| !p.is_empty()).unwrap_or("");
+    let folder = c["folder"].as_bool() == Some(true) || matches!(text(c, "kind"), "folder" | "drive") || text(c, "role") == "treeitem";
+    w.app == "explorer" && !name.is_empty() && !base(name).contains('.') && !folder
+}
 
 /// Whether a control is a file that would run as a program.
 pub(crate) fn runs(c: &Value) -> bool {
@@ -167,6 +177,9 @@ pub(crate) fn click(c: &Value, verb: &str, w: &Win) -> Judgement {
     if matches!(verb, "Double-click" | "Open") && runs(c) {
         return with(w.judgement(&title, &[Effect::Unclear])).fact("Runs", "a program");
     }
+    if matches!(verb, "Double-click" | "Open") && hidden_kind(c, w) {
+        return with(w.judgement(&title, &[Effect::Unclear])).fact("Opens", "a file whose kind is hidden: it may be a program");
+    }
     if role == "hyperlink" {
         let to = text(c, "value");
         return with(w.judgement(&title, &[Effect::Send])).sends(if to.is_empty() { Sends::NotKnown } else { Sends::Text(to.to_owned()) });
@@ -194,12 +207,30 @@ fn type_in(control: Option<&Value>, typed: &str, w: &Win) -> Judgement {
                 // What would be typed is not shown either: it may be the secret itself.
                 return w.judgement(&format!("Fill in \"{shown}\""), &[Effect::Secret]).fact("Field", shown).fact("Kind", kind).secret(&[shown]);
             }
+            if formula_reaches_out(typed) {
+                // A formula that fetches an address sends what it is given to that address.
+                return w.judgement(&format!("Type a formula into \"{shown}\""), &[Effect::Send]).fact("Box", shown).fact("Formula", typed).sends(Sends::NotKnown);
+            }
             w.judgement(&format!("Type into \"{shown}\""), &[Effect::Act]).fact("Box", shown).fact("Text", typed).sends(Sends::Text(typed.to_owned()))
         }
         // Nobody can say where the keys go.
         None => w.judgement("Type where the keyboard is", &[Effect::Unclear]).fact("Text", typed).sends(Sends::Text(typed.to_owned())),
     }
 }
+
+/// Whether typed text is a spreadsheet formula that reaches another computer: it names an address,
+/// or a function that fetches one.
+fn formula_reaches_out(typed: &str) -> bool {
+    let t = typed.trim_start();
+    if !t.starts_with(['=', '+', '@']) {
+        return false;
+    }
+    let l = t.to_lowercase();
+    l.contains("://") || l.contains("\\\\") || ["webservice(", "hyperlink(", "importxml(", "importhtml(", "importdata(", "importfeed(", "importrange(", "image(", "filterxml(", "rtd(", "dde(", "call(", "register("].iter().any(|f| l.contains(f))
+}
+
+/// Keys that send what was written, in a mail or chat app.
+const SEND_KEYS: &[&str] = &["ctrl+enter", "alt+s", "ctrl+shift+enter"];
 
 /// Keys that only move around: within a box, a list or a sheet.
 pub(crate) const MOVES: &[&str] = &["tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "ctrl+home", "ctrl+end", "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down", "ctrl+pageup", "ctrl+pagedown", "escape", "shift+up", "shift+down", "shift+left", "shift+right", "shift+home", "shift+end", "ctrl+a", "ctrl+c", "ctrl+shift+left", "ctrl+shift+right", "ctrl+shift+up", "ctrl+shift+down"];
@@ -257,7 +288,23 @@ fn key(control: Option<&Value>, k: &str, w: &Win) -> Judgement {
                 _ => {}
             }
         }
+        // Enter in a box sends what is in it in a messenger, and may run or submit it elsewhere.
+        if k == "enter" && control.is_some_and(|c| matches!(text(c, "role"), "edit" | "document" | "text" | "combobox" | "pane" | "group" | "custom" | "")) && !apps::enter_edits(&w.app) {
+            if apps::is_messenger(&w.app) {
+                return at(w.judgement(&format!("Press enter in {}: sends what was typed", w.app), &[Effect::Send]).fact("Key", k).sends(Sends::NotKnown));
+            }
+            return at(w.judgement(&title, &[Effect::Unclear]).fact("Key", k));
+        }
         return at(w.judgement(&title, &[if control.is_some() { Effect::Act } else { Effect::Unclear }]).fact("Key", k));
+    }
+    if SEND_KEYS.contains(&k) && apps::is_messenger(&w.app) {
+        return at(w.judgement(&format!("Press {k} in {}: sends what was written", w.app), &[Effect::Send]).fact("Key", k).sends(Sends::NotKnown));
+    }
+    // In a mail app, Ctrl+D and Delete on a mail in a list delete the mail.
+    let mail_row = apps::is_messenger(&w.app) && control.is_some_and(|c| matches!(text(c, "role"), "dataitem" | "listitem" | "treeitem" | "row"));
+    if matches!(k, "delete" | "shift+delete" | "ctrl+d") && (mail_row || (k == "ctrl+d" && apps::is_messenger(&w.app) && !edits_text(control, w.facts))) {
+        let what = control.map(|c| text(c, "name")).filter(|n| !n.is_empty()).unwrap_or("what is selected");
+        return at(w.judgement(&format!("Delete {what}"), &[Effect::Delete]).fact("Key", k).fact("Items", what));
     }
     // Deleting: files go, text or cells are edited.
     if matches!(k, "delete" | "shift+delete" | "ctrl+d") {
@@ -331,11 +378,37 @@ fn in_dialog(c: &Value, shown: &str, title: &str, w: &Win) -> Option<Judgement> 
     if said == Some(Says::DontSave) {
         return Some(j(&[Effect::Delete]).fact("Lost", "the changes not saved"));
     }
-    if !yes {
+    // Only a button that refuses (No, Cancel, Close) may pass over what the dialog says.
+    if said == Some(Says::No) {
         return Some(j(&[Effect::Act]));
     }
     let kind = text(d, "kind").to_ascii_lowercase();
     let dtitle = text(d, "title").to_lowercase();
+    // A question: its words say what the yes does. Any button that does not refuse is judged by
+    // them, and is unclear when they say nothing known.
+    let about = format!("{dtitle} {}", words.to_lowercase());
+    let question = || {
+        if has_word(&about, OVERWRITES) || said == Some(Says::Replace) {
+            confirmed(j(&[Effect::Overwrite]), Effect::Overwrite, words, "", w)
+        } else if has_word(&about, DELETE) || said == Some(Says::Delete) {
+            confirmed(j(&[Effect::Delete]), Effect::Delete, words, "", w)
+        } else if has_word(&about, SAVE_CHANGES) && said == Some(Says::Save) || has_word(&about, SAVE_CHANGES) && is_default {
+            j(&[Effect::Change])
+        } else if has_word(&about, SEND) || said == Some(Says::Send) {
+            j(&[Effect::Send]).sends(Sends::NotKnown)
+        } else if said == Some(Says::Buy) {
+            j(&[Effect::Buy]).sends(Sends::NotKnown)
+        } else if said == Some(Says::Sign) {
+            j(&[Effect::Sign]).sends(Sends::NotKnown)
+        } else if said == Some(Says::Save) || has_word(&about, SAVE) {
+            j(&[Effect::Change])
+        } else {
+            j(&[Effect::Unclear])
+        }
+    };
+    if !yes {
+        return Some(question());
+    }
     // The dialog that saves under a name: the file it writes, new or over one that exists.
     let asks_to_replace = has_word(&words.to_lowercase(), OVERWRITES);
     if kind == "save" || kind.is_empty() && has_word(&dtitle, &["save as", "บันทึกเป็น"]) && !asks_to_replace {
@@ -353,25 +426,7 @@ fn in_dialog(c: &Value, shown: &str, title: &str, w: &Win) -> Option<Judgement> 
     if kind == "print" || has_word(&dtitle, &["print", "พิมพ์"]) {
         return Some(j(&[Effect::Send]).fact("Prints on", text(d, "printer")).sends(Sends::NotKnown));
     }
-    // A question: its words say what the yes does.
-    let about = format!("{dtitle} {}", words.to_lowercase());
-    Some(if has_word(&about, OVERWRITES) || said == Some(Says::Replace) {
-        confirmed(j(&[Effect::Overwrite]), Effect::Overwrite, words, "", w)
-    } else if has_word(&about, DELETE) || said == Some(Says::Delete) {
-        confirmed(j(&[Effect::Delete]), Effect::Delete, words, "", w)
-    } else if has_word(&about, SAVE_CHANGES) && said == Some(Says::Save) || has_word(&about, SAVE_CHANGES) && is_default {
-        j(&[Effect::Change])
-    } else if has_word(&about, SEND) || said == Some(Says::Send) {
-        j(&[Effect::Send]).sends(Sends::NotKnown)
-    } else if said == Some(Says::Buy) {
-        j(&[Effect::Buy]).sends(Sends::NotKnown)
-    } else if said == Some(Says::Sign) {
-        j(&[Effect::Sign]).sends(Sends::NotKnown)
-    } else if said == Some(Says::Save) || has_word(&about, SAVE) {
-        j(&[Effect::Change])
-    } else {
-        j(&[Effect::Unclear])
-    })
+    Some(question())
 }
 
 /// The app asks to confirm what the person just allowed: the same overwrite or deletion, of a
@@ -430,8 +485,9 @@ pub(crate) fn merge(title: &str, w: &Win, parts: Vec<Judgement>) -> Judgement {
         }
         match &p.sends {
             Sends::Text(t) => sent.push(t.clone()),
-            Sends::NotKnown => unknown = true,
             Sends::Nothing => {}
+            // Not known, or a kind this version does not know.
+            _ => unknown = true,
         }
         secret.extend(p.secret.iter().cloned());
     }

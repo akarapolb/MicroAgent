@@ -124,7 +124,16 @@ impl Parsed {
 /// Reads a command line.
 pub fn parse(line: &str, shell: Shell) -> Parsed {
     let mut out = Parsed::default();
-    let chars: Vec<char> = line.chars().collect();
+    // PowerShell reads curly quotes as quotes and long dashes as dashes: read them as it does.
+    let chars: Vec<char> = line
+        .chars()
+        .map(|c| match (shell, c) {
+            (Shell::PowerShell, '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') => '\'',
+            (Shell::PowerShell, '\u{201C}' | '\u{201D}' | '\u{201E}') => '"',
+            (Shell::PowerShell, '\u{2013}' | '\u{2014}' | '\u{2015}') => '-',
+            _ => c,
+        })
+        .collect();
     Reader { c: &chars, shell, depth: 0 }.commands(&mut out);
     out
 }
@@ -392,11 +401,14 @@ impl Reader<'_> {
                                     r.target.text = String::from("(text)");
                                 }
                             } else {
+                                // The text after it is not read, but the command before it is.
+                                end_cmd(&mut cmd, out, false, self.depth);
                                 out.not_sure("a here-document");
                                 return;
                             }
                         } else if next == Some('&') {
-                            i = self.redirect(i + 2, Redir::Dup, &mut cmd, out);
+                            // `<&0` copies a stream; anything else after it is read.
+                            i = self.redirect_dup(i + 2, Redir::Read, &mut cmd, out);
                         } else if next == Some('>') {
                             i = self.redirect(i + 2, Redir::Write, &mut cmd, out);
                         } else {
@@ -405,7 +417,8 @@ impl Reader<'_> {
                     } else if next == Some('>') {
                         i = self.redirect(i + 2, Redir::Append, &mut cmd, out);
                     } else if next == Some('&') {
-                        i = self.redirect(i + 2, Redir::Dup, &mut cmd, out);
+                        // `2>&1` copies a stream, but in bash `>& notes.txt` writes the file.
+                        i = self.redirect_dup(i + 2, Redir::Write, &mut cmd, out);
                     } else if next == Some('|') {
                         i = self.redirect(i + 2, Redir::Write, &mut cmd, out);
                     } else {
@@ -427,7 +440,16 @@ impl Reader<'_> {
     }
 
     /// The word after a redirection: where it goes.
-    fn redirect(&self, mut i: usize, kind: Redir, cmd: &mut Simple, out: &mut Parsed) -> usize {
+    fn redirect(&self, i: usize, kind: Redir, cmd: &mut Simple, out: &mut Parsed) -> usize {
+        self.redirect_to(i, kind, false, cmd, out)
+    }
+
+    /// The word after `>&` or `<&`: a stream when it is a number or `-`, else a file.
+    fn redirect_dup(&self, i: usize, kind: Redir, cmd: &mut Simple, out: &mut Parsed) -> usize {
+        self.redirect_to(i, kind, true, cmd, out)
+    }
+
+    fn redirect_to(&self, mut i: usize, kind: Redir, dup: bool, cmd: &mut Simple, out: &mut Parsed) -> usize {
         while matches!(self.at(i), Some(' ' | '\t')) {
             i += 1;
         }
@@ -446,7 +468,7 @@ impl Reader<'_> {
         if target.text.is_empty() {
             out.not_sure("a redirection with nothing after it");
         }
-        let kind = if kind != Redir::Read && (target.text == "-" || (target.plain && !target.text.is_empty() && target.text.chars().all(|c| c.is_ascii_digit()))) { Redir::Dup } else { kind };
+        let kind = if dup && (target.text == "-" || (target.plain && !target.text.is_empty() && target.text.chars().all(|c| c.is_ascii_digit()))) { Redir::Dup } else { kind };
         cmd.redirects.push(Redirect { kind, target });
         i
     }
@@ -467,6 +489,8 @@ impl Reader<'_> {
                 }
                 i + 2
             }
+            // A backtick at the end of a line joins the next line, written with CRLF or LF.
+            (Shell::PowerShell, '`') if next == Some('\r') && self.at(i + 2) == Some('\n') => i + 3,
             (Shell::PowerShell, '`') => {
                 if let Some(c) = next {
                     if "0abefnrtuv".contains(c) {

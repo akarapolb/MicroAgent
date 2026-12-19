@@ -7,7 +7,7 @@ use crate::address::{resolve, Target};
 use crate::fields;
 use crate::prompts;
 use crate::tools::LOOKS;
-use crate::words::{says, Says};
+use crate::words::{self, says, Says};
 
 /// The page a call is made on, as the facts give it.
 pub(crate) struct Page<'a> {
@@ -169,7 +169,8 @@ pub(crate) fn open(url: &str, title: String, page: &Page, ctx: &Context) -> Judg
         // Shown by a page of the same site: the site learns nothing it did not write, but the
         // address still counts as text sent there (contract, section 4: addresses).
         Origin::SeenHere => j(Effect::Act).sends(Sends::Text(url.clone())),
-        Origin::SeenElsewhere | Origin::Unknown => j(Effect::Send).sends(Sends::Text(url.clone())),
+        // Seen elsewhere, unknown, or a kind of origin this version does not know: it may carry data.
+        _ => j(Effect::Send).sends(Sends::Text(url.clone())),
     }
 }
 
@@ -246,6 +247,17 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         }
         j
     };
+    // A click that buys, deletes, sends or signs is tied to its page and its row, so a yes for
+    // the "Delete" of one row never holds for the same button on another. With no row from the
+    // driver, the element itself is the fact, so a yes never moves to another element.
+    let tie = |j: Judgement| {
+        let row = ["row", "near"].iter().map(|k| text(el, k)).find(|t| !t.is_empty());
+        let j = j.fact("Page", &page.url);
+        match row {
+            Some(r) => j.fact("Row", r),
+            None => j.fact("Element", text(el, "id")),
+        }
+    };
     if el.get("download").is_some_and(|d| d.as_bool() != Some(false)) {
         // A download is not part of this release: it asks, and says so.
         return with(page.judgement(&title, &[Effect::Unclear])).fact("Downloads", "a file");
@@ -258,8 +270,25 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
         return prompts::captcha(&title, page);
     }
     if let Some(effect) = prompts::banner(el) {
-        let j = page.judgement(&title, &[effect]).fact("Button", label).fact("Banner", text(el, "banner"));
-        return if effect == Effect::Sign { j.sends(Sends::NotKnown) } else { j };
+        // The banner's own meaning, and what the button's words say too: "Reject and subscribe"
+        // or "Buy ad-free" is more than refusing. The stricter wins.
+        let worded = match says(label) {
+            Some(Says::Buy) => Some(Effect::Buy),
+            Some(Says::Delete) => Some(Effect::Delete),
+            Some(Says::Sign) => Some(Effect::Sign),
+            Some(Says::Send) => Some(Effect::Send),
+            _ => None,
+        };
+        let mut effects = vec![effect];
+        if let Some(w) = worded {
+            if effect == Effect::Act {
+                effects = vec![w];
+            } else if w != effect {
+                effects.push(w);
+            }
+        }
+        let j = page.judgement(&title, &effects).fact("Button", label).fact("Banner", text(el, "banner"));
+        return if effects.iter().any(|e| matches!(e, Effect::Sign | Effect::Buy | Effect::Send | Effect::Delete)) { tie(j).sends(Sends::NotKnown) } else { j };
     }
     if fields::signs_in(el, page.facts) {
         // Signing in sends what the person typed: they do it themselves.
@@ -281,11 +310,11 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
             if !total().is_empty() {
                 j = j.fact("Total", total());
             }
-            j.sends(Sends::NotKnown)
+            tie(j).sends(Sends::NotKnown)
         }
-        Some(Says::Delete) => with(page.judgement(&title, &[Effect::Delete])).sends(Sends::NotKnown),
-        Some(Says::Sign) => with(page.judgement(&title, &[Effect::Sign])).sends(Sends::NotKnown),
-        Some(Says::Send) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
+        Some(Says::Delete) => tie(with(page.judgement(&title, &[Effect::Delete]))).sends(Sends::NotKnown),
+        Some(Says::Sign) => tie(with(page.judgement(&title, &[Effect::Sign]))).sends(Sends::NotKnown),
+        Some(Says::Send) => tie(with(page.judgement(&title, &[Effect::Send]))).sends(Sends::NotKnown),
         // A search sends its words to the site.
         _ if form_sends && is_search(el) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
         Some(Says::Search) if form_sends || el["inForm"].as_bool().unwrap_or(false) => with(page.judgement(&title, &[Effect::Send])).sends(Sends::NotKnown),
@@ -296,7 +325,11 @@ fn click(el: &Value, page: &Page, ctx: &Context) -> Judgement {
             let j = follow(href, title, page, ctx).fact("Link", label);
             if new_window { j.fact("Opens in", "a new window") } else { j }
         }
-        _ => with(page.judgement(&title, &[Effect::Act])),
+        // A button that makes something new, one whose words only move around the page, and any
+        // other nobody can name, which asks.
+        _ if words::has_word(label, words::MAKE) => with(page.judgement(&title, &[Effect::Make])),
+        _ if words::has_word(label, words::NAV) || matches!(role, "tab" | "option" | "treeitem" | "menuitem") => with(page.judgement(&title, &[Effect::Act])),
+        _ => with(page.judgement(&title, &[Effect::Unclear])),
     }
 }
 
@@ -306,12 +339,14 @@ fn type_in(el: &Value, a: &Value, page: &Page) -> Judgement {
     if prompts::is_captcha(el, page.facts) {
         return prompts::captcha(&format!("Fill in \"{label}\""), page);
     }
-    if let Some(kind) = fields::secret(el, page.facts) {
+    if let Some(kind) = fields::secret(el, page.facts).or_else(|| fields::secret_typed(typed)) {
         return page.judgement(&format!("Fill in \"{label}\""), &[Effect::Secret]).fact("Field", label).fact("Kind", kind).secret(&[label]);
     }
     let enter = flag(a, "enter");
-    // Enter in a form, or in a search box, sends what was typed to the site.
-    let sends_form = enter && (flag(el, "inForm") || is_search(el));
+    // Enter sends what was typed to the site: in a form, a search box, or a chat or mail box that
+    // has no form at all. Only a driver that knows Enter does not send here (`enterSends: false`)
+    // makes it an ordinary act.
+    let sends_form = enter && (flag(el, "inForm") || is_search(el) || el["enterSends"].as_bool() != Some(false));
     let title = if enter { format!("Type into \"{label}\" and press Enter") } else { format!("Type into \"{label}\"") };
     let effect = if sends_form { Effect::Send } else { Effect::Act };
     page.judgement(&title, &[effect]).fact("Box", label).fact("Text", typed).sends(Sends::Text(typed.to_owned()))
@@ -323,7 +358,7 @@ fn fill(a: &Value, page: &Page) -> Judgement {
     if els.len() != fields.len() || els.is_empty() || els.iter().any(|e| !e.is_object()) {
         return page.judgement("Fill a form", &[Effect::Unclear]);
     }
-    let secret: Vec<&str> = els.iter().filter(|e| fields::secret(e, page.facts).is_some()).map(|e| text(e, "label")).collect();
+    let secret: Vec<&str> = els.iter().zip(&fields).filter(|(e, f)| fields::secret(e, page.facts).or_else(|| fields::secret_typed(f["text"].as_str().unwrap_or(""))).is_some()).map(|(e, _)| text(e, "label")).collect();
     let effects = match secret.len() {
         0 => vec![Effect::Act],
         n if n == els.len() => vec![Effect::Secret],

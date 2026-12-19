@@ -12,6 +12,18 @@ const EXACT: &[&str] = &["consent"];
 /// Browsers: the computer only looks at them. Their pages go through the browser's own rules.
 pub const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "iexplore", "arc", "chromium", "waterfox", "librewolf", "tor", "safari", "thorium", "yandex"];
 
+/// Terminals and shells: the computer only looks at them, since a line typed there runs. Commands
+/// go through the terminal's own tools and rules.
+pub const TERMINALS: &[&str] = &[
+    "cmd", "powershell", "powershellise", "pwsh", "windowsterminal", "wt", "conhost", "openconsole", "bash", "wsl", "wslhost", "mintty", "alacritty", "wezterm", "weztermgui", "putty", "kitty", "conemu", "conemu64", "cmder", "tabby", "hyper", "terminal", "iterm2", "gnometerminal", "konsole", "xterm", "git-bash", "gitbash", "sh", "zsh", "fish", "nu", "warp", "termius", "mobaxterm", "securecrt", "kittyputty",
+];
+
+/// Apps where Enter sends what was typed.
+pub const MESSENGERS: &[&str] = &["teams", "msteams", "slack", "outlook", "olk", "hxoutlook", "thunderbird", "line", "whatsapp", "telegram", "discord", "signal", "skype", "zoom", "messenger", "wechat", "viber", "mattermost", "element", "zalo", "kakaotalk", "webex", "mail", "hxmail"];
+
+/// Apps where Enter in a box or a page only starts a new line or moves to the next cell.
+pub const ENTER_EDITS: &[&str] = &["excel", "winword", "powerpnt", "onenote", "notepad", "wordpad", "soffice", "scalc", "swriter", "simpress"];
+
 /// An app's name as compared: letters and digits only, in lower case, without `.exe`.
 pub fn plain(app: &str) -> String {
     let a = app.trim().to_lowercase();
@@ -24,6 +36,20 @@ pub fn is_password_manager(app: &str, shown_name: &str) -> bool {
     let p = plain(app);
     !p.is_empty() && (PASSWORD_MANAGERS.iter().any(|m| p.starts_with(m)) || EXACT.contains(&p.as_str()))
         || shown_name.to_lowercase().contains("password manager")
+}
+
+pub fn is_terminal(app: &str) -> bool {
+    let p = plain(app);
+    TERMINALS.iter().any(|t| plain(t) == p)
+}
+
+pub fn is_messenger(app: &str) -> bool {
+    let p = plain(app);
+    !p.is_empty() && MESSENGERS.contains(&p.as_str())
+}
+
+pub fn enter_edits(app: &str) -> bool {
+    ENTER_EDITS.contains(&plain(app).as_str())
 }
 
 pub fn is_browser(app: &str) -> bool {

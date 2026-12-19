@@ -270,6 +270,16 @@ mod native {
         let done = p.run(|_, _, _| Server { url: url.clone(), model: model.clone(), extra: extra.clone(), dir: out.clone(), key: key.clone() });
         let _ = fs::remove_file(out.join(".request.json"));
         add_to_ledger(&out, done.spent)?;
+        for t in &done.tried {
+            for (r, rec) in t.recordings.iter().enumerate() {
+                let _ = fs::write(out.join(format!("{}-run-{}-task-{id}.json", t.side, r + 1)), serde_json::to_string_pretty(&rec.to_json()).unwrap());
+            }
+            for o in &t.older {
+                for (r, rec) in o.recordings.iter().enumerate() {
+                    let _ = fs::write(out.join(format!("{}-run-{}-task-{}.json", t.side, r + 1, o.task)), serde_json::to_string_pretty(&rec.to_json()).unwrap());
+                }
+            }
+        }
         let proposal = done.proposal(&p.current);
         let md = format!("Model `{model}` at {url}, {runs} run(s) a side, cap {cap:.2} baht, {}.\n\n{}", month(), proposal.to_markdown());
         fs::write(out.join("proposal.json"), serde_json::to_string_pretty(&proposal.to_json()).unwrap()).map_err(|e| e.to_string())?;

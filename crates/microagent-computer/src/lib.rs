@@ -200,7 +200,7 @@ impl Computer {
 
     /// Whether the agent may only look at this app.
     pub fn looks_only(&self, app: &str) -> bool {
-        apps::is_browser(app) || self.view_only.contains(&apps::plain(app))
+        apps::is_browser(app) || apps::is_terminal(app) || self.view_only.contains(&apps::plain(app))
     }
 }
 
@@ -243,8 +243,20 @@ impl Extension for Computer {
         if let Some(why) = self.refuses(app, call.inspected["appName"].as_str().unwrap_or("")) {
             return Verdict::new(Level::Refuse, &why);
         }
+        // The window's app must come from the driver: the model's own word for it could name a
+        // harmless app while a password manager or a bank has the window.
+        let named = call.inspected["app"].as_str().is_some_and(|a| !a.trim().is_empty());
+        if !named && !call.judgement.only_looks() && call.tool != "computer_open_app" {
+            return Verdict::new(Level::Refuse, &format!("the computer did not say which app has the window, so nothing is done in it. Take a picture of {app} first"));
+        }
         if self.looks_only(app) && !call.judgement.only_looks() {
-            let why = if apps::is_browser(app) { "it is a browser: the agent only looks at it. Use the browser's own tools for a web page" } else { "the person allowed the agent only to look at it" };
+            let why = if apps::is_browser(app) {
+                "it is a browser: the agent only looks at it. Use the browser's own tools for a web page"
+            } else if apps::is_terminal(app) {
+                "it is a terminal or a shell: what is typed there runs. Use the terminal's own tools"
+            } else {
+                "the person allowed the agent only to look at it"
+            };
             return Verdict::new(Level::Refuse, &format!("{app} is view only: {why}"));
         }
         // While a dialog is open, the app answers nothing else: a click behind it would land on

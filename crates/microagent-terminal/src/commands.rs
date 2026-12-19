@@ -234,6 +234,41 @@ impl Class {
     }
 }
 
+/// Names of files and folders that hold secrets, to try a wildcard against: `.en?` is `.env`.
+const SECRET_SAMPLES: &[&str] = &[
+    ".env", ".env.local", ".env.production", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd", ".dockercfg", "credentials", "credentials.json", "secrets.yaml", "secrets.json", "secret.json", "client_secret.json", "service-account.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "known_hosts", "authorized_keys", "server.key", "cert.pem", "store.p12", "cert.pfx", "store.jks", "app.keystore", "vault.kdbx", "key.ppk", "file.gpg", "app.token", "vpn.ovpn", "wallet.dat", "logins.json", "key4.db", "login.keychain-db", ".ssh", ".gnupg", ".aws", ".kube", ".azure", ".docker", ".password-store",
+];
+
+/// Whether a path with a wildcard could name a file that holds secrets: one of its parts, tried
+/// against the names in [`SECRET_SAMPLES`].
+fn could_hold_secrets(t: &str) -> bool {
+    let u = t.trim_matches(['\'', '"']).replace('\\', "/").to_lowercase();
+    u.split('/').any(|part| part.contains(['*', '?', '[']) && SECRET_SAMPLES.iter().any(|s| wildcard(&part.chars().collect::<Vec<_>>(), &s.chars().collect::<Vec<_>>())))
+}
+
+/// A shell's wildcard: `*` any run, `?` one character, `[...]` taken as any one character.
+fn wildcard(p: &[char], s: &[char]) -> bool {
+    match p.first() {
+        None => s.is_empty(),
+        Some('*') => (0..=s.len()).any(|k| wildcard(&p[1..], &s[k..])),
+        Some('?') => !s.is_empty() && wildcard(&p[1..], &s[1..]),
+        Some('[') => match p.iter().position(|c| *c == ']') {
+            Some(end) => !s.is_empty() && wildcard(&p[end + 1..], &s[1..]),
+            None => !s.is_empty() && s[0] == '[' && wildcard(&p[1..], &s[1..]),
+        },
+        Some(c) => s.first() == Some(c) && wildcard(&p[1..], &s[1..]),
+    }
+}
+
+/// Whether the file a word names is known only when it runs: its last part is a variable, as in
+/// `cat $F` or `Get-Content $HOME/$name`.
+fn named_later(w: &Word) -> bool {
+    let t = w.text.replace('\\', "/");
+    let last = t.rsplit('/').next().unwrap_or("");
+    let var = last.starts_with('$') && !last.contains(char::is_whitespace);
+    (!w.plain && var) || (last.starts_with('%') && last.ends_with('%') && last.len() > 2)
+}
+
 /// Whether a target is a device that keeps nothing: `/dev/null`, `NUL`, `$null`.
 fn null_device(t: &str) -> bool {
     matches!(t.to_lowercase().as_str(), "/dev/null" | "nul" | "$null" | "/dev/stdout" | "/dev/stderr" | "nul:")
@@ -270,7 +305,7 @@ fn redirects(cmd: &Simple, c: &mut Class) {
                 }
             }
         }
-        if r.kind != Redir::Dup && holds_secrets(t) {
+        if r.kind != Redir::Dup && (holds_secrets(t) || could_hold_secrets(t)) {
             *c = std::mem::take(c).every(SECRETS);
             c.lines.push(("Secrets".into(), t.clone()));
         }
@@ -324,8 +359,9 @@ fn posix_words(w: &[Word], depth: u32, f: &mut Found) -> Class {
         i += 1;
     }
     if i >= w.len() {
-        // Nothing runs, or only variables are set, in a shell that ends with the command.
-        return Class::look();
+        // Nothing runs, or only variables are set: in the shell, they change what later commands
+        // on the line do (`PATH=...; ls`), unless they are harmless ones.
+        return if env.effects.is_empty() { Class::look() } else { env };
     }
     env.and(program(&w[i], &w[i + 1..], Shell::Posix, depth, f))
 }
@@ -343,6 +379,16 @@ fn ps_words(w: &[Word], depth: u32, f: &mut Found, call_op: bool) -> Class {
     }
     if first.plain && lower == "using" {
         return Class::unclear();
+    }
+    // Setting an environment variable, a function, an alias or a default for every cmdlet's
+    // parameters changes what later commands do.
+    if first.text.starts_with('$') && ps_changes_later(&lower) && (w.len() >= 2 && w[1].plain && PS_ASSIGN.contains(&w[1].text.as_str()) || lower.contains('=') || lower.contains('.') || lower.contains('[') || lower.starts_with("$psdefaultparametervalues")) {
+        let mut c = Class::unclear().every(ENV);
+        c.lines.push(("Sets".into(), w.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ")));
+        if w.len() > 2 && w[1].plain && PS_ASSIGN.contains(&w[1].text.as_str()) {
+            c = c.and(ps_words(&w[2..], depth, f, false));
+        }
+        return c;
     }
     // An assignment: what is on its right may be a command.
     if w.len() >= 2 && w[1].plain && PS_ASSIGN.contains(&w[1].text.as_str()) {
@@ -363,7 +409,7 @@ fn ps_words(w: &[Word], depth: u32, f: &mut Found, call_op: bool) -> Class {
     let expression = first.quoted || t.starts_with(['$', '[', '(', '@', '!', '{']) || t.chars().next().is_some_and(|c| c.is_ascii_digit()) || (t.starts_with('-') && t.chars().nth(1).is_some_and(|c| c.is_ascii_digit()));
     if expression {
         if w.iter().any(|x| x.text.contains("::")) {
-            let mut c = Class::unclear();
+            let mut c = Class::unclear().every("it calls .NET directly, which can do anything");
             c.lines.push(("Calls .NET".into(), w.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ")));
             return c;
         }
@@ -375,6 +421,14 @@ fn ps_words(w: &[Word], depth: u32, f: &mut Found, call_op: bool) -> Class {
         return Class::look();
     }
     program(first, &w[1..], Shell::PowerShell, depth, f)
+}
+
+/// A PowerShell variable whose change reaches later commands: `$env:X`, `${function:ls}`,
+/// `$alias:dir`, `$PSDefaultParameterValues` and the like, in any scope.
+fn ps_changes_later(lower_first: &str) -> bool {
+    let v = lower_first.trim_start_matches('$').trim_start_matches('{');
+    let v = ["global:", "script:", "local:", "private:"].iter().fold(v, |v, s| v.strip_prefix(s).unwrap_or(v));
+    ["env:", "function:", "alias:", "variable:", "psdefaultparametervalues", "psmoduleautoloadingpreference", "executioncontext", "pshome", "profile"].iter().any(|p| v.starts_with(p))
 }
 
 /// Directories whose programs are the system's own, so `/usr/bin/ls` is `ls`.
@@ -418,6 +472,29 @@ fn has(args: &[Word], any: &[&str]) -> bool {
 
 fn has_start(args: &[Word], any: &[&str]) -> bool {
     low(args).iter().any(|a| any.iter().any(|s| a.starts_with(s)))
+}
+
+/// `set -o pipefail` and the like: shell options by name, nothing else.
+fn set_option_only(args: &[Word]) -> bool {
+    !args.is_empty()
+        && args.iter().enumerate().all(|(i, a)| {
+            let t = a.text.as_str();
+            matches!(t, "-o" | "+o") || (i > 0 && (args[i - 1].text.starts_with('-') || args[i - 1].text.starts_with('+')) && args[i - 1].text.ends_with('o') && t.chars().all(|c| c.is_ascii_lowercase())) || ((t.starts_with('-') || t.starts_with('+')) && t.len() > 1 && t[1..].chars().all(|c| c.is_ascii_alphabetic()))
+        })
+}
+
+/// A long option as written or shortened, as getopt takes it: `--dele` for `--delete`, with or
+/// without `=value`. Case counts. `min` is the fewest characters, dashes included, that count.
+fn long(args: &[Word], full: &str, min: usize) -> bool {
+    args.iter().any(|a| {
+        let name = a.text.split('=').next().unwrap_or("");
+        name.starts_with("--") && name.len() >= min && full.starts_with(name)
+    })
+}
+
+/// One of these words exactly, case counting: git's `-D` is not its `-d`.
+fn has_cs(args: &[Word], any: &[&str]) -> bool {
+    args.iter().any(|a| any.contains(&a.text.as_str()))
 }
 
 /// A short flag in a cluster, like the `f` in `-rf`.
@@ -474,6 +551,8 @@ fn program(first: &Word, args: &[Word], shell: Shell, depth: u32, f: &mut Found)
 fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
     let mut c = Class::default();
     let says_only = matches!(name, "echo" | "printf" | "write-output" | "write-host" | "test" | "[" | "[[");
+    // Programs that only list names or count, never show what is in the files.
+    let lists_only = matches!(name, "ls" | "dir" | "vdir" | "tree" | "du" | "wc" | "stat" | "basename" | "dirname" | "cd" | "pushd" | "set-location" | "push-location" | "test-path" | "get-childitem" | "gci");
     for a in args {
         let t = &a.text;
         let l = t.to_lowercase();
@@ -483,9 +562,27 @@ fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
         if says_only {
             continue;
         }
-        if holds_secrets(t.trim_matches(['\'', '"'])) {
+        if holds_secrets(t.trim_matches(['\'', '"'])) || (!lists_only && could_hold_secrets(t)) {
             c = c.every(SECRETS);
             c.lines.push(("Secrets".into(), t.clone()));
+        } else if !lists_only && !t.starts_with('-') && named_later(a) {
+            c.add(Effect::Unclear);
+            c.lines.push(("Not known which file".into(), t.clone()));
+        }
+        // Where a variable, a registry or another drive leads, or the value of `-Path:...`:
+        // nobody can check it against the picked folders.
+        let value = if t.starts_with('-') { t.split_once(':').map(|(_, v)| v.trim_matches(['\'', '"'])) } else { Some(t.trim_matches(['\'', '"'])) };
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
+            let lv = v.to_lowercase();
+            let registry = ["hkcu:", "hklm:", "hkcr:", "hku:", "hkcc:", "registry::", "cert:", "wsman:"].iter().any(|d| lv.starts_with(d));
+            let variable = !a.plain && (v.starts_with('$') || v.starts_with("${")) || (v.starts_with('%') && v[1..].contains('%'));
+            if registry && !effects.iter().all(|e| *e == Effect::Look) {
+                c = c.every(SETTINGS).with(Effect::Unclear);
+                c.lines.push(("Changes the registry or a store".into(), t.clone()));
+            } else if (variable && !effects.iter().all(|e| *e == Effect::Look)) || (t.starts_with('-') && v != t && path_like(v, Shell::PowerShell)) {
+                c.add(Effect::Unclear);
+                c.lines.push(("Not known where it leads".into(), t.clone()));
+            }
         }
         let unc = (t.starts_with("\\\\") || t.starts_with("//")) && t[2..].chars().next().is_some_and(|ch| ch.is_alphanumeric());
         if unc {
@@ -493,6 +590,15 @@ fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
             c.lines.push(("Reaches another computer".into(), t.clone()));
         }
         let only_looks = effects.iter().all(|e| *e == Effect::Look);
+        // PowerShell's drives of variables, functions and aliases: `New-Item alias:ls`.
+        let mut drive = l.trim_start_matches(['\'', '"']);
+        if drive.starts_with('-') {
+            drive = drive.split_once(':').map_or("", |(_, v)| v.trim_start_matches(['\'', '"']));
+        }
+        if !only_looks && ["env:", "function:", "alias:", "variable:"].iter().any(|d| drive.starts_with(d)) {
+            c = c.every(ENV).with(Effect::Unclear);
+            c.lines.push(("Sets".into(), t.clone()));
+        }
         if !only_looks && (l.contains("://") && !l.starts_with("file://")) {
             c.add(Effect::Send);
             c.lines.push(("Sends to".into(), t.clone()));
@@ -571,12 +677,22 @@ fn common(name: &str, args: &[Word], shell: Shell, depth: u32, f: &mut Found) ->
     let pos = positional(args);
     match name {
         // Only look.
-        "ls" | "dir" | "vdir" | "cat" | "tac" | "head" | "tail" | "wc" | "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" | "pwd" | "echo" | "printf" | "which" | "whereis" | "type" | "whoami" | "id" | "groups" | "uname" | "file" | "stat" | "du" | "df" | "tree" | "cut" | "tr" | "diff" | "cmp" | "comm" | "basename" | "dirname" | "realpath" | "readlink" | "printenv" | "true" | "false" | "test" | "[" | "[[" | "seq" | "nl" | "od" | "hexdump" | "md5sum" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" | "b2sum" | "cksum" | "sum" | "column" | "jq" | "fold" | "fmt" | "paste" | "expand" | "unexpand" | "rev" | "strings" | "less" | "more" | "ps" | "free" | "uptime" | "w" | "who" | "locale" | "tty" | "nproc" | "arch" | "getconf" | "man" | "help" | "info" | "apropos" | "whatis" | "history" | "cd" | "pushd" | "popd" | "dirs" | "export" | "unset" | "alias" | "unalias" | "declare" | "typeset" | "local" | "readonly" | "set" | "shopt" | "exit" | "return" | "break" | "continue" | "shift" | "read" | "wait" | "sleep" | "jobs" | "hash" | "ulimit" | "umask" | "cal" | "expr" | "lsblk" | "lscpu" | "lsusb" | "lspci" | "top" | "htop" | "vmstat" | "iostat" | "where" | "findstr" | "systeminfo" | "tasklist" | "ver" | "getmac" | "col" | "look" | "factor" | "numfmt" | "tsort" | "join" | "base64" | "base32" | "envsubst" | "yes" | "zcat" | "bzcat" | "xzcat" | "zless" | "zgrep" | ":" => Class::look(),
+        "ls" | "dir" | "vdir" | "cat" | "tac" | "head" | "tail" | "wc" | "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" | "pwd" | "echo" | "printf" | "which" | "whereis" | "type" | "whoami" | "id" | "groups" | "uname" | "file" | "stat" | "du" | "df" | "tree" | "cut" | "tr" | "diff" | "cmp" | "comm" | "basename" | "dirname" | "realpath" | "readlink" | "printenv" | "true" | "false" | "test" | "[" | "[[" | "seq" | "nl" | "od" | "hexdump" | "md5sum" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" | "b2sum" | "cksum" | "sum" | "column" | "jq" | "fold" | "fmt" | "paste" | "expand" | "unexpand" | "rev" | "strings" | "less" | "more" | "ps" | "free" | "uptime" | "w" | "who" | "locale" | "tty" | "nproc" | "arch" | "getconf" | "man" | "help" | "info" | "apropos" | "whatis" | "history" | "cd" | "pushd" | "popd" | "dirs" | "exit" | "return" | "break" | "continue" | "shift" | "read" | "wait" | "sleep" | "jobs" | "ulimit" | "cal" | "expr" | "lsblk" | "lscpu" | "lsusb" | "lspci" | "top" | "htop" | "vmstat" | "iostat" | "where" | "findstr" | "systeminfo" | "tasklist" | "ver" | "getmac" | "col" | "look" | "factor" | "numfmt" | "tsort" | "join" | "base64" | "base32" | "envsubst" | "yes" | "zcat" | "bzcat" | "xzcat" | "zless" | "zgrep" | ":" => Class::look(),
+        // Listing aliases, variables or options only looks; setting one changes what every later
+        // command does: `export GIT_EXTERNAL_DIFF=...`, `alias ls='rm -rf'`.
+        "export" | "unset" | "alias" | "unalias" | "declare" | "typeset" | "local" | "readonly" | "shopt" | "hash" | "umask" | "enable" | "trap" if args.is_empty() || (args.iter().all(|a| a.text.starts_with('-')) && has(args, &["-p"])) => Class::look(),
+        "set" if args.iter().all(|a| (a.text.starts_with('-') || a.text.starts_with('+')) && a.text[1..].chars().all(|c| c.is_ascii_alphabetic()) && a.text != "--") || set_option_only(args) => Class::look(),
+        "export" | "unset" | "alias" | "unalias" | "declare" | "typeset" | "local" | "readonly" | "shopt" | "hash" | "umask" | "enable" | "trap" | "set" => {
+            let mut c = Class::unclear().every(ENV);
+            c.lines.push(("Sets".into(), format!("{name} {}", args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join(" "))));
+            c
+        }
         "date" if has_start(args, &["-s", "--set"]) => Class::of(&[Change]).every(SETTINGS),
         "date" => Class::look(),
         "hostname" if !pos.is_empty() => Class::of(&[Change]).every(SETTINGS),
         "hostname" => Class::look(),
-        "sort" | "shuf" | "iconv" if has_start(args, &["-o", "--output"]) => Class::of(&[Overwrite]),
+        "sort" if long(args, "--compress-program", 5) => Class::unclear().every(RUNS_CODE),
+        "sort" | "shuf" | "iconv" if short(args, 'o') || has_start(args, &["-o"]) || long(args, "--output", 3) => Class::of(&[Overwrite]),
         "sort" | "shuf" | "iconv" => Class::look(),
         "uniq" if pos.len() >= 2 => Class::of(&[Overwrite]),
         "uniq" => Class::look(),
@@ -801,25 +917,64 @@ fn find(args: &[Word], shell: Shell, depth: u32, f: &mut Found) -> Class {
     c
 }
 
+/// sed's long options that neither run nor write anything, written out in full.
+const SED_PLAIN_LONG: &[&str] = &["--quiet", "--silent", "--regexp-extended", "--posix", "--separate", "--null-data", "--zero-terminated", "--unbuffered", "--line-length", "--debug", "--sandbox", "--follow-symlinks", "--binary"];
+
 fn sed(args: &[Word]) -> Class {
-    let in_place = args.iter().any(|a| {
-        let t = a.text.as_str();
-        t.starts_with("--in-place") || (t.starts_with('-') && !t.starts_with("--") && t.len() > 1 && t[1..].chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c == 'i'))
-    });
-    if has_start(args, &["-f", "--file", "--expression="]) {
-        return Class::unclear();
-    }
+    let mut in_place = false;
     let mut scripts: Vec<&Word> = Vec::new();
-    let mut i = 0;
     let mut explicit = false;
+    let mut i = 0;
     while i < args.len() {
         let t = args[i].text.as_str();
-        if t == "-e" || t == "--expression" {
-            explicit = true;
-            if let Some(s) = args.get(i + 1) {
-                scripts.push(s);
+        if t == "--" {
+            break;
+        }
+        if let Some(long) = t.strip_prefix("--") {
+            let name = format!("--{}", long.split('=').next().unwrap_or(""));
+            if name == "--expression" && !t.contains('=') {
+                explicit = true;
+                if let Some(s) = args.get(i + 1) {
+                    scripts.push(s);
+                }
+                i += 2;
+                continue;
             }
-            i += 2;
+            if name.len() >= 4 && "--in-place".starts_with(&name) {
+                in_place = true;
+            } else if !SED_PLAIN_LONG.contains(&name.as_str()) {
+                // A script, a file of scripts, or a shortened option: getopt takes `--in` for
+                // `--in-place` and `--e=` for `--expression=`.
+                return Class::unclear().every(RUNS_CODE);
+            }
+            i += 1;
+            continue;
+        }
+        if t.starts_with('-') && t.len() > 1 {
+            let flags: Vec<char> = t[1..].chars().collect();
+            for (k, ch) in flags.iter().enumerate() {
+                let last = k + 1 == flags.len();
+                match ch {
+                    'n' | 's' | 'E' | 'r' | 'u' | 'z' | 'b' => {}
+                    // A suffix for the copy may follow: the rest is not flags.
+                    'i' => {
+                        in_place = true;
+                        break;
+                    }
+                    'l' => break,
+                    'e' if last => {
+                        explicit = true;
+                        if let Some(s) = args.get(i + 1) {
+                            scripts.push(s);
+                        }
+                        i += 1;
+                    }
+                    // A script or a file name joined to its flag, a file of scripts, or a flag
+                    // nobody knows.
+                    _ => return Class::unclear().every(RUNS_CODE),
+                }
+            }
+            i += 1;
             continue;
         }
         i += 1;
@@ -914,27 +1069,62 @@ pub fn safe_sed(script: &str) -> bool {
     }
 }
 
+/// awk's long options that neither run more code nor write anything, written out in full.
+const AWK_PLAIN_LONG: &[&str] = &["--field-separator", "--assign", "--posix", "--traditional", "--re-interval", "--characters-as-bytes", "--sandbox", "--use-lc-numeric", "--non-decimal-data", "--csv", "--copyright", "--lint"];
+
 fn awk(args: &[Word]) -> Class {
-    if has_start(args, &["-f", "--file"]) {
-        return Class::unclear();
-    }
     let mut i = 0;
-    while i < args.len() && args[i].text.starts_with('-') {
-        if matches!(args[i].text.as_str(), "-F" | "-v") {
+    while i < args.len() && args[i].text.starts_with('-') && args[i].text != "-" {
+        let t = args[i].text.as_str();
+        if t == "--" {
             i += 1;
+            break;
+        }
+        if t.starts_with("--") {
+            let name = t.split('=').next().unwrap_or("");
+            if !AWK_PLAIN_LONG.contains(&name) {
+                // --source, --include, --load, --exec, --file, --profile and their short forms:
+                // more code, a library, or a file written.
+                return Class::unclear().every(RUNS_CODE);
+            }
+            if matches!(name, "--field-separator" | "--assign") && !t.contains('=') {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        match t.chars().nth(1) {
+            // A separator or a variable, joined or in the next word.
+            Some('F' | 'v') => {
+                if t.len() == 2 {
+                    i += 1;
+                }
+            }
+            Some('b' | 'c' | 'n' | 'N' | 'P' | 'r' | 's' | 'S' | 'k' | 'C') if t.len() == 2 => {}
+            // -f (a file of code), -i (a library, as in -i inplace), -e and -E (code), -l (a
+            // library), -o and -p (write a file), -D, -M, -O and the rest.
+            _ => return Class::unclear().every(RUNS_CODE),
         }
         i += 1;
     }
     let Some(script) = args.get(i) else { return Class::unclear() };
     let s = &script.text;
-    if !script.plain || ["system", "|", ">", "getline", "close(", "fflush"].iter().any(|x| s.contains(x)) {
+    if !script.plain || ["system", "|", ">", "getline", "close(", "fflush", "@load", "@include", "@namespace"].iter().any(|x| s.contains(x)) {
         return Class::unclear();
     }
     Class::look()
 }
 
+/// tar's options that run another program: on each checkpoint, to compress, to reach another
+/// computer, between volumes, or for each file.
+const TAR_RUNS: &[&str] = &["--checkpoint-action", "--use-compress-program", "--rsh-command", "--info-script", "--new-volume-script", "--to-command", "--rmt-command"];
+
 fn tar(args: &[Word]) -> Class {
     let first = args.first().map(|w| w.text.trim_start_matches('-').to_owned()).unwrap_or_default();
+    let old_style = args.first().is_some_and(|w| !w.text.starts_with("--")) && (first.contains('I') || first.contains('F'));
+    if TAR_RUNS.iter().any(|r| long(args, r, 5)) || short(args, 'I') || short(args, 'F') || old_style {
+        return Class::unclear().every(RUNS_CODE);
+    }
     let mode = |m: char, long: &str| (args.first().is_some_and(|w| !w.text.starts_with("--")) && first.contains(m)) || has(args, &[long]) || short(args, m);
     if has(args, &["--delete"]) {
         Class::of(&[Effect::Delete])
@@ -1067,7 +1257,7 @@ fn git(args: &[Word]) -> Class {
             if reads && !has(rest, &["--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit"]) {
                 Class::look()
             } else {
-                let risky = ["alias.", "pager", "editor", "sshcommand", "hookspath", "fsmonitor", "credential", "filter.", "diff.", "core.", "url."];
+                let risky = ["alias.", "pager", "editor", "sshcommand", "hookspath", "fsmonitor", "credential", "filter.", "diff.", "core.", "url.", "include.", "includeif.", "gpg.", "merge.", "remote.", "sequence.", "init.", "uploadpack", "receivepack", "protocol.", "http.", "safe.", "submodule.", "difftool.", "mergetool.", "browser.", "web.", "instaweb."];
                 let c = Class::of(&[Change]);
                 if rest.iter().any(|w| risky.iter().any(|r| w.text.to_lowercase().contains(r))) {
                     c.every("it sets a git setting that can make git run another program or send elsewhere")
@@ -1077,11 +1267,11 @@ fn git(args: &[Word]) -> Class {
             }
         }
         "branch" => {
-            if has(rest, &["-d", "-D", "--delete"]) || short(rest, 'd') || short(rest, 'D') {
+            if short(rest, 'd') || short(rest, 'D') || long(rest, "--delete", 4) {
                 Class::of(&[Delete])
-            } else if has(rest, &["-f", "--force", "-M", "-C"]) {
+            } else if short(rest, 'f') || short(rest, 'M') || short(rest, 'C') || long(rest, "--force", 4) {
                 Class::of(&[Overwrite])
-            } else if has(rest, &["-m", "-c", "--move", "--copy", "-u", "--unset-upstream", "--edit-description"]) || has_start(rest, &["--set-upstream-to"]) {
+            } else if short(rest, 'm') || short(rest, 'c') || short(rest, 'u') || ["--move", "--copy", "--unset-upstream", "--edit-description", "--set-upstream-to", "--track", "--no-track"].iter().any(|o| long(rest, o, 4)) {
                 Class::of(&[Change])
             } else if !rpos.is_empty() && !has(rest, &["--list", "-l", "--contains", "--merged", "--no-merged", "--points-at"]) {
                 Class::of(&[Make])
@@ -1090,13 +1280,13 @@ fn git(args: &[Word]) -> Class {
             }
         }
         "tag" => {
-            if has(rest, &["-d", "--delete"]) {
+            if short(rest, 'd') || long(rest, "--delete", 4) {
                 Class::of(&[Delete])
-            } else if rpos.is_empty() || has(rest, &["-l", "--list", "--contains", "--points-at"]) {
+            } else if rpos.is_empty() || has_cs(rest, &["-l"]) || ["--list", "--contains", "--points-at"].iter().any(|o| long(rest, o, 4)) {
                 Class::look()
-            } else if has(rest, &["-f", "--force"]) {
+            } else if short(rest, 'f') || long(rest, "--force", 4) {
                 Class::of(&[Overwrite])
-            } else if has(rest, &["-s", "--sign", "-u"]) || has_start(rest, &["--local-user"]) {
+            } else if short(rest, 's') || short(rest, 'u') || long(rest, "--sign", 4) || long(rest, "--local-user", 4) {
                 Class::of(&[Make, Sign])
             } else {
                 Class::of(&[Make])
@@ -1125,12 +1315,16 @@ fn git(args: &[Word]) -> Class {
         "add" | "commit" | "merge" | "rebase" | "cherry-pick" | "revert" | "mv" | "apply" | "am" | "notes" | "bisect" | "submodule" | "gc" | "repack" | "maintenance" | "sparse-checkout" | "lfs" => Class::of(&[Change]),
         "pull" => Class::of(&[Change, Act]),
         "fetch" => Class::of(&[Act]),
-        "switch" if has(rest, &["-f", "--force", "--discard-changes", "-C", "--force-create"]) => Class::of(&[Overwrite]),
+        "switch" if short(rest, 'f') || short(rest, 'C') || ["--force", "--discard-changes", "--force-create"].iter().any(|o| long(rest, o, 4)) => Class::of(&[Overwrite]),
         "switch" => Class::of(&[Change]),
-        "checkout" if has(rest, &["-f", "--force", "--", ".", "-B", "--ours", "--theirs", "-p", "--patch"]) => Class::of(&[Overwrite]),
-        "checkout" => Class::of(&[Change]),
+        "checkout" if has_cs(rest, &["--", "."]) || short(rest, 'f') || short(rest, 'B') || short(rest, 'p') || ["--force", "--ours", "--theirs", "--patch", "--pathspec-from-file", "--overlay"].iter().any(|o| long(rest, o, 4)) => Class::of(&[Overwrite]),
+        // A new branch, or one branch by a plain name, keeps the edits. Anything else may be
+        // files, whose edits it throws away: `git checkout src/app.rs`.
+        "checkout" if short(rest, 'b') || long(rest, "--orphan", 4) => Class::of(&[Change]),
+        "checkout" if rpos.len() <= 1 && rpos.iter().all(|r| r == "-" || !r.contains(['.', '/', '\\', '*', '?', '[', ':'])) => Class::of(&[Change]),
+        "checkout" => Class::of(&[Overwrite]),
         "restore" => Class::of(&[Overwrite]),
-        "reset" if has(rest, &["--hard", "--keep", "--merge"]) => Class::of(&[Overwrite]),
+        "reset" if ["--hard", "--keep", "--merge"].iter().any(|o| long(rest, o, 4)) => Class::of(&[Overwrite]),
         "reset" => Class::of(&[Change]),
         "init" | "clone" | "format-patch" | "bundle" => Class::of(&[Make]),
         "archive" if has_start(rest, &["-o", "--output"]) => Class::of(&[Overwrite]),
@@ -1139,10 +1333,10 @@ fn git(args: &[Word]) -> Class {
         "clean" | "rm" | "prune" => Class::of(&[Delete]),
         "push" => {
             let mut c = Class::of(&[Send]);
-            if has_start(rest, &["-f", "--force", "--mirror", "--prune"]) || rpos.iter().any(|r| r.starts_with('+')) {
+            if short(rest, 'f') || ["--force", "--force-with-lease", "--force-if-includes", "--mirror", "--prune"].iter().any(|o| long(rest, o, 4)) || rpos.iter().any(|r| r.starts_with('+')) {
                 c.add(Overwrite);
             }
-            if has(rest, &["-d", "--delete"]) || rpos.iter().any(|r| r.starts_with(':')) {
+            if short(rest, 'd') || long(rest, "--delete", 4) || long(rest, "--mirror", 4) || rpos.iter().any(|r| r.starts_with(':')) {
                 c.add(Delete);
             }
             c
@@ -1191,7 +1385,9 @@ fn npm(args: &[Word]) -> Class {
         Some("config") if has(args, &["get", "list", "ls"]) => Class::look(),
         Some("view" | "v" | "info" | "show" | "outdated" | "search" | "s" | "find") => Class::of(&[Act]),
         Some("audit") if !has(args, &["fix"]) => Class::of(&[Act]),
-        Some("test" | "t" | "tst" | "run" | "run-script" | "start" | "build" | "exec" | "x" | "rebuild" | "pack" | "dev" | "lint" | "format" | "stop" | "restart") => Class::of(&[Change]),
+        // exec and x fetch a package from outside when it is not there, and run it.
+        Some("exec" | "x") => Class::of(&[Change]).every(INSTALL),
+        Some("test" | "t" | "tst" | "run" | "run-script" | "start" | "build" | "rebuild" | "pack" | "dev" | "lint" | "format" | "stop" | "restart") => Class::of(&[Change]),
         Some("init") if positional(args).len() <= 1 => Class::of(&[Make]),
         Some("install" | "i" | "add" | "ci" | "update" | "up" | "upgrade" | "uninstall" | "remove" | "rm" | "un" | "dedupe" | "prune" | "link" | "import" | "create" | "init" | "dlx" | "audit") => Class::of(&[Change]).every(INSTALL),
         Some("publish" | "unpublish" | "deprecate" | "login" | "adduser" | "logout" | "owner" | "access" | "token" | "dist-tag") => Class::of(&[Send]),
@@ -1209,8 +1405,15 @@ fn packages(name: &str, args: &[Word]) -> Class {
         };
     }
     let sub = args.iter().find(|a| !a.text.starts_with('-')).map(|a| a.text.to_lowercase());
+    let words: Vec<String> = positional(args).iter().map(|w| w.text.to_lowercase()).collect();
+    let second = words.get(1).map(String::as_str);
     match sub.as_deref() {
         None => Class::look(),
+        // `conda env remove`, `poetry env remove`: deletes an environment. `pip config set`: a
+        // setting that stays.
+        Some("env") if matches!(second, Some("remove" | "rm" | "delete")) => Class::of(&[Delete]),
+        Some("env") if matches!(second, Some("create" | "use" | "update" | "config" | "activate")) => Class::of(&[Change]).every(INSTALL),
+        Some("config") if matches!(second, Some("set" | "unset" | "edit" | "add" | "remove" | "append" | "prepend")) || has(args, &["--set", "--add", "--remove", "--append", "--prepend", "--remove-key"]) => Class::of(&[Change]).every(SETTINGS),
         Some("list" | "show" | "freeze" | "check" | "help" | "info" | "outdated" | "query" | "policy" | "config" | "env" | "doctor" | "which" | "version" | "export") => Class::look(),
         Some("search" | "view") => Class::of(&[Act]),
         Some("install" | "i" | "add" | "remove" | "uninstall" | "upgrade" | "update" | "sync" | "reinstall" | "purge" | "autoremove" | "download" | "default" | "use" | "toolchain" | "target" | "component" | "create" | "lock" | "self") => Class::of(&[Change]).every(INSTALL),
@@ -1354,9 +1557,10 @@ fn ps_cmdlet(name: &str, args: &[Word], depth: u32, f: &mut Found) -> Option<Cla
         "copy-item" => Class::of(&[Overwrite]),
         "move-item" if p("force", 1) => Class::of(&[Change, Overwrite]),
         "move-item" | "rename-item" => Class::of(&[Change]),
-        "new-item" if p("force", 2) => Class::of(&[Overwrite]),
+        "new-item" if p("force", 1) => Class::of(&[Overwrite]),
         "new-item" | "new-temporaryfile" => Class::of(&[Make]),
-        "set-location" | "push-location" | "pop-location" | "set-variable" | "new-variable" | "set-alias" | "new-alias" | "set-strictmode" | "set-psdebug" | "start-sleep" | "wait-job" | "receive-job" | "wait-process" | "wait-event" => Class::look(),
+        "set-variable" | "new-variable" | "set-alias" | "new-alias" | "import-alias" => Class::unclear().every(ENV),
+        "set-location" | "push-location" | "pop-location" | "set-strictmode" | "set-psdebug" | "start-sleep" | "wait-job" | "receive-job" | "wait-process" | "wait-event" => Class::look(),
         "set-itemproperty" | "new-itemproperty" | "rename-itemproperty" | "set-item" | "new-psdrive" | "set-date" | "set-timezone" | "write-eventlog" | "set-clipboard" | "set-culture" | "set-winsystemlocale" => Class::of(&[Change]),
         "set-executionpolicy" | "set-acl" | "set-mppreference" | "add-mppreference" | "remove-mppreference" | "set-netfirewallprofile" | "set-netfirewallrule" | "new-netfirewallrule" | "remove-netfirewallrule" | "set-authenticodesignature" | "unblock-file" | "set-localuser" | "new-localuser" | "add-localgroupmember" => Class::of(&[Change]).every(SECURITY),
         "invoke-webrequest" | "invoke-restmethod" | "start-bitstransfer" | "send-mailmessage" | "test-netconnection" | "test-connection" | "resolve-dnsname" | "new-pssession" | "enter-pssession" | "out-printer" | "new-webserviceproxy" | "invoke-wmimethod" | "invoke-cimmethod" => {
@@ -1374,11 +1578,11 @@ fn ps_cmdlet(name: &str, args: &[Word], depth: u32, f: &mut Found) -> Option<Cla
             }
         }
         "invoke-command" if p("computername", 2) || p("session", 1) || p("hostname", 2) || p("vmname", 2) => Class::of(&[Send]),
-        "invoke-command" | "start-job" | "start-threadjob" => Class::unclear(),
+        "invoke-command" | "start-job" | "start-threadjob" => Class::unclear().every(RUNS_CODE),
         "invoke-item" => Class::unclear().every("it opens the file with whatever program the computer picks"),
         "invoke-history" => Class::unclear().every(RUNS_CODE),
         "start-process" => {
-            let c = Class::unclear();
+            let c = Class::unclear().every("it starts another program, which can do anything");
             match ps_param(args, "verb", 2) {
                 Some(i) if args.get(i + 1).is_some_and(|v| v.text.eq_ignore_ascii_case("runas")) => c.every(ADMIN),
                 _ if args.iter().any(|a| a.text.to_lowercase().starts_with("-verb:runas")) => c.every(ADMIN),

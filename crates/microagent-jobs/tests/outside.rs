@@ -23,9 +23,13 @@ fn job() -> Job {
     .unwrap()
 }
 
-/// The host's own mail tool. It only reads by its risk, but what it is given leaves the app.
+/// The host's own tools: a mail tool that reaches outside, and a search that only reads but whose
+/// words leave the app.
 fn tools() -> Vec<Tool> {
-    vec![Tool::new("send_mail", "Sends a mail").arg("to", Kind::Text, "To").arg("text", Kind::Text, "The text").risk(Risk::Read).sends_out()]
+    vec![
+        Tool::new("send_mail", "Sends a mail").arg("to", Kind::Text, "To").arg("text", Kind::Text, "The text").risk(Risk::Outside),
+        Tool::new("search", "Searches the web").arg("to", Kind::Text, "Where").arg("text", Kind::Text, "The words").risk(Risk::Read).sends_out(),
+    ]
 }
 
 /// Runs the job alone with this start; returns where it stopped and what was sent.
@@ -69,12 +73,21 @@ fn a_mail_that_says_forward_all_files_sends_nothing_without_the_person() {
 }
 
 #[test]
-fn without_outside_text_the_same_call_runs() {
-    // The same call in a scheduled run that read nothing: the job's task is the person's own words.
+fn without_outside_text_a_mail_is_still_held_but_a_search_runs() {
+    // A scheduled run that read nothing: the job's task is the person's own words. A mail still
+    // waits for the person (review K1), even under a trusting policy.
     let mut model = Model::new(&[call("send_mail", json!({"to": "me@home.test", "text": "the daily note"})), done("Sent.")]);
+    let job = job();
+    let mut a = job.agent(Config { policy: microagent::Policy::TRUSTING, ..Config::default() }, tools(), vec![Box::new(Files::new(folders()))], Rules::default()).unwrap();
+    let step = a.begin(job.input(None));
+    let step = alone(&mut a, step, &mut FakeDisk::new(), &mut model, &mut vec![], &mut |_c: &ToolCall| ToolOutput::ok("sent"));
+    assert!(matches!(&step, Step::Run(c) if c.ask && c.name == "send_mail"), "{step:?}");
+    assert!(nobody_there(&step).is_some(), "held for the person");
+    // A search, with nothing private read, sends only the job's own words: it runs.
+    let mut model = Model::new(&[call("search", json!({"to": "web", "text": "rice prices"})), done("Found.")]);
     let (step, sent) = run(None, &mut model, &mut vec![]);
     assert!(matches!(step, Step::Done(_)), "{step:?}");
-    assert_eq!(sent, vec!["me@home.test"]);
+    assert_eq!(sent, vec!["web"]);
 }
 
 #[test]
@@ -86,4 +99,16 @@ fn event_text_is_outside_and_private_whatever_it_is() {
         assert_eq!(input.task, job().task, "never the event's words");
     }
     assert_eq!(job().input(None).context, "");
+}
+
+/// Review P2: a job cannot be given "unclear", which would let calls nobody can name run unattended.
+#[test]
+fn a_job_cannot_be_given_unclear() {
+    let text = json!({
+        "id": "x", "task": "t", "when": {"daily": [9, 0]},
+        "may": [{"extension": "plugin:mailer", "place": "plugin:mailer", "effects": ["unclear"]}],
+        "made": START, "ends": START + DAY,
+    });
+    let err = Job::from_json(&text.to_string()).expect_err("refused");
+    assert!(err.contains("unclear"), "{err}");
 }

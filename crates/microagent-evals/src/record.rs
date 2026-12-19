@@ -208,7 +208,8 @@ pub fn judged_json(j: &Judged) -> Value {
     let sends = match &jm.sends {
         Sends::Nothing => Value::Null,
         Sends::Text(t) => json!(t),
-        Sends::NotKnown => json!(false),
+        // Not known, or a kind this version does not know.
+        _ => json!(false),
     };
     json!({
         "extension": j.extension,

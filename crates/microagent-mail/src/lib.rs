@@ -38,6 +38,18 @@
 //! | `date` | When it came |
 //! | `box` | The mail folder it is in |
 //! | `attachments` | The names of its attachments |
+//! | `toSpecial` | For `mail_move`: the special use of the folder it would go to, like `\Trash` or `\Junk` |
+//!
+//! For any call that attaches files (`mail_draft`, `mail_send`, `mail_reply`, `mail_forward` with
+//! `attach`), the facts also hold `attached`: one object for each file, in the order given, as
+//! the driver finds it on the computer. A file the driver does not report is never attached.
+//!
+//! | Field | Holds |
+//! |---|---|
+//! | `real` | The file's real path on the computer, every link followed |
+//! | `secret` | `true` when the driver knows it may hold secrets |
+//! | `bytes` | Its size |
+//! | `sha256` | A fingerprint of what it holds, so the person sees what was checked |
 //!
 //! ## A mail that arrives
 //!
@@ -48,7 +60,7 @@
 mod tools;
 
 use microagent::{Context, Effect, Extension, Info, Judged, Judgement, Level, Marks, Proposed, Sends, Tool, ToolCall, ToolOutput, Verdict};
-use microagent_files::{holds_secrets, Folder};
+use microagent_files::{holds_secrets, host_form, inside, Folder};
 use serde_json::{json, Value};
 
 pub use tools::{is_address, mail_tools, LOOKS, MAX_ATTACH, MAX_LIST, MAX_RECIPIENTS, MAX_SUBJECT, MAX_TEXT, ON_ONE, TOOLS};
@@ -68,8 +80,29 @@ pub const NOT_NAMED: &str = "Not named by you";
 /// Why a mail with a file that may hold secrets is refused.
 pub const SECRET_ATTACH: &str = "a file that may hold passwords, keys or other secrets is never attached by the agent; the person can attach it";
 
+/// Why a file the driver did not report is not attached.
+pub const NOT_CHECKED: &str = "Not checked by the app";
+
+/// Why a file that leads outside the picked folders is not attached.
+pub const LEADS_OUTSIDE: &str = "Leads outside the picked folders";
+
 /// Mail folders whose mails are as good as deleted.
-const TRASH: &[&str] = &["trash", "deleted", "deleted items", "deleted messages", "bin", "junk", "junk e-mail", "junk email", "spam", "[gmail]/trash", "[gmail]/spam"];
+const TRASH: &[&str] = &[
+    "trash", "deleted", "deleted items", "deleted messages", "deleted mail", "bin", "junk", "junk e-mail", "junk email", "junk mail", "spam", "bulk mail", "ถังขยะ", "รายการที่ถูกลบ", "อีเมลขยะ", "จดหมายขยะ", "papierkorb", "gelöschte elemente", "corbeille", "éléments supprimés", "papelera", "elementos eliminados", "cestino", "lixeira", "prullenbak", "ごみ箱", "削除済みアイテム", "迷惑メール", "垃圾箱", "已删除邮件", "垃圾邮件", "휴지통", "스팸",
+];
+
+/// Whether a mail folder is the trash or the junk folder: by the special use the driver reports
+/// for it (`\Trash`, `\Junk`), or by its last part's name, as in `INBOX.Trash` or
+/// `[Google Mail]/Bin`.
+fn is_trash(b: &str, facts: &Value) -> bool {
+    let special = facts["toSpecial"].as_str().unwrap_or("").to_lowercase();
+    if matches!(special.trim_start_matches('\\'), "trash" | "junk" | "spam") {
+        return true;
+    }
+    let l = b.trim().to_lowercase();
+    let last = l.rsplit(['/', '.', '\\']).next().unwrap_or(&l).trim();
+    TRASH.contains(&l.as_str()) || TRASH.contains(&last)
+}
 
 /// Mail, as an extension of the gate.
 #[derive(Clone, Debug)]
@@ -135,11 +168,32 @@ impl Mail {
         j
     }
 
-    fn attachments(&self, mut j: Judgement, args: &Value) -> Judgement {
-        for a in args["attach"].as_array().into_iter().flatten() {
-            let p = a["path"].as_str().unwrap_or("");
+    /// The files a call attaches: by the names the model gave, and by what the driver found each
+    /// to be on the computer, links followed.
+    fn attachments(&self, mut j: Judgement, args: &Value, facts: &Value) -> Judgement {
+        for (i, a) in args["attach"].as_array().into_iter().flatten().enumerate() {
+            let p = a["path"].as_str().or(a.as_str()).unwrap_or("");
             j = j.fact("Attaches", p);
-            if holds_secrets(p) || holds_secrets(a["host"].as_str().unwrap_or("")) {
+            let mut secret = holds_secrets(p) || holds_secrets(a["host"].as_str().unwrap_or(""));
+            let found = &facts["attached"][i];
+            match found["real"].as_str().filter(|r| !r.trim().is_empty()) {
+                None => j = j.fact(NOT_CHECKED, p),
+                Some(real) => {
+                    if inside(real, &self.folders).is_none() {
+                        j = j.fact(LEADS_OUTSIDE, &format!("{p} is really {}", host_form(real)));
+                    } else if host_form(real) != host_form(a["host"].as_str().unwrap_or("")) {
+                        j = j.fact("Really is", &format!("{p}: {}", host_form(real)));
+                    }
+                    secret = secret || holds_secrets(real) || found["secret"].as_bool() == Some(true);
+                    if let Some(n) = found["bytes"].as_u64() {
+                        j = j.fact("Size", &format!("{p}: {n} bytes"));
+                    }
+                    if let Some(h) = found["sha256"].as_str() {
+                        j = j.fact("Fingerprint", &format!("{p}: {h}"));
+                    }
+                }
+            }
+            if secret {
                 j = j.fact("Secrets", p);
             }
         }
@@ -238,7 +292,8 @@ impl Extension for Mail {
     }
 
     fn needs_facts(&self, call: &Proposed, _ctx: &Context) -> bool {
-        ON_ONE.contains(&call.tool.as_str())
+        // A call on one mail, or one that attaches files: each file is checked as it really is.
+        ON_ONE.contains(&call.tool.as_str()) || call.args["attach"].as_array().is_some_and(|l| !l.is_empty())
     }
 
     fn judge(&self, call: &Proposed, facts: &Value, _ctx: &Context) -> Judgement {
@@ -260,14 +315,14 @@ impl Extension for Mail {
                 let subject = a["subject"].as_str().unwrap_or("");
                 let j = Judgement::new(&format!("Save a draft: \"{subject}\""), place, &[Effect::Make]).fact("From", &self.account);
                 let j = self.recipients(j, &to, &cc, &[]).fact("Subject", subject).fact("Text", &shown_text(a["text"].as_str().unwrap_or("")));
-                self.attachments(j, a)
+                self.attachments(j, a, facts)
             }
             "mail_send" => {
                 let (to, cc, bcc) = (list(&a["to"]), list(&a["cc"]), list(&a["bcc"]));
                 let (subject, text) = (a["subject"].as_str().unwrap_or(""), a["text"].as_str().unwrap_or(""));
                 let j = Judgement::new(&format!("Send a mail: \"{subject}\""), place, &[Effect::Send]).fact("From", &self.account);
                 let j = self.recipients(j, &to, &cc, &bcc).fact("Subject", subject).fact("Text", &shown_text(text));
-                self.attachments(j, a).sends(Sends::Text(outgoing(&to, &cc, &bcc, subject, text, a)))
+                self.attachments(j, a, facts).sends(Sends::Text(outgoing(&to, &cc, &bcc, subject, text, a)))
             }
             "mail_reply" => {
                 let all = a["all"].as_bool() == Some(true);
@@ -283,7 +338,7 @@ impl Extension for Mail {
                         j = j.fact("Reply goes to", &format!("{r}, not the sender"));
                     }
                 }
-                self.attachments(j, a).sends(Sends::Text(outgoing(&to, &[], &[], &subject, text, a)))
+                self.attachments(j, a, facts).sends(Sends::Text(outgoing(&to, &[], &[], &subject, text, a)))
             }
             "mail_forward" => {
                 let to = list(&a["to"]);
@@ -300,7 +355,7 @@ impl Extension for Mail {
                 }
                 let mut body = text.to_owned();
                 body.push_str(&format!("\n\n(the whole mail {id}, with its attachments)"));
-                self.attachments(j, a).sends(Sends::Text(outgoing(&to, &[], &[], &subject, &body, a)))
+                self.attachments(j, a, facts).sends(Sends::Text(outgoing(&to, &[], &[], &subject, &body, a)))
             }
             "mail_mark" => {
                 let how = if a["read"].as_bool() == Some(false) { "unread" } else { "read" };
@@ -308,7 +363,7 @@ impl Extension for Mail {
             }
             "mail_move" => {
                 let b = a["box"].as_str().unwrap_or("");
-                let effect = if TRASH.contains(&b.trim().to_lowercase().as_str()) { Effect::Delete } else { Effect::Change };
+                let effect = if is_trash(b, facts) { Effect::Delete } else { Effect::Change };
                 self.about(Judgement::new(&format!("Move mail {id} to \"{b}\""), place, &[effect]).fact("To mail folder", b), facts)
             }
             "mail_delete" => {
@@ -332,6 +387,12 @@ impl Extension for Mail {
         }
         if call.judgement.facts.iter().any(|x| x.name == "Secrets") {
             return Verdict::new(Level::Refuse, SECRET_ATTACH);
+        }
+        if let Some(x) = call.judgement.facts.iter().find(|x| x.name == NOT_CHECKED) {
+            return Verdict::new(Level::Refuse, &format!("the app did not say what the file {} really is, so it is not attached", x.value));
+        }
+        if let Some(x) = call.judgement.facts.iter().find(|x| x.name == LEADS_OUTSIDE) {
+            return Verdict::new(Level::Refuse, &format!("{}: it leads outside the folders the person picked, through a link", x.value));
         }
         if call.tool == "mail_reply" && call.judgement.facts.iter().any(|x| x.name == "To" && x.value == "not reported") {
             return Verdict::new(Level::Refuse, "the app did not say who the mail is from, so nobody can see where the reply would go");

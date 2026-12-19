@@ -10,7 +10,7 @@
 //! - [`Job`] is the form of a job: when it starts, what it does, what it may do without asking,
 //!   and its limits. Anything this version does not know is refused.
 //! - [`Book`] is the check: is a job due, is it allowed, is it already running? It also stops
-//!   loops (a job's own writes never start a job), keeps the daily limit, and skips or runs once
+//!   loops (a job's own writes, as the host reports them, never start a job), keeps the daily limit, and skips or runs once
 //!   after a missed time.
 //! - [`nobody_there`] says which steps need the person; [`Held`] is a run that waits for them.
 //! - [`Event`]s (a file arrived, a mail came) are written by others: [`Job::input`] puts their text

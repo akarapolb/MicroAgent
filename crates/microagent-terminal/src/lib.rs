@@ -176,7 +176,8 @@ impl Extension for Terminal {
         let folder = call.args["folder"].as_str().unwrap_or("");
         let Ok(at) = locate(folder, &self.folders) else { return Judgement::unclear() };
         let f = self.assess(command, &at.shown);
-        let programs = if f.programs.is_empty() { "nothing".to_owned() } else { f.programs.iter().take(6).cloned().collect::<Vec<_>>().join(", ") };
+        // Every program, so a yes for some never covers a line that runs one more.
+        let programs = if f.programs.is_empty() { "nothing".to_owned() } else { f.programs.join(", ") };
         // A permission for the task covers the same programs in the same folder.
         let place = format!("{} ({programs})", at.host);
         let title = format!("Run \"{}\"", one_line(command));

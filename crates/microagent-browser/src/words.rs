@@ -36,17 +36,30 @@ pub const RECORDS: &[&str] = &[
 
 /// Buys or pays: checkout, pay and place order are a buy.
 pub const BUY: &[&str] = &[
-    "buy", "buy now", "pay", "pay now", "payment", "purchase", "checkout", "check out", "place order", "order now", "confirm order", "complete order", "submit order", "confirm and pay", "donate", "transfer", "book", "book now", "reserve", "rent",
+    "buy", "buy now", "pay", "pay now", "payment", "purchase", "checkout", "check out", "place order", "order now", "confirm order", "complete order", "submit order", "confirm and pay", "donate", "transfer", "book", "book now", "reserve", "rent", "sell", "sell now", "withdraw",
     "ซื้อ", "ซื้อเลย", "สั่งซื้อ", "ชำระ", "ชำระเงิน", "จ่ายเงิน", "โอน", "โอนเงิน", "จอง", "จองเลย", "เช็คเอาท์", "เช็กเอาต์", "บริจาค",
 ];
 
-pub const DELETE: &[&str] = &["delete", "remove", "erase", "discard", "unsubscribe", "deactivate", "close account", "cancel order", "cancel booking", "cancel subscription", "ลบ", "นำออก", "ยกเลิกคำสั่งซื้อ", "ยกเลิกการจอง", "ยกเลิกการสมัคร", "ปิดบัญชี"];
+pub const DELETE: &[&str] = &["delete", "remove", "erase", "discard", "trash", "empty trash", "empty bin", "empty", "revoke", "uninstall", "unsubscribe", "deactivate", "close account", "cancel order", "cancel booking", "cancel subscription", "ลบ", "นำออก", "ยกเลิกคำสั่งซื้อ", "ยกเลิกการจอง", "ยกเลิกการสมัคร", "ปิดบัญชี"];
 
-pub const SIGN: &[&str] = &["accept", "agree", "i agree", "sign up", "register", "apply", "subscribe", "consent", "enroll", "sign here", "e-sign", "ยอมรับ", "ตกลง", "สมัคร", "ลงทะเบียน", "ยินยอม", "ลงนาม"];
+pub const SIGN: &[&str] = &["accept", "agree", "i agree", "sign up", "register", "apply", "subscribe", "consent", "enroll", "sign here", "e-sign", "sign", "open account", "approve", "authorize", "authorise", "allow", "grant", "invite", "ยอมรับ", "ตกลง", "สมัคร", "ลงทะเบียน", "ยินยอม", "ลงนาม"];
 
-pub const SEND: &[&str] = &["send", "submit", "post", "publish", "reply", "comment", "share", "tweet", "save", "upload", "ส่ง", "ส่งข้อความ", "โพสต์", "เผยแพร่", "แชร์", "ตอบกลับ", "ยืนยัน", "บันทึก", "อัปโหลด"];
+pub const SEND: &[&str] = &["send", "submit", "post", "publish", "reply", "comment", "share", "tweet", "save", "upload", "confirm", "proceed", "forward", "ส่ง", "ส่งข้อความ", "โพสต์", "เผยแพร่", "แชร์", "ตอบกลับ", "ยืนยัน", "บันทึก", "อัปโหลด"];
 
 pub const SEARCH: &[&str] = &["search", "find", "look up", "ค้นหา"];
+
+/// Signing in or out is not signing anything: taken out before the sign words are looked for.
+pub const NOT_SIGN: &[&str] = &["sign in", "sign out", "sign-in", "sign-out", "signin", "signout"];
+
+/// Words of a button that makes something new on the site: a draft, a row, a folder.
+pub const MAKE: &[&str] = &["new", "create", "add", "add new", "add row", "add line", "new draft", "duplicate", "copy", "เพิ่ม", "สร้าง", "สร้างใหม่"];
+
+/// Words of a button that only moves around the page or the site. Any other button nobody can name
+/// is unclear, so it asks.
+pub const NAV: &[&str] = &[
+    "next", "previous", "prev", "back", "more", "show more", "load more", "see more", "read more", "less", "show less", "close", "dismiss", "menu", "filter", "filters", "sort", "expand",
+    "collapse", "open", "view", "details", "show", "hide", "home", "help", "zoom", "page", "tab", "top", "skip", "cancel", "ถัดไป", "ก่อนหน้า", "ย้อนกลับ", "ดูเพิ่มเติม", "ปิด", "เมนู", "ตัวกรอง", "เรียง", "ดู",
+];
 
 /// Whether `label` holds one of `words`. An English word must stand alone, so "order" does not
 /// match "border" nor "book" "books"; Thai, written without spaces, is matched anywhere.
@@ -100,7 +113,7 @@ pub fn says(label: &str) -> Option<Says> {
         Some(Says::Cart)
     } else if has_word(&l, DELETE) {
         Some(Says::Delete)
-    } else if has_word(&l, SIGN) {
+    } else if has_word(&NOT_SIGN.iter().fold(l.clone(), |acc, w| remove_word(&acc, w)), SIGN) {
         Some(Says::Sign)
     } else if has_word(&l, SEND) {
         Some(Says::Send)

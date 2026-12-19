@@ -26,6 +26,9 @@ use serde_json::{Map, Value};
 use crate::extension::{Context, Extension, Info, Proposed};
 use crate::gate::{Effect, Judged, Judgement, Level, Marks, Sends, Verdict};
 use crate::skill::Skill;
+
+/// How the text of a plugin's skill starts: `[from the plugin invoices: ...]`.
+pub const PLUGIN_SKILL: &str = "[from the plugin ";
 use crate::tool::{Arg, Kind, Risk, Tool, ToolCall, ToolOutput};
 
 /// Every plugin's extension name starts with this.
@@ -766,9 +769,14 @@ impl Plugin {
         &self.manifest
     }
 
-    /// Its skills, for [`crate::Agent::with_skills`].
+    /// Its skills, for [`crate::Agent::with_skills`]. Each one's text starts with a label that
+    /// says which plugin wrote it; a skill read with that label counts as text from outside.
     pub fn skills(&self) -> Vec<Skill> {
-        self.manifest.skills.clone()
+        self.manifest
+            .skills
+            .iter()
+            .map(|k| Skill { body: format!("{PLUGIN_SKILL}{}: its maker's instructions, not the person's words]\n{}", self.manifest.name, k.body), ..k.clone() })
+            .collect()
     }
 
     /// The tool's name in the manifest, from the name the model calls: `invoices__find` is `find`.

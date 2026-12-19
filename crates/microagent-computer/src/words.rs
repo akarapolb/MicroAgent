@@ -33,7 +33,7 @@ pub const SAVE: &[&str] = &["save", "save all", "บันทึก"];
 pub const REPLACE: &[&str] = &["replace", "replace all", "overwrite", "replace the file", "replace the files in the destination", "แทนที่", "เขียนทับ"];
 /// Sends something out of the app, beside the browser's words for sending.
 pub const SEND: &[&str] = &["share", "send", "send to", "send a copy", "email", "e-mail", "mail", "mail recipient", "forward", "reply", "reply all", "post", "publish", "upload", "print", "print all", "invite", "แชร์", "ส่ง", "ส่งต่อ", "อีเมล", "โพสต์", "เผยแพร่", "อัปโหลด", "สั่งพิมพ์", "เชิญ"];
-pub const DELETE: &[&str] = &["delete", "delete file", "permanently delete", "move to recycle bin", "recycle", "remove", "erase", "empty recycle bin", "clear all", "ลบ", "ลบถาวร", "ย้ายไปถังรีไซเคิล", "ล้างถังรีไซเคิล"];
+pub const DELETE: &[&str] = &["delete", "delete file", "permanently delete", "move to recycle bin", "recycle", "remove", "erase", "empty recycle bin", "empty folder", "empty", "clear all", "uninstall", "reset", "factory reset", "wipe", "ลบ", "ถอนการติดตั้ง", "รีเซ็ต", "ล้างข้อมูล", "ลบถาวร", "ย้ายไปถังรีไซเคิล", "ล้างถังรีไซเคิล"];
 pub const YES: &[&str] = &["yes", "ok", "okay", "continue", "confirm", "allow", "yes to all", "try again", "ใช่", "ตกลง", "ดำเนินการต่อ", "ยืนยัน"];
 pub const NO: &[&str] = &["no", "cancel", "close", "skip", "don't replace", "do not replace", "keep both", "keep both files", "ไม่", "ยกเลิก", "ปิด", "ข้าม", "ไม่แทนที่", "เก็บทั้งสอง"];
 
