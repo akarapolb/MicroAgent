@@ -189,6 +189,15 @@ impl Files {
     }
 }
 
+/// Whether a path is a file some program runs, or reads as settings, by itself later: git's hooks
+/// and config, a shell's login script, a startup or autostart folder.
+fn runs_by_itself(path: &str) -> bool {
+    let p = path.replace('\\', "/").to_lowercase();
+    let name = p.rsplit('/').next().unwrap_or("");
+    p.contains(".git/hooks/") || p.ends_with(".git/config") || p.contains("/start menu/programs/startup/") || p.contains(".config/autostart/") || p.contains("launchagents/") || p.contains(".husky/")
+        || matches!(name, ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv" | ".bash_login" | ".gitconfig" | ".npmrc" | ".pypirc" | "microsoft.powershell_profile.ps1" | "profile.ps1" | ".envrc")
+}
+
 /// A search's lines without those from files that may hold secrets, and a note when some were
 /// left out. Each line is `path:line: text`; a path never has `:` in it.
 fn without_secrets(found: &str) -> String {
@@ -381,6 +390,13 @@ impl Extension for Files {
         if call.judgement.facts.iter().any(|x| x.name == "Secrets") {
             let what = if call.tool == "files_read" { "Reading it" } else { "It touches it" };
             return Verdict::new(Level::EveryTime, &format!("{first} may hold passwords, keys or other secrets. {what} is asked every time."));
+        }
+        // A file that runs by itself later, or settings that make a program run one: git's hooks
+        // and config, a login script, a startup folder.
+        let changes = !call.judgement.only_looks();
+        let runs_later = [fact("File"), fact("Path"), fact("To"), fact("Folder")].iter().any(|p| runs_by_itself(p));
+        if changes && runs_later {
+            return Verdict::new(Level::EveryTime, &format!("{first} is a file a program runs, or reads as settings, by itself later. Writing it is asked every time."));
         }
         if call.tool == "files_read" {
             if f["size"].as_u64().is_some_and(|n| n > MAX_READ) {

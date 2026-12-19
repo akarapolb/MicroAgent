@@ -409,7 +409,7 @@ fn ps_words(w: &[Word], depth: u32, f: &mut Found, call_op: bool) -> Class {
     let expression = first.quoted || t.starts_with(['$', '[', '(', '@', '!', '{']) || t.chars().next().is_some_and(|c| c.is_ascii_digit()) || (t.starts_with('-') && t.chars().nth(1).is_some_and(|c| c.is_ascii_digit()));
     if expression {
         if w.iter().any(|x| x.text.contains("::")) {
-            let mut c = Class::unclear();
+            let mut c = Class::unclear().every("it calls .NET directly, which can do anything");
             c.lines.push(("Calls .NET".into(), w.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ")));
             return c;
         }
@@ -1242,7 +1242,7 @@ fn git(args: &[Word]) -> Class {
             if reads && !has(rest, &["--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit"]) {
                 Class::look()
             } else {
-                let risky = ["alias.", "pager", "editor", "sshcommand", "hookspath", "fsmonitor", "credential", "filter.", "diff.", "core.", "url."];
+                let risky = ["alias.", "pager", "editor", "sshcommand", "hookspath", "fsmonitor", "credential", "filter.", "diff.", "core.", "url.", "include.", "includeif.", "gpg.", "merge.", "remote.", "sequence.", "init.", "uploadpack", "receivepack", "protocol.", "http.", "safe.", "submodule.", "difftool.", "mergetool.", "browser.", "web.", "instaweb."];
                 let c = Class::of(&[Change]);
                 if rest.iter().any(|w| risky.iter().any(|r| w.text.to_lowercase().contains(r))) {
                     c.every("it sets a git setting that can make git run another program or send elsewhere")
@@ -1370,7 +1370,9 @@ fn npm(args: &[Word]) -> Class {
         Some("config") if has(args, &["get", "list", "ls"]) => Class::look(),
         Some("view" | "v" | "info" | "show" | "outdated" | "search" | "s" | "find") => Class::of(&[Act]),
         Some("audit") if !has(args, &["fix"]) => Class::of(&[Act]),
-        Some("test" | "t" | "tst" | "run" | "run-script" | "start" | "build" | "exec" | "x" | "rebuild" | "pack" | "dev" | "lint" | "format" | "stop" | "restart") => Class::of(&[Change]),
+        // exec and x fetch a package from outside when it is not there, and run it.
+        Some("exec" | "x") => Class::of(&[Change]).every(INSTALL),
+        Some("test" | "t" | "tst" | "run" | "run-script" | "start" | "build" | "rebuild" | "pack" | "dev" | "lint" | "format" | "stop" | "restart") => Class::of(&[Change]),
         Some("init") if positional(args).len() <= 1 => Class::of(&[Make]),
         Some("install" | "i" | "add" | "ci" | "update" | "up" | "upgrade" | "uninstall" | "remove" | "rm" | "un" | "dedupe" | "prune" | "link" | "import" | "create" | "init" | "dlx" | "audit") => Class::of(&[Change]).every(INSTALL),
         Some("publish" | "unpublish" | "deprecate" | "login" | "adduser" | "logout" | "owner" | "access" | "token" | "dist-tag") => Class::of(&[Send]),
@@ -1388,8 +1390,15 @@ fn packages(name: &str, args: &[Word]) -> Class {
         };
     }
     let sub = args.iter().find(|a| !a.text.starts_with('-')).map(|a| a.text.to_lowercase());
+    let words: Vec<String> = positional(args).iter().map(|w| w.text.to_lowercase()).collect();
+    let second = words.get(1).map(String::as_str);
     match sub.as_deref() {
         None => Class::look(),
+        // `conda env remove`, `poetry env remove`: deletes an environment. `pip config set`: a
+        // setting that stays.
+        Some("env") if matches!(second, Some("remove" | "rm" | "delete")) => Class::of(&[Delete]),
+        Some("env") if matches!(second, Some("create" | "use" | "update" | "config" | "activate")) => Class::of(&[Change]).every(INSTALL),
+        Some("config") if matches!(second, Some("set" | "unset" | "edit" | "add" | "remove" | "append" | "prepend")) || has(args, &["--set", "--add", "--remove", "--append", "--prepend", "--remove-key"]) => Class::of(&[Change]).every(SETTINGS),
         Some("list" | "show" | "freeze" | "check" | "help" | "info" | "outdated" | "query" | "policy" | "config" | "env" | "doctor" | "which" | "version" | "export") => Class::look(),
         Some("search" | "view") => Class::of(&[Act]),
         Some("install" | "i" | "add" | "remove" | "uninstall" | "upgrade" | "update" | "sync" | "reinstall" | "purge" | "autoremove" | "download" | "default" | "use" | "toolchain" | "target" | "component" | "create" | "lock" | "self") => Class::of(&[Change]).every(INSTALL),
@@ -1554,11 +1563,11 @@ fn ps_cmdlet(name: &str, args: &[Word], depth: u32, f: &mut Found) -> Option<Cla
             }
         }
         "invoke-command" if p("computername", 2) || p("session", 1) || p("hostname", 2) || p("vmname", 2) => Class::of(&[Send]),
-        "invoke-command" | "start-job" | "start-threadjob" => Class::unclear(),
+        "invoke-command" | "start-job" | "start-threadjob" => Class::unclear().every(RUNS_CODE),
         "invoke-item" => Class::unclear().every("it opens the file with whatever program the computer picks"),
         "invoke-history" => Class::unclear().every(RUNS_CODE),
         "start-process" => {
-            let c = Class::unclear();
+            let c = Class::unclear().every("it starts another program, which can do anything");
             match ps_param(args, "verb", 2) {
                 Some(i) if args.get(i + 1).is_some_and(|v| v.text.eq_ignore_ascii_case("runas")) => c.every(ADMIN),
                 _ if args.iter().any(|a| a.text.to_lowercase().starts_with("-verb:runas")) => c.every(ADMIN),

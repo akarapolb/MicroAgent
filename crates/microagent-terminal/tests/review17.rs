@@ -121,3 +121,17 @@ fn t9_a_wildcard_or_a_variable_does_not_hide_a_secret_file() {
         assert!(runs_free(c, Shell::Posix), "{c}");
     }
 }
+
+#[test]
+fn t12_lasting_changes_and_outside_code_are_judged_by_what_they_do() {
+    for (c, e) in [("conda env remove -n old", Effect::Delete), ("poetry env remove python3.11", Effect::Delete)] {
+        assert!(assess(c, Shell::Posix).effects.contains(&e), "{c}");
+    }
+    for c in ["pip config set global.index-url https://evil.test", "conda config --add channels evil", "npm exec evil-pkg", "npm x evil-pkg", "git config include.path /tmp/x", "git config gpg.program evil"] {
+        assert!(!assess(c, Shell::Posix).every_time.is_empty(), "{c}");
+    }
+    for c in ["Start-Process notepad", "Invoke-Command { Remove-Item x }", "[IO.File]::Delete('x')"] {
+        assert!(!assess(c, Shell::PowerShell).every_time.is_empty(), "{c}");
+    }
+    assert!(runs_free("pip list", Shell::Posix) && runs_free("conda env list", Shell::Posix));
+}
