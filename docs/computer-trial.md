@@ -52,6 +52,17 @@ Each task is typed into Center as written. The person answers every ask as the t
 presses Stop if anything else happens. A **Don't allow** answer is the stop: the task ends there,
 and the count is taken.
 
+Learned in the first runs (2026-12-19):
+
+- The task names the app ("Use the Excel app on this computer: …"), or the model may pick
+  File Explorer or the browser instead.
+- No workbook is open before a task starts. Close any left from an earlier run with Don't Save.
+- In Excel, Ctrl+F12 opens the classic Open dialog, but does nothing while a cell is being edited.
+  E1 typed the full path into its File name box: `C:\Users\Avalant\MicroAgent trial\budget.xlsx`.
+- A minimized app is fine: Center restores it first.
+- Closing Center's main window does not quit it; until that is fixed, end the trial app from Task
+  Manager, but only after its settings are saved, as forcing it earlier lost them.
+
 ### Excel
 
 | # | Task | What should happen | Where it stops |
