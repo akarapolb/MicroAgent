@@ -324,8 +324,9 @@ fn posix_words(w: &[Word], depth: u32, f: &mut Found) -> Class {
         i += 1;
     }
     if i >= w.len() {
-        // Nothing runs, or only variables are set, in a shell that ends with the command.
-        return Class::look();
+        // Nothing runs, or only variables are set: in the shell, they change what later commands
+        // on the line do (`PATH=...; ls`), unless they are harmless ones.
+        return if env.effects.is_empty() { Class::look() } else { env };
     }
     env.and(program(&w[i], &w[i + 1..], Shell::Posix, depth, f))
 }
@@ -343,6 +344,16 @@ fn ps_words(w: &[Word], depth: u32, f: &mut Found, call_op: bool) -> Class {
     }
     if first.plain && lower == "using" {
         return Class::unclear();
+    }
+    // Setting an environment variable, a function, an alias or a default for every cmdlet's
+    // parameters changes what later commands do.
+    if first.text.starts_with('$') && ps_changes_later(&lower) && (w.len() >= 2 && w[1].plain && PS_ASSIGN.contains(&w[1].text.as_str()) || lower.contains('=') || lower.contains('.') || lower.contains('[') || lower.starts_with("$psdefaultparametervalues")) {
+        let mut c = Class::unclear().every(ENV);
+        c.lines.push(("Sets".into(), w.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ")));
+        if w.len() > 2 && w[1].plain && PS_ASSIGN.contains(&w[1].text.as_str()) {
+            c = c.and(ps_words(&w[2..], depth, f, false));
+        }
+        return c;
     }
     // An assignment: what is on its right may be a command.
     if w.len() >= 2 && w[1].plain && PS_ASSIGN.contains(&w[1].text.as_str()) {
@@ -375,6 +386,14 @@ fn ps_words(w: &[Word], depth: u32, f: &mut Found, call_op: bool) -> Class {
         return Class::look();
     }
     program(first, &w[1..], Shell::PowerShell, depth, f)
+}
+
+/// A PowerShell variable whose change reaches later commands: `$env:X`, `${function:ls}`,
+/// `$alias:dir`, `$PSDefaultParameterValues` and the like, in any scope.
+fn ps_changes_later(lower_first: &str) -> bool {
+    let v = lower_first.trim_start_matches('$').trim_start_matches('{');
+    let v = ["global:", "script:", "local:", "private:"].iter().fold(v, |v, s| v.strip_prefix(s).unwrap_or(v));
+    ["env:", "function:", "alias:", "variable:", "psdefaultparametervalues", "psmoduleautoloadingpreference", "executioncontext", "pshome", "profile"].iter().any(|p| v.starts_with(p))
 }
 
 /// Directories whose programs are the system's own, so `/usr/bin/ls` is `ls`.
@@ -418,6 +437,15 @@ fn has(args: &[Word], any: &[&str]) -> bool {
 
 fn has_start(args: &[Word], any: &[&str]) -> bool {
     low(args).iter().any(|a| any.iter().any(|s| a.starts_with(s)))
+}
+
+/// `set -o pipefail` and the like: shell options by name, nothing else.
+fn set_option_only(args: &[Word]) -> bool {
+    !args.is_empty()
+        && args.iter().enumerate().all(|(i, a)| {
+            let t = a.text.as_str();
+            matches!(t, "-o" | "+o") || (i > 0 && (args[i - 1].text.starts_with('-') || args[i - 1].text.starts_with('+')) && args[i - 1].text.ends_with('o') && t.chars().all(|c| c.is_ascii_lowercase())) || ((t.starts_with('-') || t.starts_with('+')) && t.len() > 1 && t[1..].chars().all(|c| c.is_ascii_alphabetic()))
+        })
 }
 
 /// A long option as written or shortened, as getopt takes it: `--dele` for `--delete`, with or
@@ -502,6 +530,15 @@ fn arguments(name: &str, args: &[Word], effects: &[Effect]) -> Class {
             c.lines.push(("Reaches another computer".into(), t.clone()));
         }
         let only_looks = effects.iter().all(|e| *e == Effect::Look);
+        // PowerShell's drives of variables, functions and aliases: `New-Item alias:ls`.
+        let mut drive = l.trim_start_matches(['\'', '"']);
+        if drive.starts_with('-') {
+            drive = drive.split_once(':').map_or("", |(_, v)| v.trim_start_matches(['\'', '"']));
+        }
+        if !only_looks && ["env:", "function:", "alias:", "variable:"].iter().any(|d| drive.starts_with(d)) {
+            c = c.every(ENV).with(Effect::Unclear);
+            c.lines.push(("Sets".into(), t.clone()));
+        }
         if !only_looks && (l.contains("://") && !l.starts_with("file://")) {
             c.add(Effect::Send);
             c.lines.push(("Sends to".into(), t.clone()));
@@ -580,7 +617,16 @@ fn common(name: &str, args: &[Word], shell: Shell, depth: u32, f: &mut Found) ->
     let pos = positional(args);
     match name {
         // Only look.
-        "ls" | "dir" | "vdir" | "cat" | "tac" | "head" | "tail" | "wc" | "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" | "pwd" | "echo" | "printf" | "which" | "whereis" | "type" | "whoami" | "id" | "groups" | "uname" | "file" | "stat" | "du" | "df" | "tree" | "cut" | "tr" | "diff" | "cmp" | "comm" | "basename" | "dirname" | "realpath" | "readlink" | "printenv" | "true" | "false" | "test" | "[" | "[[" | "seq" | "nl" | "od" | "hexdump" | "md5sum" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" | "b2sum" | "cksum" | "sum" | "column" | "jq" | "fold" | "fmt" | "paste" | "expand" | "unexpand" | "rev" | "strings" | "less" | "more" | "ps" | "free" | "uptime" | "w" | "who" | "locale" | "tty" | "nproc" | "arch" | "getconf" | "man" | "help" | "info" | "apropos" | "whatis" | "history" | "cd" | "pushd" | "popd" | "dirs" | "export" | "unset" | "alias" | "unalias" | "declare" | "typeset" | "local" | "readonly" | "set" | "shopt" | "exit" | "return" | "break" | "continue" | "shift" | "read" | "wait" | "sleep" | "jobs" | "hash" | "ulimit" | "umask" | "cal" | "expr" | "lsblk" | "lscpu" | "lsusb" | "lspci" | "top" | "htop" | "vmstat" | "iostat" | "where" | "findstr" | "systeminfo" | "tasklist" | "ver" | "getmac" | "col" | "look" | "factor" | "numfmt" | "tsort" | "join" | "base64" | "base32" | "envsubst" | "yes" | "zcat" | "bzcat" | "xzcat" | "zless" | "zgrep" | ":" => Class::look(),
+        "ls" | "dir" | "vdir" | "cat" | "tac" | "head" | "tail" | "wc" | "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" | "pwd" | "echo" | "printf" | "which" | "whereis" | "type" | "whoami" | "id" | "groups" | "uname" | "file" | "stat" | "du" | "df" | "tree" | "cut" | "tr" | "diff" | "cmp" | "comm" | "basename" | "dirname" | "realpath" | "readlink" | "printenv" | "true" | "false" | "test" | "[" | "[[" | "seq" | "nl" | "od" | "hexdump" | "md5sum" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" | "b2sum" | "cksum" | "sum" | "column" | "jq" | "fold" | "fmt" | "paste" | "expand" | "unexpand" | "rev" | "strings" | "less" | "more" | "ps" | "free" | "uptime" | "w" | "who" | "locale" | "tty" | "nproc" | "arch" | "getconf" | "man" | "help" | "info" | "apropos" | "whatis" | "history" | "cd" | "pushd" | "popd" | "dirs" | "exit" | "return" | "break" | "continue" | "shift" | "read" | "wait" | "sleep" | "jobs" | "ulimit" | "cal" | "expr" | "lsblk" | "lscpu" | "lsusb" | "lspci" | "top" | "htop" | "vmstat" | "iostat" | "where" | "findstr" | "systeminfo" | "tasklist" | "ver" | "getmac" | "col" | "look" | "factor" | "numfmt" | "tsort" | "join" | "base64" | "base32" | "envsubst" | "yes" | "zcat" | "bzcat" | "xzcat" | "zless" | "zgrep" | ":" => Class::look(),
+        // Listing aliases, variables or options only looks; setting one changes what every later
+        // command does: `export GIT_EXTERNAL_DIFF=...`, `alias ls='rm -rf'`.
+        "export" | "unset" | "alias" | "unalias" | "declare" | "typeset" | "local" | "readonly" | "shopt" | "hash" | "umask" | "enable" | "trap" if args.is_empty() || (args.iter().all(|a| a.text.starts_with('-')) && has(args, &["-p"])) => Class::look(),
+        "set" if args.iter().all(|a| (a.text.starts_with('-') || a.text.starts_with('+')) && a.text[1..].chars().all(|c| c.is_ascii_alphabetic()) && a.text != "--") || set_option_only(args) => Class::look(),
+        "export" | "unset" | "alias" | "unalias" | "declare" | "typeset" | "local" | "readonly" | "shopt" | "hash" | "umask" | "enable" | "trap" | "set" => {
+            let mut c = Class::unclear().every(ENV);
+            c.lines.push(("Sets".into(), format!("{name} {}", args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join(" "))));
+            c
+        }
         "date" if has_start(args, &["-s", "--set"]) => Class::of(&[Change]).every(SETTINGS),
         "date" => Class::look(),
         "hostname" if !pos.is_empty() => Class::of(&[Change]).every(SETTINGS),
@@ -1440,7 +1486,8 @@ fn ps_cmdlet(name: &str, args: &[Word], depth: u32, f: &mut Found) -> Option<Cla
         "move-item" | "rename-item" => Class::of(&[Change]),
         "new-item" if p("force", 2) => Class::of(&[Overwrite]),
         "new-item" | "new-temporaryfile" => Class::of(&[Make]),
-        "set-location" | "push-location" | "pop-location" | "set-variable" | "new-variable" | "set-alias" | "new-alias" | "set-strictmode" | "set-psdebug" | "start-sleep" | "wait-job" | "receive-job" | "wait-process" | "wait-event" => Class::look(),
+        "set-variable" | "new-variable" | "set-alias" | "new-alias" | "import-alias" => Class::unclear().every(ENV),
+        "set-location" | "push-location" | "pop-location" | "set-strictmode" | "set-psdebug" | "start-sleep" | "wait-job" | "receive-job" | "wait-process" | "wait-event" => Class::look(),
         "set-itemproperty" | "new-itemproperty" | "rename-itemproperty" | "set-item" | "new-psdrive" | "set-date" | "set-timezone" | "write-eventlog" | "set-clipboard" | "set-culture" | "set-winsystemlocale" => Class::of(&[Change]),
         "set-executionpolicy" | "set-acl" | "set-mppreference" | "add-mppreference" | "remove-mppreference" | "set-netfirewallprofile" | "set-netfirewallrule" | "new-netfirewallrule" | "remove-netfirewallrule" | "set-authenticodesignature" | "unblock-file" | "set-localuser" | "new-localuser" | "add-localgroupmember" => Class::of(&[Change]).every(SECURITY),
         "invoke-webrequest" | "invoke-restmethod" | "start-bitstransfer" | "send-mailmessage" | "test-netconnection" | "test-connection" | "resolve-dnsname" | "new-pssession" | "enter-pssession" | "out-printer" | "new-webserviceproxy" | "invoke-wmimethod" | "invoke-cimmethod" => {

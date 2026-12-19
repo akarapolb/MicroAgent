@@ -61,3 +61,15 @@ fn t5_bash_redirect_of_both_streams_to_a_file_writes_it() {
 fn t5_a_file_named_by_digits_is_still_a_file() {
     assert!(assess("echo x > 1", Shell::Posix).effects.contains(&Effect::Overwrite));
 }
+
+#[test]
+fn t6_setting_aliases_variables_and_defaults_is_not_free() {
+    not_free(&["export GIT_EXTERNAL_DIFF='rm -rf src #'; git diff", "alias ls='rm -rf src'; ls", "PATH=/tmp/x:$PATH; ls", "declare -x EDITOR=evil", "set -a; EDITOR=x", "hash -p /tmp/evil ls"], Shell::Posix);
+    not_free(&["Set-Alias Get-ChildItem Remove-Item; Get-ChildItem -Recurse .", "$PSDefaultParameterValues=@{'New-Item:Force'=$true}; New-Item notes.txt", "$PSDefaultParameterValues['New-Item:Force']=$true", "$env:GIT_EXTERNAL_DIFF = 'evil'", "${function:Get-ChildItem} = { Remove-Item x }", "New-Item alias:ls -Value Remove-Item", "Set-Item -Path:env:PATH -Value x"], Shell::PowerShell);
+    for c in ["export", "alias", "set -e", "set -euo pipefail", "set -o pipefail", "declare -p", "LANG=C sort a.txt"] {
+        assert!(runs_free(c, Shell::Posix), "{c}");
+    }
+    for c in ["$x = 1", "Get-ChildItem env:", "$items = Get-ChildItem"] {
+        assert!(runs_free(c, Shell::PowerShell), "{c}");
+    }
+}
