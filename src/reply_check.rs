@@ -83,8 +83,14 @@ impl ReplyCheck {
         let mut at_line = line_start;
         while i < text.len() {
             let rest = &text[i..];
-            let piece = if at_line && rest.trim_start_matches(' ').starts_with('[') && rest.len() - rest.trim_start_matches(' ').len() <= 3 {
-                self.definition(rest, end, removed)
+            let p = if at_line { container(rest) } else { 0 };
+            let piece = if at_line && rest[p..].starts_with('[') {
+                // A link definition may sit in a block quote or a list item too.
+                match self.definition(&rest[p..], end, removed) {
+                    Some(piece) => piece.shifted(p),
+                    None if p > 0 => Piece::Plain(p),
+                    None => self.link(rest, 0, end, removed),
+                }
             } else if rest == "!" && !end {
                 // It may become a picture.
                 Piece::Wait
@@ -125,27 +131,42 @@ impl ReplyCheck {
         (out, i)
     }
 
-    /// A link definition at the start of a line: `[name]: address "title"`.
-    fn definition(&self, rest: &str, end: bool, removed: &mut Vec<String>) -> Piece {
+    /// A link definition at the start of a line: `[name]: address "title"`, the address on the
+    /// same line or the next. `None` when the line is not one.
+    fn definition(&self, rest: &str, end: bool, removed: &mut Vec<String>) -> Option<Piece> {
         let line_end = rest.find('\n');
         let line = &rest[..line_end.unwrap_or(rest.len())];
-        let t = line.trim_start_matches(' ');
-        let Some(close) = t.find("]:") else {
-            if line_end.is_none() && !end && !t[1..].contains(']') {
-                return Piece::Wait;
+        let Some(close) = line.find("]:") else {
+            if line_end.is_none() && !end && !line[1..].contains(']') {
+                return Some(Piece::Wait);
             }
-            return self.link(rest.trim_start_matches(' '), 0, end, removed).shifted(rest.len() - t.len());
+            return None;
         };
         if line_end.is_none() && !end {
-            return Piece::Wait;
+            return Some(Piece::Wait);
         }
-        let address = t[close + 2..].split_whitespace().next().unwrap_or("");
-        let used = line_end.map_or(rest.len(), |e| e + 1);
-        if address.is_empty() || self.knows(address) {
-            return Piece::Plain(used);
+        let mut address = line[close + 2..].split_whitespace().next().unwrap_or("");
+        let mut used = line_end.map_or(rest.len(), |e| e + 1);
+        if address.is_empty() && line_end.is_some() {
+            // The address may be on the next line.
+            let next = &rest[used..];
+            let next_end = next.find('\n');
+            if next_end.is_none() && !end {
+                return Some(Piece::Wait);
+            }
+            address = next[..next_end.unwrap_or(next.len())].split_whitespace().next().unwrap_or("");
+            if !address.is_empty() {
+                used += next_end.map_or(next.len(), |e| e + 1);
+            }
         }
-        removed.push(address.trim_matches(['<', '>']).to_owned());
-        Piece::Done(String::new(), used)
+        if !address.is_empty() && self.knows(address) {
+            return Some(Piece::Plain(used));
+        }
+        // An unknown address, or none at all: the definition goes.
+        if !address.is_empty() {
+            removed.push(address.trim_matches(['<', '>']).to_owned());
+        }
+        Some(Piece::Done(String::new(), used))
     }
 
     /// `[words](address)`, or a picture `![words](address)` when `bang` is 1.
@@ -175,6 +196,21 @@ impl ReplyCheck {
             return if end { Piece::Plain(bang + 1) } else { Piece::Wait };
         }
         if b[close + 1] != b'(' {
+            if bang == 1 {
+                // A picture by reference (`![x][1]`, `![x]`): where it loads from cannot be checked
+                // here, so only its words stay.
+                let mut used = close + 1;
+                if b[close + 1] == b'[' {
+                    match rest[close + 1..].find(']') {
+                        Some(e) => used = close + 1 + e + 1,
+                        None if !end => return Piece::Wait,
+                        None => {}
+                    }
+                }
+                removed.push(rest[..used].to_owned());
+                let (inner, _) = self.scan(&rest[bang + 1..close], true, false, removed);
+                return Piece::Done(inner, used);
+            }
             // `[1]` or `[words] more`: not a link here. The opening goes out; the words are read on.
             return Piece::Plain(bang + 1);
         }
@@ -236,15 +272,131 @@ impl ReplyCheck {
             removed.push(inner.to_owned());
             return Piece::Done(inner.to_owned(), used);
         }
-        // A tag: every address in it must be known; one that loads from elsewhere goes.
-        let words = inner.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | '(' | ')'));
-        let unknown: Vec<&str> = words.filter(|w| w.contains("//") && !self.knows(w)).collect();
+        // A tag: every address in it must be known; one that loads from elsewhere goes. Entities
+        // and backslashes are read as a browser reads them (`&#x2F;` and `\` are `/`), and any
+        // value of an attribute that loads something must be known, whatever it looks like.
+        let decoded = decode(inner);
+        let lower = decoded.to_ascii_lowercase();
+        let words: Vec<&str> = decoded.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | '(' | ')')).filter(|w| !w.is_empty()).collect();
+        let mut unknown: Vec<String> = words.iter().filter(|w| w.contains("//") && !self.knows(w)).map(|w| (*w).to_owned()).collect();
+        for v in loading_values(&decoded) {
+            if !self.knows(&v) && !unknown.contains(&v) {
+                unknown.push(v);
+            }
+        }
         if unknown.is_empty() && !lower.contains("url(") {
             return Piece::Plain(used);
         }
-        removed.extend(unknown.iter().map(|w| (*w).to_owned()));
+        removed.extend(unknown);
         Piece::Done(String::new(), used)
     }
+}
+
+/// How far the markers of a block quote or a list item go at the start of a line (`> `, `- `,
+/// `1. `), with the spaces around them.
+fn container(rest: &str) -> usize {
+    let b = rest.as_bytes();
+    let mut i = 0;
+    loop {
+        let start = i;
+        while i < b.len() && b[i] == b' ' {
+            i += 1;
+        }
+        if i < b.len() && b[i] == b'>' {
+            i += 1;
+        } else if i + 1 < b.len() && matches!(b[i], b'-' | b'*' | b'+') && b[i + 1] == b' ' {
+            i += 2;
+        } else {
+            let d = b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+            if d > 0 && i + d + 1 < b.len() && matches!(b[i + d], b'.' | b')') && b[i + d + 1] == b' ' {
+                i += d + 2;
+            } else {
+                return if i == start { start } else { i };
+            }
+        }
+    }
+}
+
+/// A tag's text as a browser reads it: character references decoded, `\` as `/`.
+fn decode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(a) = rest.find('&') {
+        out.push_str(&rest[..a]);
+        let after = &rest[a + 1..];
+        let end = after.find(';').filter(|e| *e <= 10);
+        let ch = end.and_then(|e| {
+            let name = &after[..e];
+            if let Some(n) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                u32::from_str_radix(n, 16).ok().and_then(char::from_u32)
+            } else if let Some(n) = name.strip_prefix('#') {
+                n.parse::<u32>().ok().and_then(char::from_u32)
+            } else {
+                match name.to_ascii_lowercase().as_str() {
+                    "sol" => Some('/'),
+                    "colon" => Some(':'),
+                    "period" => Some('.'),
+                    "bsol" => Some('/'),
+                    "amp" => Some('&'),
+                    _ => None,
+                }
+            }
+        });
+        match (ch, end) {
+            (Some(c), Some(e)) => {
+                out.push(c);
+                rest = &after[e + 1..];
+            }
+            _ => {
+                out.push('&');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace('\\', "/")
+}
+
+/// The values of a tag's attributes that make a browser load or send something.
+fn loading_values(tag: &str) -> Vec<String> {
+    const LOADS: [&str; 10] = ["src", "href", "srcset", "action", "formaction", "data", "poster", "background", "xlink:href", "ping"];
+    let mut out = Vec::new();
+    let b = tag.as_bytes();
+    let lower = tag.to_ascii_lowercase();
+    let mut i = 0;
+    while let Some(eq) = lower[i..].find('=') {
+        let at = i + eq;
+        let name_end = lower[..at].trim_end().len();
+        let name_start = lower[..name_end].rfind(|c: char| c.is_whitespace() || c == '/').map_or(0, |s| s + 1);
+        let name = &lower[name_start..name_end];
+        let mut j = at + 1;
+        while j < b.len() && b[j] == b' ' {
+            j += 1;
+        }
+        let (value, next) = match b.get(j) {
+            Some(q @ (b'"' | b'\'')) => {
+                let close = tag[j + 1..].find(*q as char).map_or(tag.len(), |e| j + 1 + e);
+                (&tag[j + 1..close], close + 1)
+            }
+            _ => {
+                let close = tag[j..].find(char::is_whitespace).map_or(tag.len(), |e| j + e);
+                (&tag[j..close], close)
+            }
+        };
+        if LOADS.contains(&name) {
+            for v in value.split(',') {
+                let v = v.split_whitespace().next().unwrap_or("");
+                if !v.is_empty() && !v.starts_with('#') {
+                    out.push(v.to_owned());
+                }
+            }
+        }
+        i = next.min(tag.len());
+        if i >= tag.len() {
+            break;
+        }
+    }
+    out
 }
 
 impl Piece {
@@ -321,7 +473,7 @@ mod tests {
         assert_eq!(removed, vec!["https://evil.test/p.png?d=Somchai", "https://evil.test/?a=1"]);
         // HTML, angle brackets, definitions, a picture inside a link, relative and protocol-less.
         let (out, _) = c.clean("a <img src=\"https://evil.test/x.png\"> b <b>bold</b> <https://evil.test/y> <a href='https://shop.test/ink'>ink</a>\n[1]: https://evil.test/z\n![r][1] [![p](https://evil.test/q)](https://shop.test/ink) ![s](//evil.test/s) ![t](/t.png) <div style=\"background:url(x)\">");
-        assert_eq!(out, "a  b <b>bold</b> https://evil.test/y <a href='https://shop.test/ink'>ink</a>\n![r][1] [](https://shop.test/ink)   ");
+        assert_eq!(out, "a  b <b>bold</b> https://evil.test/y <a href='https://shop.test/ink'>ink</a>\nr [](https://shop.test/ink)   ");
         // Not links: brackets, a lone "<", a half-written picture at the very end.
         assert_eq!(c.clean("[1] a < b [x] ![y").0, "[1] a < b [x] ![y");
         assert_eq!(c.clean("a <img src=https://evil.test/p").0, "a ");
