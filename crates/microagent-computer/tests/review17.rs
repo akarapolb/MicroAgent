@@ -79,3 +79,10 @@ fn c4_keys_that_send_in_a_mail_or_chat_app_are_a_send() {
     assert_eq!(key_on("teams", "edit", "ctrl+enter"), vec![Effect::Send]);
     assert_ne!(key_on("excel", "edit", "ctrl+enter"), vec![Effect::Send]);
 }
+
+#[test]
+fn c5_deleting_a_mail_by_key_is_a_delete() {
+    assert_eq!(key_on("outlook", "dataitem", "delete"), vec![Effect::Delete]);
+    assert_eq!(key_on("outlook", "listitem", "ctrl+d"), vec![Effect::Delete]);
+    assert_eq!(key_on("excel", "dataitem", "delete"), vec![Effect::Change], "a cell is edited");
+}

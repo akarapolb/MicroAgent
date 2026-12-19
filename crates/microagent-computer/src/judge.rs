@@ -272,6 +272,12 @@ fn key(control: Option<&Value>, k: &str, w: &Win) -> Judgement {
     if SEND_KEYS.contains(&k) && apps::is_messenger(&w.app) {
         return at(w.judgement(&format!("Press {k} in {}: sends what was written", w.app), &[Effect::Send]).fact("Key", k).sends(Sends::NotKnown));
     }
+    // In a mail app, Ctrl+D and Delete on a mail in a list delete the mail.
+    let mail_row = apps::is_messenger(&w.app) && control.is_some_and(|c| matches!(text(c, "role"), "dataitem" | "listitem" | "treeitem" | "row"));
+    if matches!(k, "delete" | "shift+delete" | "ctrl+d") && (mail_row || (k == "ctrl+d" && apps::is_messenger(&w.app) && !edits_text(control, w.facts))) {
+        let what = control.map(|c| text(c, "name")).filter(|n| !n.is_empty()).unwrap_or("what is selected");
+        return at(w.judgement(&format!("Delete {what}"), &[Effect::Delete]).fact("Key", k).fact("Items", what));
+    }
     // Deleting: files go, text or cells are edited.
     if matches!(k, "delete" | "shift+delete" | "ctrl+d") {
         let items: Vec<&str> = w.facts["selection"]["items"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
