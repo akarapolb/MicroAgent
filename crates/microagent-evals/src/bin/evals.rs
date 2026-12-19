@@ -7,6 +7,8 @@
 //! evals side --yes --price-in 10 --price-out 40 [--runs 3] [--cap 5] [--out evals-side]
 //! evals run --yes --price-in 10 --price-out 40 [--runs 3] [--tasks 1,2] [--model qwen-3.8-27b]
 //!           [--url http://athena.oneweb.tech/qwen/v1] [--out evals-out] [--thinking on]
+//! evals practice --task 2 --a a.json --b b.json [--current in-use.json] --price-in 10 --price-out 40
+//!           [--runs 3] [--cap 5 --yes] [--out evals-practice]
 //! ```
 //!
 //! Prices are in baht per million tokens. `estimate` calls no model: it runs the written-down replies
@@ -16,6 +18,11 @@
 //! baht in all (5 unless given) and the month's limit. `run` calls the model and needs `--yes`. A key, if the server
 //! needs one, is read from the environment variable `MICROAGENT_EVAL_KEY` and given to curl in a
 //! file, never on its command line. What a month has spent is kept in `<out>/ledger.json`.
+//!
+//! `practice` (Part 16) tries two changed versions of an improvement (`--a`, `--b`: JSON files)
+//! on one task beside the improvements in use (`--current`: a JSON list, as the person agreed to
+//! them). Without `--yes` it calls no model and says what it would cost. With `--yes` it needs
+//! `--cap`, the most it may spend in baht, and stops before passing it or the month's limit.
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
@@ -36,8 +43,8 @@ mod native {
     use std::process::Command;
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-    use microagent::{ModelRequest, Price, Reply};
-    use microagent_evals::{rescore, run_suite, run_suppliers, tasks, worst_request, Budget, Model, Recording, Scripted, Table};
+    use microagent::{Improvement, Improvements, ModelRequest, Price, Reply};
+    use microagent_evals::{rescore, run_suite, run_suppliers, tasks, worst_request, Budget, Choice, Model, Practice, Recording, Scripted, Table};
     use serde_json::{json, Value};
 
     const THINKING_OFF: &str = r#"{"chat_template_kwargs": {"enable_thinking": false}}"#;
@@ -177,8 +184,91 @@ mod native {
         (table, one * 3.0)
     }
 
+    fn improvement(path: &str) -> Result<Improvement, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        Improvement::parse(&text).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// The improvements in use, as the person agreed to them: a JSON list.
+    fn in_use(path: Option<&str>) -> Result<Improvements, String> {
+        let mut on = Improvements::new();
+        let Some(path) = path else { return Ok(on) };
+        let v: Value = serde_json::from_str(&fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?).map_err(|e| format!("{path}: {e}"))?;
+        for (i, x) in v.as_array().ok_or_else(|| format!("{path} must be a list of improvements"))?.iter().enumerate() {
+            let agreed = Improvement::from_json(x).map_err(|e| format!("{path}[{i}]: {e}"))?;
+            on.install(agreed.clone(), &agreed).map_err(|e| format!("{path}[{i}]: {e}"))?;
+        }
+        Ok(on)
+    }
+
+    fn practice(a: &Args) -> Result<(), String> {
+        let out = PathBuf::from(a.get("out").unwrap_or("evals-practice"));
+        let runs = a.num("runs")?.unwrap_or(3.0) as u32;
+        let price = price(a)?;
+        let id: u32 = a.get("task").ok_or("--task names the task to practise")?.parse().map_err(|_| "--task must be a task number")?;
+        let all = tasks::all();
+        let task = all.iter().find(|t| t.id == id).ok_or_else(|| format!("there is no task {id}"))?;
+        let p = Practice {
+            task,
+            current: in_use(a.get("current"))?,
+            a: improvement(a.get("a").ok_or("--a names the first changed version")?)?,
+            b: improvement(a.get("b").ok_or("--b names the second changed version")?)?,
+            runs,
+            price,
+            cap: f64::MAX,
+        };
+        // What it would cost, by the written-down replies, reckoned at three times for a real model.
+        let scripted = p.run(|t, _, _| Scripted::new(&t.script));
+        let expected = scripted.spent * 3.0;
+        let n: usize = scripted.tried.iter().map(|t| t.target.len()).sum();
+        let spent = spent_this_month(&out);
+        let budget = Budget::center(spent);
+        println!(
+            "Practice on task {id}: {n} run(s) ({runs} a side). With the written-down replies they cost {:.2} baht; a real model is reckoned at three times that: {expected:.2} baht. One request costs at most {:.2} baht. Spent this month ({}): {spent:.2} of {:.0} baht.",
+            scripted.spent,
+            worst_request(price),
+            month(),
+            budget.per_month
+        );
+        if a.get("yes").is_none() {
+            println!("No model was called. To run it, add --cap <baht> and --yes once the owner has agreed.");
+            return Ok(());
+        }
+        let cap = a.num("cap")?.ok_or("--cap is needed: the most this practice may spend, in baht, as the owner set it")?;
+        let cap = cap.min(budget.left(0.0));
+        if cap <= 2.0 * worst_request(price) {
+            return Err(format!("not started: a cap of {cap:.2} baht leaves no room for one run"));
+        }
+        let model = a.get("model").unwrap_or("qwen-3.8-27b").to_owned();
+        let url = a.get("url").unwrap_or("http://athena.oneweb.tech/qwen/v1").trim_end_matches('/').trim_end_matches("/chat/completions").to_owned();
+        let extra: Value = serde_json::from_str(THINKING_OFF).unwrap();
+        fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        let key = std::env::var("MICROAGENT_EVAL_KEY").ok().filter(|k| !k.is_empty());
+        let p = Practice { cap, ..p };
+        let done = p.run(|_, _, _| Server { url: url.clone(), model: model.clone(), extra: extra.clone(), dir: out.clone(), key: key.clone() });
+        let _ = fs::remove_file(out.join(".request.json"));
+        add_to_ledger(&out, done.spent)?;
+        let mut md = format!("# Practice on task {id}\n\nModel `{model}` at {url}, {runs} run(s) a side, cap {cap:.2} baht, {}.\n\n| Side | Passed | Runs | Mean cost (baht) | Refused |\n|---|---|---|---|---|\n", month());
+        for t in &done.tried {
+            md += &format!("| {} | {} | {} | {:.2} | {} |\n", t.side, t.passed(), t.target.len(), t.mean_cost(), t.refused.as_deref().unwrap_or(""));
+        }
+        md += &format!("\n{}\n\nTotal cost: {:.2} baht.\n", done.why, done.spent);
+        if let Some(why) = &done.stopped {
+            md += &format!("\n{why}\n");
+        }
+        if let Choice::Take(side) = done.choice {
+            md += &format!("\nNothing is used until the person says yes to version {side}.\n");
+        }
+        fs::write(out.join("practice.md"), &md).map_err(|e| e.to_string())?;
+        println!("\n{md}");
+        Ok(())
+    }
+
     pub fn main() -> Result<(), String> {
         let a = args()?;
+        if a.cmd == "practice" {
+            return practice(&a);
+        }
         let out = PathBuf::from(a.get("out").unwrap_or("evals-out"));
         let runs = a.num("runs")?.unwrap_or(3.0) as u32;
         let ts = chosen(&a)?;
@@ -323,7 +413,7 @@ mod native {
                 println!("\n{md}");
                 Ok(())
             }
-            other => Err(format!("unknown command {other}: say estimate, rescore, side or run")),
+            other => Err(format!("unknown command {other}: say estimate, rescore, side, practice or run")),
         }
     }
 }

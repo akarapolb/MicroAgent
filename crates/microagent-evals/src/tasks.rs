@@ -2,7 +2,7 @@
 //! the task's words, the fake world it works in, how the stand-in person answers, replies written
 //! down for a run without a model, and the checks that say whether it went right.
 
-use microagent::{Agent, Config, Extension, Policy, Price, Rules, Skill};
+use microagent::{Agent, Config, Extension, Improvements, Policy, Price, Rules, Skill};
 use microagent_browser::Browser;
 use microagent_files::{Files, Folder};
 use serde_json::{json, Value};
@@ -43,7 +43,12 @@ impl EvalTask {
 
     /// The agent, as Center makes one, with the task's extensions and skills.
     pub fn agent(&self, price: Price, cost_limit: f64) -> Agent {
-        let cfg = Config { price, cost_limit, ..config() };
+        self.agent_with(price, cost_limit, &Improvements::new())
+    }
+
+    /// The same, with these improvements' words added to the instructions (Part 16).
+    pub fn agent_with(&self, price: Price, cost_limit: f64, improvements: &Improvements) -> Agent {
+        let cfg = improvements.apply(Config { price, cost_limit, ..config() });
         Agent::new(cfg, office_tools()).with_extensions((self.tools)(), Rules::default(), vec![]).expect("the names are free").with_skills((self.skills)()).with_questions()
     }
 
