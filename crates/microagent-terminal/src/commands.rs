@@ -1009,8 +1009,16 @@ fn awk(args: &[Word]) -> Class {
     Class::look()
 }
 
+/// tar's options that run another program: on each checkpoint, to compress, to reach another
+/// computer, between volumes, or for each file.
+const TAR_RUNS: &[&str] = &["--checkpoint-action", "--use-compress-program", "--rsh-command", "--info-script", "--new-volume-script", "--to-command", "--rmt-command"];
+
 fn tar(args: &[Word]) -> Class {
     let first = args.first().map(|w| w.text.trim_start_matches('-').to_owned()).unwrap_or_default();
+    let old_style = args.first().is_some_and(|w| !w.text.starts_with("--")) && (first.contains('I') || first.contains('F'));
+    if TAR_RUNS.iter().any(|r| long(args, r, 5)) || short(args, 'I') || short(args, 'F') || old_style {
+        return Class::unclear().every(RUNS_CODE);
+    }
     let mode = |m: char, long: &str| (args.first().is_some_and(|w| !w.text.starts_with("--")) && first.contains(m)) || has(args, &[long]) || short(args, m);
     if has(args, &["--delete"]) {
         Class::of(&[Effect::Delete])

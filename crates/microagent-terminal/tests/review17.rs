@@ -38,3 +38,9 @@ fn t3_sort_output_in_a_cluster_or_shortened_is_found() {
     not_free(&["sort --compress-program=evil a", "sort --compress=evil a"], Shell::Posix);
     assert!(runs_free("sort -u a.txt", Shell::Posix));
 }
+
+#[test]
+fn t4_tar_options_that_run_programs_are_found() {
+    not_free(&["tar -tf a.tar --checkpoint=1 --checkpoint-action=exec='rm -rf src'", "tar -tf a.tar -I evil", "tar --list -f a.tar --use-compress-program=evil", "tar -tf a.tar --rsh-command=evil", "tar -tf a.tar -F script", "tar -tf a.tar --to-command=evil", "tar tIf evil a.tar"], Shell::Posix);
+    assert!(runs_free("tar -tf a.tar", Shell::Posix));
+}
