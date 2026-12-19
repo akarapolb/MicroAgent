@@ -900,6 +900,22 @@ impl Agent {
         }
     }
 
+    /// Words the person reads before the answer, a question or a plan: the real details put back,
+    /// then any picture or link the task never met taken out, as for the answer.
+    fn shown_to_person(&mut self, text: &str) -> String {
+        let text = self.unveiled(text);
+        match self.reply_check().filter(|_| !self.talk.helper) {
+            Some(check) => {
+                let (clean, removed) = check.clean(&text);
+                if !removed.is_empty() {
+                    self.trace.push(Event { kind: "removed", text: format!("from words for the person, addresses the task never met: {}", removed.join(" ")) });
+                }
+                clean
+            }
+            None => text,
+        }
+    }
+
     /// The host's own tools that have no code behind them: those not in `can_run`, the names the
     /// host can run (from a [`crate::Toolbox`], or its own list). Extensions' tools and the agent's
     /// own are not counted. Call it at the start, so a missing one is found before the model calls it.
@@ -2795,7 +2811,8 @@ impl Agent {
         }
         match action {
             Action::Plan(steps, places) => {
-                let steps: Vec<String> = steps.iter().map(|s| self.unveiled(s)).collect();
+                // The person reads the plan with the real details: no picture or link the task never met.
+                let steps: Vec<String> = steps.iter().map(|s| self.shown_to_person(s)).collect();
                 if !self.cfg.require_plan && self.plan.is_empty() {
                     // Plans are optional here: note it and carry on without asking.
                     self.trace.push(Event { kind: "plan", text: steps.join(" | ") });
@@ -2865,7 +2882,7 @@ impl Agent {
                 }
                 if name == ASK_USER {
                     // Not a call to run, and it does not count against the limit: the person answers.
-                    let q = self.unveiled(args["question"].as_str().unwrap_or("").trim());
+                    let q = self.shown_to_person(args["question"].as_str().unwrap_or("").trim());
                     self.trace.push(Event { kind: "question", text: q.clone() });
                     self.pending_raw = raw.trim().to_owned();
                     self.phase = Phase::Question(q.clone());
