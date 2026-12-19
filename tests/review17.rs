@@ -291,3 +291,13 @@ fn p3_an_improvements_version_is_only_a_number() {
         assert!(with(v).is_err(), "{v}");
     }
 }
+
+/// K9: the site the person is shown is the one a browser opens: no user name, no backslash.
+#[test]
+fn k9_the_site_shown_is_the_one_a_browser_opens() {
+    use microagent::site_of;
+    assert_eq!(site_of("https://shop.test@evil.test/pay"), "https://evil.test");
+    assert_eq!(site_of("https://evil.test\\@shop.test"), "https://evil.test");
+    assert_eq!(site_of("https://Shop.Test:8443/a?b#c"), "https://shop.test:8443");
+    assert_eq!(microagent::normalize_address("https://evil.test\\a\\b?q=\\x"), "https://evil.test/a/b?q=\\x");
+}
