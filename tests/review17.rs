@@ -4,7 +4,7 @@
 mod common;
 
 use common::shop::{host_tools, Browser, Model, Shop};
-use microagent::{Agent, Config, Extension, Input, Kind, Level, Policy, Risk, Rules, Step, Tool};
+use microagent::{Agent, Answer, Config, Effect, Extension, Grant, Input, Kind, Level, Policy, Risk, Rules, Specialist, Step, Tool};
 
 const PLAN: &str = r#"{"plan":["do it"]}"#;
 
@@ -51,4 +51,55 @@ fn k1_a_host_tool_that_sends_or_pays_gets_the_fixed_floor() {
     let first = a.begin(Input::new("Find ink"));
     let call = to_host_run(&mut a, first, &mut Shop::new(), &mut Model::new(&[PLAN, r#"{"tool":"search","args":{"q":"black ink"}}"#]));
     assert!(!call.ask && call.judged.is_none());
+}
+
+/// Plays the model and the shop until the person is needed, or the model has nothing more to say.
+fn until_person(a: &mut Agent, mut step: Step, shop: &mut Shop, model: &mut Model) -> Step {
+    for _ in 0..50 {
+        step = match step {
+            Step::Ask(_) if model.0.is_empty() => return step,
+            Step::Ask(_) => a.reply(&model.next()),
+            Step::Plan(_) => a.approve_plan(true),
+            Step::Run(c) => {
+                let out = shop.run(&c);
+                a.result(c.id, out)
+            }
+            Step::Inspect(s) => a.facts(s.id, shop.inspect(&s.args)).unwrap(),
+            other => return other,
+        };
+    }
+    panic!("did not stop")
+}
+
+/// K2: a permission taken back while a specialist works is gone at once, and is not handed back
+/// to the lead when the specialist is done.
+#[test]
+fn k2_revoke_reaches_a_specialist_at_work() {
+    let always = Grant::new("browser", "https://shop.test", &[Effect::Act], true);
+    let mut a = Agent::new(Config::default(), host_tools())
+        .with_extensions(browser(), Rules::default(), vec![always.clone()])
+        .unwrap()
+        .with_specialists(vec![Specialist::new("shopper", "Uses the shop").tools(&["browser_open"])]);
+    let mut model = Model::new(&[
+        PLAN,
+        r#"{"tool":"delegate","args":{"to":"shopper","task":"Open the cart, then the ink page"}}"#,
+        r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#,
+    ]);
+    let mut shop = Shop::new();
+    let first = a.begin(Input::new("Look at https://shop.test/cart and https://shop.test/ink"));
+    let step = until_person(&mut a, first, &mut shop, &mut model);
+    assert!(matches!(step, Step::Ask(_)), "the specialist opened the cart under the permission: {step:?}");
+    assert!(a.specialist().is_some(), "the specialist is at work");
+    assert_eq!(a.grants(), [always.clone()], "the host sees the permission the specialist holds");
+    a.revoke(&always);
+    assert!(a.grants().is_empty());
+    let step = a.reply(r#"{"tool":"browser_open","args":{"url":"https://shop.test/ink"}}"#);
+    let step = until_person(&mut a, step, &mut shop, &mut Model::new(&[]));
+    let q = match step {
+        Step::Approve(q) => q,
+        other => panic!("taken back, so it asks: {other:?}"),
+    };
+    let step = a.decide(q.id, Answer::No).unwrap();
+    until_person(&mut a, step, &mut shop, &mut Model::new(&[r#"{"final":"Could not open it."}"#, r#"{"final":"Done."}"#]));
+    assert!(a.grants().is_empty(), "not handed back to the lead");
 }

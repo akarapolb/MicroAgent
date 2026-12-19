@@ -2658,14 +2658,22 @@ impl Agent {
 
     /// The permissions held now: those for this task, and those that last (`always`), which the
     /// host stores and passes back in.
+    /// While a specialist works, it holds them: they are listed from it.
     pub fn grants(&self) -> &[Grant] {
-        &self.grants
+        match &self.child {
+            Some(c) if self.exts.is_empty() => c.grants(),
+            _ => &self.grants,
+        }
     }
 
-    /// Takes a permission back.
+    /// Takes a permission back, at once: from a specialist at work too, so it is not handed back
+    /// when the specialist is done.
     pub fn revoke(&mut self, grant: &Grant) {
         self.revision += 1;
         self.grants.retain(|g| g != grant);
+        if let Some(c) = self.child.as_mut() {
+            c.revoke(grant);
+        }
     }
 
     fn bad_reply(&mut self, why: &str) -> Step {
