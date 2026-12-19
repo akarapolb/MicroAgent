@@ -2495,7 +2495,12 @@ impl Agent {
         }
         if matches!(answer, Answer::Task | Answer::Always) && !a.judged.judgement.place.is_empty() {
             let j = &a.judged;
-            self.grants.push(Grant::new(&j.extension, &j.judgement.place, &j.judgement.acting(), answer == Answer::Always));
+            let mut g = Grant::new(&j.extension, &j.judgement.place, &j.judgement.acting(), answer == Answer::Always);
+            if g.effects.contains(&Effect::Unclear) {
+                // Nobody can say what another unclear call does: the yes is for this tool only.
+                g = g.for_tool(&j.tool);
+            }
+            self.grants.push(g);
         }
         let restored = match self.open.as_mut() {
             Some(o) => {

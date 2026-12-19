@@ -182,3 +182,52 @@ fn p1_a_plugin_cannot_make_private_text_its_own_by_naming_the_place() {
         other => panic!("the page's private text would go to the plugin with no yes: {other:?}"),
     }
 }
+
+/// An extension whose two tools nobody can name, both at one place.
+struct Desk;
+impl Extension for Desk {
+    fn info(&self) -> microagent::Info {
+        microagent::Info::new("desk", "1")
+    }
+    fn tools(&self) -> Vec<Tool> {
+        vec![Tool::new("desk__list", "List tickets"), Tool::new("desk__wipe", "Wipe tickets")]
+    }
+    fn judge(&self, call: &microagent::Proposed, _facts: &serde_json::Value, _ctx: &microagent::Context) -> microagent::Judgement {
+        microagent::Judgement::new(&call.tool, "desk", &[Effect::Unclear])
+    }
+}
+
+/// K7: a "for this task" yes to a call nobody can name covers that tool only, not every other
+/// unclear call at the same place (all of an MCP server's tools share one).
+#[test]
+fn k7_a_task_yes_for_an_unclear_call_covers_only_that_tool() {
+    let mut a = Agent::new(Config::default(), host_tools()).with_extensions(vec![Box::new(Desk)], Rules::default(), vec![]).unwrap();
+    let mut model = Model::new(&[PLAN, r#"{"tool":"desk__list","args":{}}"#, r#"{"tool":"desk__list","args":{}}"#, r#"{"tool":"desk__wipe","args":{}}"#]);
+    let mut shop = Shop::new();
+    let first = a.begin(Input::new("Tidy the desk").context("", microagent::Marks::none()));
+    let q = match until_person(&mut a, first, &mut shop, &mut model) {
+        Step::Approve(q) => q,
+        other => panic!("{other:?}"),
+    };
+    assert!(q.offers.contains(&Answer::Task), "{:?}", q.offers);
+    let step = a.decide(q.id, Answer::Task).unwrap();
+    assert_eq!(a.grants()[0].tool, "desk__list");
+    // `list` again runs under the yes; `wipe` asks.
+    let mut ran = Vec::new();
+    let mut step = step;
+    for _ in 0..20 {
+        step = match step {
+            Step::Ask(_) => a.reply(&model.next()),
+            Step::Run(c) => {
+                ran.push(c.name.clone());
+                a.result(c.id, microagent::ToolOutput::ok("ok").marked(microagent::Marks::none()))
+            }
+            other => {
+                step = other;
+                break;
+            }
+        };
+    }
+    assert_eq!(ran, ["desk__list", "desk__list"]);
+    assert!(matches!(&step, Step::Approve(q) if q.judged.tool == "desk__wipe"), "{step:?}");
+}

@@ -257,6 +257,9 @@ pub struct Grant {
     /// Only `Act`, `Make`, `Change` or `Unclear`.
     pub effects: Vec<Effect>,
     pub always: bool,
+    /// The one tool it covers, or empty for any tool of the extension. A permission for `Unclear`
+    /// covers only the tool it was given for: nobody can say what another unclear call does.
+    pub tool: String,
 }
 
 impl Grant {
@@ -264,13 +267,20 @@ impl Grant {
     /// `Change` and `Unclear` are dropped, since no permission may cover them.
     pub fn new(extension: &str, place: &str, effects: &[Effect], always: bool) -> Grant {
         let effects = effects.iter().copied().filter(|e| matches!(e, Effect::Act | Effect::Make | Effect::Change | Effect::Unclear)).collect();
-        Grant { extension: extension.to_owned(), place: place.to_owned(), effects, always }
+        Grant { extension: extension.to_owned(), place: place.to_owned(), effects, always, tool: String::new() }
+    }
+
+    /// The same permission, for this one tool only.
+    pub fn for_tool(mut self, tool: &str) -> Grant {
+        self.tool = tool.to_owned();
+        self
     }
 
     /// Whether this permission covers every effect of the call, other than looking.
     pub(crate) fn covers(&self, judged: &Judged) -> bool {
         let acting = judged.judgement.acting();
-        !self.place.is_empty() && self.extension == judged.extension && self.place == judged.judgement.place && !acting.is_empty() && acting.iter().all(|e| self.effects.contains(e))
+        let tool_ok = if acting.contains(&Effect::Unclear) { !self.tool.is_empty() && self.tool == judged.tool } else { self.tool.is_empty() || self.tool == judged.tool };
+        !self.place.is_empty() && self.extension == judged.extension && self.place == judged.judgement.place && !acting.is_empty() && acting.iter().all(|e| self.effects.contains(e)) && tool_ok
     }
 }
 
@@ -639,11 +649,15 @@ pub(crate) fn marks_from(v: &Value) -> Marks {
 }
 
 pub(crate) fn grant_json(g: &Grant) -> Value {
-    serde_json::json!({"extension": g.extension, "place": g.place, "effects": effects_json(&g.effects), "always": g.always})
+    let mut v = serde_json::json!({"extension": g.extension, "place": g.place, "effects": effects_json(&g.effects), "always": g.always});
+    if !g.tool.is_empty() {
+        v["tool"] = serde_json::json!(g.tool);
+    }
+    v
 }
 
 pub(crate) fn grant_from(v: &Value) -> Grant {
-    Grant::new(v["extension"].as_str().unwrap_or(""), v["place"].as_str().unwrap_or(""), &effects_from(&v["effects"]), v["always"].as_bool().unwrap_or(false))
+    Grant::new(v["extension"].as_str().unwrap_or(""), v["place"].as_str().unwrap_or(""), &effects_from(&v["effects"]), v["always"].as_bool().unwrap_or(false)).for_tool(v["tool"].as_str().unwrap_or(""))
 }
 
 #[cfg(test)]

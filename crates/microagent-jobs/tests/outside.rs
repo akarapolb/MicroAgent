@@ -100,3 +100,15 @@ fn event_text_is_outside_and_private_whatever_it_is() {
     }
     assert_eq!(job().input(None).context, "");
 }
+
+/// Review P2: a job cannot be given "unclear", which would let calls nobody can name run unattended.
+#[test]
+fn a_job_cannot_be_given_unclear() {
+    let text = json!({
+        "id": "x", "task": "t", "when": {"daily": [9, 0]},
+        "may": [{"extension": "plugin:mailer", "place": "plugin:mailer", "effects": ["unclear"]}],
+        "made": START, "ends": START + DAY,
+    });
+    let err = Job::from_json(&text.to_string()).expect_err("refused");
+    assert!(err.contains("unclear"), "{err}");
+}

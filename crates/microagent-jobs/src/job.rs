@@ -106,8 +106,7 @@ pub fn permission(v: &Value) -> Result<Grant, String> {
             "act" => Effect::Act,
             "make" => Effect::Make,
             "change" => Effect::Change,
-            "unclear" => Effect::Unclear,
-            "send" | "buy" | "delete" | "overwrite" | "sign" | "secret" => {
+            "send" | "buy" | "delete" | "overwrite" | "sign" | "secret" | "unclear" => {
                 return Err(format!("a job cannot be given \"{n}\": it asks the person every time"));
             }
             "look" => return Err("\"look\" needs no permission".into()),
