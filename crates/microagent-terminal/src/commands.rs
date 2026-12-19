@@ -420,6 +420,15 @@ fn has_start(args: &[Word], any: &[&str]) -> bool {
     low(args).iter().any(|a| any.iter().any(|s| a.starts_with(s)))
 }
 
+/// A long option as written or shortened, as getopt takes it: `--dele` for `--delete`, with or
+/// without `=value`. Case counts. `min` is the fewest characters, dashes included, that count.
+fn long(args: &[Word], full: &str, min: usize) -> bool {
+    args.iter().any(|a| {
+        let name = a.text.split('=').next().unwrap_or("");
+        name.starts_with("--") && name.len() >= min && full.starts_with(name)
+    })
+}
+
 /// A short flag in a cluster, like the `f` in `-rf`.
 fn short(args: &[Word], flag: char) -> bool {
     args.iter().any(|a| a.text.starts_with('-') && !a.text.starts_with("--") && a.text.len() > 1 && a.text[1..].chars().all(|c| c.is_ascii_alphanumeric()) && a.text[1..].contains(flag))
@@ -576,7 +585,8 @@ fn common(name: &str, args: &[Word], shell: Shell, depth: u32, f: &mut Found) ->
         "date" => Class::look(),
         "hostname" if !pos.is_empty() => Class::of(&[Change]).every(SETTINGS),
         "hostname" => Class::look(),
-        "sort" | "shuf" | "iconv" if has_start(args, &["-o", "--output"]) => Class::of(&[Overwrite]),
+        "sort" if long(args, "--compress-program", 5) => Class::unclear().every(RUNS_CODE),
+        "sort" | "shuf" | "iconv" if short(args, 'o') || has_start(args, &["-o"]) || long(args, "--output", 3) => Class::of(&[Overwrite]),
         "sort" | "shuf" | "iconv" => Class::look(),
         "uniq" if pos.len() >= 2 => Class::of(&[Overwrite]),
         "uniq" => Class::look(),

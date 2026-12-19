@@ -29,3 +29,12 @@ fn t2_awk_options_that_load_code_or_write_are_found() {
         assert!(runs_free(c, Shell::Posix), "{c}");
     }
 }
+
+#[test]
+fn t3_sort_output_in_a_cluster_or_shortened_is_found() {
+    for c in ["sort -uo notes.txt x", "sort --outp=notes.txt x", "sort --output notes.txt x", "shuf -no a.txt b"] {
+        assert!(assess(c, Shell::Posix).effects.contains(&Effect::Overwrite), "{c}");
+    }
+    not_free(&["sort --compress-program=evil a", "sort --compress=evil a"], Shell::Posix);
+    assert!(runs_free("sort -u a.txt", Shell::Posix));
+}
