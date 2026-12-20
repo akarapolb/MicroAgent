@@ -7,9 +7,11 @@
 //! standard input, never on a command line, and it is never printed, logged or stored: any text
 //! that comes back is scrubbed of it before it is shown.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 use microagent::Reply;
 use serde_json::{json, Value};
@@ -95,7 +97,8 @@ impl Remote {
         };
         // Cached input is counted at the full input price: the cap errs on the side of spending less.
         self.spent += u.input as f64 * self.price.0 / 1e6 + u.output as f64 * self.price.1 / 1e6;
-        println!("            (model cost so far: {:.4} of the cap {})", self.spent, self.cap);
+        // Never a panic over a closed output: the cost is kept either way.
+        let _ = writeln!(std::io::stdout(), "            (model cost so far: {:.4} of the cap {})", self.spent, self.cap);
         Ok(reply)
     }
 }
@@ -104,6 +107,8 @@ impl Remote {
 pub enum Brain<'a> {
     Script(VecDeque<String>),
     Remote(&'a mut Remote),
+    /// The same model for one scenario after another, with one cap: the local server's.
+    Shared(Rc<RefCell<Remote>>),
 }
 
 impl Brain<'_> {
@@ -116,6 +121,7 @@ impl Brain<'_> {
         match self {
             Brain::Script(list) => Ok(Reply::text(&list.pop_front().unwrap_or_else(|| r#"{"final":"The script ran out."}"#.into()))),
             Brain::Remote(r) => r.ask(system, prompt, max_tokens),
+            Brain::Shared(r) => r.borrow_mut().ask(system, prompt, max_tokens),
         }
     }
 }

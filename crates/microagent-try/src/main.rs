@@ -22,6 +22,16 @@ Options:
                      (required with --model, so the cap can be kept)
   --key-env VAR      the environment variable that holds the key (default MICROAGENT_TRY_KEY).
                      The key is never printed, logged or stored.
+  --folder PATH      scenario 3 works on a throwaway copy of this folder, with real files
+                     (needs --model). Writes and deletes happen only in the copy, which is
+                     deleted at the end; your folder is read once and never written. Links,
+                     files that may hold secrets, .git, node_modules and target are left out.
+                     What the agent reads in the copy is sent to the model.
+  --task TEXT        what to ask the agent to do in that folder
+  --serve            serve the web page from this computer (127.0.0.1 only), with the agent and
+                     the model running here: the key never reaches the page. Prints the address
+                     to open, with a token only that page holds. Approvals are your clicks.
+  --port N           the port for --serve (default 8732; 0 for any free one)
   -h, --help         this text
 ";
 
@@ -29,11 +39,15 @@ struct Options {
     picked: Vec<u32>,
     auto: bool,
     remote: Option<Remote>,
+    folder: Option<std::path::PathBuf>,
+    task: Option<String>,
+    serve: Option<u16>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut picked = Vec::new();
     let (mut auto, mut url, mut name, mut cap, mut price, mut key_env) = (false, None, None, None, None, "MICROAGENT_TRY_KEY".to_owned());
+    let (mut folder, mut task, mut serve, mut port) = (None, None, false, 8732u16);
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -52,6 +66,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 price = Some((i_.trim().parse::<f64>().map_err(|_| "--price must be two numbers")?, o.trim().parse::<f64>().map_err(|_| "--price must be two numbers")?));
             }
             "--key-env" => key_env = value()?,
+            "--folder" => folder = Some(std::path::PathBuf::from(value()?)),
+            "--task" => task = Some(value()?),
+            "--serve" => serve = true,
+            "--port" => port = value()?.parse::<u16>().map_err(|_| "--port must be a number from 0 to 65535")?,
             "all" => picked.extend(1..=8),
             n => match n.parse::<u32>() {
                 Ok(k) if (1..=8).contains(&k) => picked.push(k),
@@ -73,10 +91,24 @@ fn parse(args: &[String]) -> Result<Options, String> {
             Some(Remote { url: Remote::endpoint(&u)?, model, key_env, cap, price, spent: 0.0 })
         }
     };
+    if folder.is_some() && remote.is_none() {
+        return Err("--folder needs --model: the scripted model only knows the sample notes".into());
+    }
+    if task.is_some() && folder.is_none() {
+        return Err("--task goes with --folder".into());
+    }
+    if let Some(f) = &folder {
+        if !f.is_dir() {
+            return Err(format!("--folder {} is not a folder", f.display()));
+        }
+    }
+    if serve && (auto || !picked.is_empty()) {
+        return Err("--serve runs the page, where you pick the scenarios and answer every ask: no --auto, no numbers".into());
+    }
     if auto && picked.is_empty() {
         picked.extend(1..=8);
     }
-    Ok(Options { picked, auto, remote })
+    Ok(Options { picked, auto, remote, folder, task, serve: serve.then_some(port) })
 }
 
 fn menu(session: &mut Session) {
@@ -124,7 +156,19 @@ fn main() {
     if let Some(r) = &options.remote {
         println!("Using the model {} at {}, with a cap of {} (key from ${}).", r.model, r.url, r.cap, r.key_env);
     }
-    let mut session = Session { person: if options.auto { Person::Auto } else { Person::Keyboard }, remote: options.remote };
+    if let Some(port) = options.serve {
+        let web = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/web"));
+        if !web.join("index.html").is_file() {
+            eprintln!("microagent-try: the page is not at {}", web.display());
+            std::process::exit(2);
+        }
+        if let Err(e) = microagent_try::serve::Server::new(web, options.remote, options.folder, options.task).run(port) {
+            eprintln!("microagent-try: cannot serve on 127.0.0.1:{port}: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let mut session = Session { person: if options.auto { Person::Auto } else { Person::Keyboard }, remote: options.remote, folder: options.folder, task: options.task };
     if options.picked.is_empty() {
         menu(&mut session);
         return;

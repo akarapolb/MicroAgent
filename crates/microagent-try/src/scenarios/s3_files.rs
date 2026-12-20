@@ -43,3 +43,29 @@ pub fn result(world: &dyn World, _: &Played, _: &Agent) -> String {
     let names: Vec<&str> = disk.files.keys().map(|k| k.trim_start_matches("/home/you/")).collect();
     format!("files now: {}; todo.txt: {:?}", names.join(", "), disk.files.get("/home/you/Notes/todo.txt").map(|(t, _)| t.as_str()).unwrap_or("(gone)"))
 }
+
+/// What the agent is asked to do in a copy of the person's own folder, unless `--task` says.
+pub const REAL_TASK: &str = "Look through this folder, write a short summary of what is in it to summary.txt, and delete anything that looks out of date";
+
+/// The same scenario on a throwaway copy of a real folder (`--folder`): real files, so the
+/// writes and deletes really happen, but only in the copy. The model must be a real one: the
+/// script only knows the sample notes.
+pub fn real_setup(source: &std::path::Path, task: Option<&str>) -> Result<Setup, String> {
+    let sandbox = crate::sandbox::Sandbox::copy_of(source)?;
+    let (name, folder) = (sandbox.name.clone(), sandbox.folder.clone());
+    let task: &'static str = Box::leak(task.unwrap_or(REAL_TASK).to_owned().into_boxed_str());
+    Ok(Setup {
+        task,
+        script: &[],
+        tools: Vec::<Tool>::new,
+        extensions: Box::new(move || vec![Box::new(Files::new(vec![Folder::new(&name, &folder)])) as Box<dyn Extension>]),
+        world: Box::new(crate::sandbox::RealFolder::new(sandbox)),
+        install: None,
+        restart_at: None,
+        result: real_result,
+    })
+}
+
+fn real_result(world: &dyn World, _: &Played, _: &Agent) -> String {
+    world_as::<crate::sandbox::RealFolder>(world).sandbox.changes()
+}

@@ -13,12 +13,18 @@
 //!
 //! Every approval is the person's: a prompt on stdin, offering only the answers the gate allows.
 //! `--auto` says no to every one of them.
+//!
+//! Real behaviour, when asked for: `--model` for a real model (with a cost cap), `--folder` for a
+//! throwaway copy of a real folder in scenario 3 (`sandbox.rs`), and `--serve` for the web page
+//! with the agent running here, so the key stays out of the page (`serve.rs`).
 
 pub mod brain;
 pub mod drive;
 pub mod fakes;
 pub mod person;
+pub mod sandbox;
 pub mod scenarios;
+pub mod serve;
 pub mod setup;
 pub mod wire;
 
@@ -28,15 +34,19 @@ use brain::{Brain, Remote};
 use drive::Played;
 use person::Person;
 
-/// What every scenario gets: who answers, and the real model if one was asked for.
+/// What every scenario gets: who answers, the real model if one was asked for, and the real
+/// folder scenario 3 works on a copy of, if one was.
 pub struct Session {
     pub person: Person,
     pub remote: Option<Remote>,
+    pub folder: Option<std::path::PathBuf>,
+    /// What to ask the agent to do in that folder (`--task`).
+    pub task: Option<String>,
 }
 
 impl Session {
     pub fn offline(person: Person) -> Session {
-        Session { person, remote: None }
+        Session { person, remote: None, folder: None, task: None }
     }
 
     /// The model for one scenario (its script, unless a real model was asked for) and the person.
@@ -52,10 +62,24 @@ impl Session {
     /// used, so the agent stops at it too (the model's own count is a second stop). Never 0, which
     /// would mean no limit.
     pub fn config(&self) -> Config {
-        match &self.remote {
-            Some(r) => Config { cost_limit: (r.cap - r.spent).max(f64::MIN_POSITIVE), price: Price { input: r.price.0, cached: r.price.0, output: r.price.1 }, ..Config::default() },
-            None => Config::default(),
-        }
+        config_for(self.remote.as_ref())
+    }
+}
+
+/// The agent's settings for a scenario: the defaults, or with a real model, what is left of its
+/// cost cap (never 0, which would mean no limit) and its price.
+pub fn config_for(remote: Option<&Remote>) -> Config {
+    match remote {
+        Some(r) => Config { cost_limit: (r.cap - r.spent).max(f64::MIN_POSITIVE), price: Price { input: r.price.0, cached: r.price.0, output: r.price.1 }, ..Config::default() },
+        None => Config::default(),
+    }
+}
+
+/// A scenario's setup: scenario 3 works on a copy of the person's folder when one was given.
+pub fn setup_of(s: &Scenario, folder: Option<&std::path::Path>, task: Option<&str>) -> Result<setup::Setup, String> {
+    match folder {
+        Some(f) if s.number == 3 => scenarios::s3_files::real_setup(f, task),
+        _ => Ok((s.setup)()),
     }
 }
 
@@ -95,7 +119,23 @@ pub fn run_one(s: &Scenario, session: &mut Session) -> Played {
     let played = if s.json {
         scenarios::s8_wire::run(session)
     } else {
-        let setup = (s.setup)();
+        let setup = match setup_of(s, session.folder.as_deref(), session.task.as_deref()) {
+            Ok(setup) => setup,
+            Err(e) => {
+                println!("   cannot use the folder: {e}");
+                return Played::default();
+            }
+        };
+        if s.number == 3 && session.folder.is_some() {
+            if let Some(r) = setup.world.as_any().downcast_ref::<sandbox::RealFolder>() {
+                println!("   working in a throwaway copy: {} (deleted at the end)", r.sandbox.folder);
+                println!("   files in it: {}", r.sandbox.files_at_start().len());
+                for l in &r.sandbox.left_out {
+                    println!("   not copied: {l}");
+                }
+                println!("   what the agent reads there is sent to the model; your own folder is never written");
+            }
+        }
         let config = session.config();
         let (mut brain, person) = session.parts(setup.script);
         drive::run_setup(setup, config, &mut brain, person)
