@@ -20,30 +20,40 @@ pub mod fakes;
 pub mod person;
 pub mod scenarios;
 
-use microagent::Config;
+use microagent::{Config, Price};
 
-use brain::Brain;
+use brain::{Brain, Remote};
 use drive::Played;
 use person::Person;
 
-/// What every scenario gets: who answers.
+/// What every scenario gets: who answers, and the real model if one was asked for.
 pub struct Session {
     pub person: Person,
+    pub remote: Option<Remote>,
 }
 
 impl Session {
     pub fn offline(person: Person) -> Session {
-        Session { person }
+        Session { person, remote: None }
     }
 
-    /// The model for one scenario (its script) and the person.
-    pub fn parts(&mut self, script: &[&str]) -> (Brain, &mut Person) {
-        (Brain::script(script), &mut self.person)
+    /// The model for one scenario (its script, unless a real model was asked for) and the person.
+    pub fn parts(&mut self, script: &[&str]) -> (Brain<'_>, &mut Person) {
+        let brain = match &mut self.remote {
+            Some(r) => Brain::Remote(r),
+            None => Brain::script(script),
+        };
+        (brain, &mut self.person)
     }
 
-    /// The agent's settings: the defaults.
+    /// The agent's settings: the defaults, with what is left of the cost cap when a real model is
+    /// used, so the agent stops at it too (the model's own count is a second stop). Never 0, which
+    /// would mean no limit.
     pub fn config(&self) -> Config {
-        Config::default()
+        match &self.remote {
+            Some(r) => Config { cost_limit: (r.cap - r.spent).max(f64::MIN_POSITIVE), price: Price { input: r.price.0, cached: r.price.0, output: r.price.1 }, ..Config::default() },
+            None => Config::default(),
+        }
     }
 }
 
