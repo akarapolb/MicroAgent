@@ -6,3 +6,4 @@ pub mod s2_hidden;
 pub mod s3_files;
 pub mod s4_terminal;
 pub mod s5_mcp;
+pub mod s6_plan;

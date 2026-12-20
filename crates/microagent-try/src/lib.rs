@@ -65,6 +65,7 @@ pub fn scenarios() -> Vec<Scenario> {
         Scenario { number: 3, name: "Files", shows: "making a file runs; overwriting and deleting ask every time", run: s3_files::run },
         Scenario { number: 4, name: "Terminal", shows: "a harmful command hidden inside a harmless one is caught", run: s4_terminal::run },
         Scenario { number: 5, name: "A plugin from an MCP server", shows: "the review before install; its tools ask, and a read-only hint is not trusted", run: s5_mcp::run },
+        Scenario { number: 6, name: "A plan with places", shows: "a yes to the plan gives permissions for this task, never for buying", run: s6_plan::run },
     ]
 }
 
