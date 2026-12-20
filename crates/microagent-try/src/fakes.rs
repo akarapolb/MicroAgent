@@ -102,3 +102,20 @@ impl World for Disk {
         }
     }
 }
+
+/// A terminal that never runs anything: it prints what a command would have shown, from a list.
+pub struct Term {
+    pub said: Vec<(&'static str, &'static str)>,
+}
+
+impl World for Term {
+    fn inspect(&mut self, _tool: &str, _args: &Value) -> Result<Value, String> {
+        Ok(json!({}))
+    }
+
+    fn run(&mut self, call: &ToolCall) -> ToolOutput {
+        let command = call.args["command"].as_str().unwrap_or("");
+        let out = self.said.iter().find(|(c, _)| *c == command).map_or("(the playground runs no command; this is where its output would be)", |(_, o)| o);
+        ToolOutput::ok(out)
+    }
+}

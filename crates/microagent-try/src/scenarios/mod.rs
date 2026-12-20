@@ -4,3 +4,4 @@
 pub mod s1_shop;
 pub mod s2_hidden;
 pub mod s3_files;
+pub mod s4_terminal;
