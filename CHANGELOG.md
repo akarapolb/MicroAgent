@@ -4,6 +4,8 @@
 
 - **A playground:** `cargo run -p microagent-try` runs eight short scenarios offline, asking you
   at every approval; `--auto` runs them for CI and approves nothing. Not published.
+- **The playground in a browser:** `crates/microagent-try/web` runs the same scenarios as a static
+  page through `step_json` / `apply_json`, compiled to WebAssembly. Offline only. Not published.
 
 ## 1.0.0
 

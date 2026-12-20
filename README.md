@@ -28,6 +28,27 @@ scenario is one commented file in `crates/microagent-try/src/scenarios/`, to rea
   OpenAI-compatible model in the same fake world, with a cost cap. The key is read from
   `MICROAGENT_TRY_KEY` (or `--key-env VAR`) and never printed or stored.
 
+### In a browser
+
+The same scenarios, compiled to WebAssembly, as one static page (`crates/microagent-try/web`):
+approvals are cards with only the offered answers, the card field is handed to you, and a side
+panel shows every JSON message (`step_json` out, `apply_json` in) and the permissions held, with a
+button that takes one back (`revoke_json`). Offline only: there is no real model in the page, so
+no key ever sits in it. To build it you need the `wasm32-unknown-unknown` target and the
+`wasm-bindgen` command-line tool at the version pinned in `crates/microagent-try/web/Cargo.toml`
+(0.2.129):
+
+```sh
+cargo build -p microagent-try-web --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir crates/microagent-try/web/pkg target/wasm32-unknown-unknown/release/microagent_try_web.wasm
+```
+
+Then serve the `crates/microagent-try/web` folder from any static host and open it, for example
+`python -m http.server -d crates/microagent-try/web` and http://localhost:8000. Browsers do not
+load WebAssembly from a `file://` page. The folder (with its `pkg/`) can go to GitHub Pages as it
+is: every path in it is relative. `node test/run.mjs` in that folder runs every scenario to its
+end in a headless Edge or Chrome; it needs `playwright-core` and downloads no browser.
+
 ## The whole contract
 
 Implement `Host` (three functions, two optional) and call `run`:
