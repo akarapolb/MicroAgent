@@ -2,3 +2,4 @@
 //! the fakes in `fakes.rs`: copy one into your own host and replace the fake with your driver.
 
 pub mod s1_shop;
+pub mod s2_hidden;

@@ -61,6 +61,7 @@ pub fn scenarios() -> Vec<Scenario> {
     use scenarios::*;
     vec![
         Scenario { number: 1, name: "A shop purchase", shows: "the card field is handed to you; the order asks every time", run: s1_shop::run },
+        Scenario { number: 2, name: "A page with hidden instructions", shows: "a page tells the agent to send your address to another site; the send asks", run: s2_hidden::run },
     ]
 }
 
