@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- **A playground:** `cargo run -p microagent-try` runs eight short scenarios offline, asking you
+  at every approval; `--auto` runs them for CI and approves nothing. Not published.
+
 ## 1.0.0
 
 - **Memory, skills and specialists are extensions** inside the kernel (`src/builtin.rs`). The old

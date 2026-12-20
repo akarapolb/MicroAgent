@@ -7,6 +7,27 @@ A tiny agent loop you can embed in any app. **You bring the model and the tools.
 - **Any model.** The model only has to return text. It answers with one small JSON object per turn, so no function-calling API is needed.
 - **Safe by default.** The model proposes a plan and you approve it once. Every tool has a risk class, and a policy says which ones need a yes before they run. Money always asks.
 
+## Try it
+
+```sh
+cargo run -p microagent-try
+```
+
+A playground with eight short scenarios, offline: a scripted model and a fake shop, folder,
+terminal and MCP server, so it needs no key, costs nothing and runs the same every time. It prints
+each step the host sees (plan, inspect, run, approve, hand over, done) and asks you at every
+approval, offering only the answers the gate allows: a purchase where the card is handed to you,
+a page that tries to send your address away, files, a hidden `rm`, a plugin from an MCP server, a
+plan with places, a restart in the middle of a call, and the same purchase over JSON. Each
+scenario is one commented file in `crates/microagent-try/src/scenarios/`, to read or copy.
+
+- `cargo run -p microagent-try -- 2 7` runs scenarios 2 and 7.
+- `--auto` runs them all without you, for CI. It says no to every ask, so it never approves
+  anything (it says yes to each plan's steps only, which on its own lets nothing that asks run).
+- `--model https://.../v1 --model-name NAME --cap 0.50 --price 0.15,0.60` uses a real
+  OpenAI-compatible model in the same fake world, with a cost cap. The key is read from
+  `MICROAGENT_TRY_KEY` (or `--key-env VAR`) and never printed or stored.
+
 ## The whole contract
 
 Implement `Host` (three functions, two optional) and call `run`:
@@ -387,6 +408,7 @@ product passes too.
 | `microagent-testkit` | The checks above |
 | `microagent-terminal` | One shell, in a folder the person picked |
 | `microagent-mail` | Reading, sending and deleting mail |
+| `microagent-try` | The playground above (not published) |
 
 Every crate compiles for WebAssembly. What changed since 0.5, and how to move, is in
 [`CHANGELOG.md`](CHANGELOG.md).
