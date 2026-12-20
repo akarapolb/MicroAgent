@@ -27,6 +27,13 @@ scenario is one commented file in `crates/microagent-try/src/scenarios/`, to rea
 - `--model https://.../v1 --model-name NAME --cap 0.50 --price 0.15,0.60` uses a real
   OpenAI-compatible model in the same fake world, with a cost cap. The key is read from
   `MICROAGENT_TRY_KEY` (or `--key-env VAR`) and never printed or stored.
+- `--folder PATH` (with `--model`) runs scenario 3 on a throwaway copy of a real folder, so the
+  writes, overwrites and deletes really happen, but only in the copy. Your folder is read once,
+  to copy it, and never written. Links, files that may hold secrets, `.git`, `node_modules` and
+  `target` are left out, and so is anything past 300 files or 20 MB. The last line says what
+  changed in the copy, and then the copy is deleted (one left by a stopped run is deleted by a
+  later run after 12 hours). What the agent reads there is sent to the model. `--task TEXT`
+  says what to ask it to do.
 
 ### In a browser
 
@@ -48,6 +55,23 @@ Then serve the `crates/microagent-try/web` folder from any static host and open 
 load WebAssembly from a `file://` page. The folder (with its `pkg/`) can go to GitHub Pages as it
 is: every path in it is relative. `node test/run.mjs` in that folder runs every scenario to its
 end in a headless Edge or Chrome; it needs `playwright-core` and downloads no browser.
+
+### In a browser, with a real model
+
+```sh
+cargo run -p microagent-try -- --serve --model https://.../v1 --model-name NAME --cap 0.50 --price 0.15,0.60
+```
+
+`--serve` serves the same page from this computer, on 127.0.0.1 only, and runs the agent and the
+model in that process. The page sends only the same step and answer JSON, so the key stays in
+the process's environment and never reaches the page. The address it prints carries a token
+after `#`, made fresh at each start; the page keeps it for that tab and sends it with each call,
+and a call without it, from another site or for another host name, is refused. Add `--folder` to
+run scenario 3 on a copy of a real folder. Without `--model` it serves the scripted scenarios.
+`--port N` picks the port (8732 by default). The page's own files are enough: `pkg/` is needed
+only offline. With `MICROAGENT_TRY_BIN` set to a built `microagent-try`, `node test/run.mjs`
+also runs every scenario through `--serve`, and scenario 3 on a real folder with a fake model on
+127.0.0.1.
 
 ## The whole contract
 

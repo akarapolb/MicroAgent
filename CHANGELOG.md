@@ -6,6 +6,10 @@
   at every approval; `--auto` runs them for CI and approves nothing. Not published.
 - **The playground in a browser:** `crates/microagent-try/web` runs the same scenarios as a static
   page through `step_json` / `apply_json`, compiled to WebAssembly. Offline only. Not published.
+- **Real behaviour in the playground:** `--folder PATH` runs the files scenario on a throwaway
+  copy of a real folder (with `--model`), and `--serve` serves the page from 127.0.0.1 with the
+  agent and the model in that process, so a real model can be tried in the browser while the key
+  stays out of the page.
 
 ## 1.0.0
 
