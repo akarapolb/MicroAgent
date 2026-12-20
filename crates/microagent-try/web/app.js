@@ -1,12 +1,16 @@
 // The page's one script. It plays the person: it shows what the agent asks, sends the person's
-// answer back as JSON, and draws the wire. Everything else (the scripted model, the fake shop,
-// folder, terminal and MCP server, the agent itself) runs in WebAssembly, built from the same
-// scenarios as `cargo run -p microagent-try`. Nothing leaves the page.
-
-import init, { Playground, scenario_list } from "./pkg/microagent_try_web.js";
+// answer back as JSON, and draws the wire.
+//
+// Two ways to run, the same JSON either way:
+// - Offline (the default, and on a static host): the scripted model, the fake world and the agent
+//   run in WebAssembly, built from the same scenarios as `cargo run -p microagent-try`. Nothing
+//   leaves the page.
+// - Served by `microagent-try --serve`: the agent and a real model run in that process on this
+//   computer. The address it prints carries a token after `#`; the page keeps it for this tab
+//   and sends it with each call. The model's key never comes near the page.
 
 const $ = (id) => document.getElementById(id);
-let pg = null;          // the running scenario
+let pg = null;          // the running scenario: start(), answer(json), revoke(json), each a view
 let lastOut = null;     // the last message the agent sent, to name what an answer was for
 
 function el(tag, attrs = {}, ...children) {
@@ -158,11 +162,13 @@ function grants(list) {
   for (const g of list) {
     box.append(el("div", { class: "grant" },
       el("code", {}, JSON.stringify(g)),
-      el("button", { "data-revoke": "1", onclick: () => show(JSON.parse(pg.revoke(JSON.stringify(g)))) }, "Revoke")));
+      el("button", { "data-revoke": "1", onclick: async () => show(await pg.revoke(JSON.stringify(g))) }, "Revoke")));
   }
 }
 
 function show(view) {
+  if (view.model) $("model").textContent = `Real model: ${view.model.name}, ${view.model.spent.toFixed(4)} spent of the cap ${view.model.cap}.`;
+  if (!view.log) { $("error").textContent = view.error ?? "No answer."; $("status").dataset.state = "error"; return; }
   for (const e of view.log) { wire(e); story(e); }
   $("error").textContent = view.error ? `Not taken: ${view.error}` : "";
   grants(view.grants);
@@ -171,24 +177,70 @@ function show(view) {
   $("status").dataset.state = view.done ? "done" : view.waiting ? "waiting" : "running";
 }
 
-function send(answer) {
+async function send(answer) {
   for (const b of document.querySelectorAll(".actions button")) b.disabled = true;
-  show(JSON.parse(pg.answer(JSON.stringify(answer))));
+  $("card").replaceChildren(el("p", { class: "why" }, "Working..."));
+  $("status").dataset.state = "running";
+  show(await pg.answer(JSON.stringify(answer)));
 }
 
-function open(s) {
-  if (pg) pg.free();
+async function open(s) {
+  pg?.free?.();
   for (const b of $("menu").children) b.setAttribute("aria-pressed", String(b.dataset.number === String(s.number)));
   for (const id of ["timeline", "wire", "card"]) $(id).replaceChildren();
   $("result").textContent = "";
   $("intro").textContent = `${s.number}. ${s.name}: ${s.shows}.`;
   lastOut = null;
-  pg = new Playground(s.number);
-  show(JSON.parse(pg.start()));
+  $("status").dataset.state = "running";
+  pg = await backend.open(s.number);
+  show(await pg.start());
 }
 
-await init();
-const list = JSON.parse(scenario_list());
+// ---- where the agent runs.
+function offline() {
+  return import("./pkg/microagent_try_web.js").then(async (m) => {
+    await m.default();
+    return {
+      list: async () => JSON.parse(m.scenario_list()),
+      open: async (n) => {
+        const p = new m.Playground(n);
+        return {
+          start: async () => JSON.parse(p.start()),
+          answer: async (a) => JSON.parse(p.answer(a)),
+          revoke: async (g) => JSON.parse(p.revoke(g)),
+          free: () => p.free(),
+        };
+      },
+    };
+  });
+}
+
+function served(token) {
+  const call = async (name, body) => {
+    const r = await fetch(`/api/${name}`, { method: "POST", headers: { "X-Try-Token": token }, body });
+    if (!r.ok) return { error: `the local server said ${r.status}: open the address it printed again` };
+    return r.json();
+  };
+  return {
+    list: async () => (await call("list", "")).scenarios ?? [],
+    open: async (n) => ({
+      start: () => call("new", JSON.stringify({ number: n })),
+      answer: (a) => call("answer", a),
+      revoke: (g) => call("revoke", g),
+    }),
+  };
+}
+
+// The token from the address, kept for this tab only and taken out of the address bar.
+const given = new URLSearchParams(location.hash.slice(1)).get("token");
+if (given) {
+  sessionStorage.setItem("try-token", given);
+  history.replaceState(null, "", location.pathname);
+}
+const token = sessionStorage.getItem("try-token");
+const backend = token ? served(token) : await offline();
+$("model").textContent = token ? "Served from this computer by microagent-try --serve: the agent runs there, not in this page, and any model key stays there." : "Offline: a scripted model and a fake world, in WebAssembly. Nothing leaves the page.";
+const list = await backend.list();
 for (const s of list) {
   $("menu").append(el("button", { "data-number": String(s.number), title: s.shows, onclick: () => open(s) }, `${s.number}. ${s.name}`));
 }

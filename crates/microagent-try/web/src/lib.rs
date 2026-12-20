@@ -3,7 +3,8 @@
 //! through `step_json` and `apply_json`, with `wire::Runner` playing the host's side for every
 //! step that needs no person.
 //!
-//! Offline only: there is no real model here, so no key ever sits in a page.
+//! Offline only: there is no real model here, so no key ever sits in a page. For a real model,
+//! `microagent-try --serve` serves the same page and runs the agent in its own process.
 
 use microagent::Config;
 use microagent_try::brain::Brain;

@@ -4,12 +4,19 @@
 //
 //   node test/run.mjs            (from crates/microagent-try/web, after building pkg/)
 //
+// With MICROAGENT_TRY_BIN set to a built `microagent-try`, it runs them all again on the page as
+// `microagent-try --serve` serves it (the agent in that process, the page talking to it), and
+// scenario 3 on a copy of a real folder with a fake model on 127.0.0.1 (no paid model).
+//
 // It needs `playwright-core` (no browsers are downloaded: it drives an installed Edge or Chrome).
 // Point PLAYWRIGHT_CORE at a folder whose node_modules holds it, if it is not found from here.
 // BROWSER_CHANNEL picks the browser: msedge (the default) or chrome.
 
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { extname, join, normalize, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,12 +46,15 @@ const failures = [];
 const check = (ok, what) => { if (!ok) failures.push(what); };
 
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL ?? "msedge", headless: true });
-const page = await browser.newPage();
 const problems = [];
-page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
-page.on("console", (m) => { if (m.type() === "error") problems.push(`console: ${m.text()}`); });
-await page.goto(url);
-await page.waitForSelector('#status[data-state="ready"]', { state: "attached" });
+let page;
+async function openPage(at) {
+  page = await browser.newPage();
+  page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") problems.push(`console: ${m.text()}`); });
+  await page.goto(at);
+  await page.waitForSelector('#status[data-state="ready"]', { state: "attached" });
+}
 
 // Which button a person who says yes, or no, would press on the card shown.
 const PICK = {
@@ -55,6 +65,8 @@ const PICK = {
 async function play(number, policy, { revokeAfterTask = false } = {}) {
   await page.click(`nav button[data-number="${number}"]`);
   for (let i = 0; i < 60; i++) {
+    // The next card, or the end: at once offline, after the server answers when served.
+    await page.waitForFunction(() => document.getElementById("status").dataset.state !== "running");
     const state = await page.getAttribute("#status", "data-state");
     if (state === "done") break;
     const card = page.locator("#card .card");
@@ -70,10 +82,12 @@ async function play(number, policy, { revokeAfterTask = false } = {}) {
     if (revokeAfterTask && pick === "task") {
       // The permission is listed; take it back with the page's button (revoke_json).
       revokeAfterTask = false;
+      await page.waitForFunction(() => document.getElementById("status").dataset.state !== "running");
       const held = await page.locator("#grants .grant").count();
       check(held === 1, `${number}: one permission held after "for this task" (${held})`);
       if (held) {
         await page.click("#grants .grant button");
+        await page.waitForFunction(() => !document.querySelector("#grants .grant"));
         check((await page.locator("#grants .grant").count()) === 0, `${number}: the permission was not taken back`);
         check((await page.textContent("#wire")).includes("revoke_json("), `${number}: revoke_json is not on the wire`);
       }
@@ -89,11 +103,12 @@ async function play(number, policy, { revokeAfterTask = false } = {}) {
   return { result, timeline, refused };
 }
 
+async function everyScenario(where) {
 const said = {};
 for (const policy of ["yes", "no"]) {
   for (let n = 1; n <= 8; n++) {
     said[`${n}/${policy}`] = await play(n, policy);
-    console.log(`${n}/${policy}: ${said[`${n}/${policy}`].result}`);
+    console.log(`${where} ${n}/${policy}: ${said[`${n}/${policy}`].result}`);
   }
 }
 
@@ -114,7 +129,70 @@ check(said["8/yes"].result.includes("order placed: true"), "8/yes: the JSON purc
 
 // A permission taken back with the Revoke button, mid-task.
 const revoked = await play(1, "yes", { revokeAfterTask: true });
-console.log(`1/revoke: ${revoked.result}`);
+console.log(`${where} 1/revoke: ${revoked.result}`);
+}
+
+await openPage(url);
+check((await page.textContent("#model")).startsWith("Offline"), "static: the page says it is offline");
+await everyScenario("static");
+
+// The page as `microagent-try --serve` serves it.
+async function serve(args, env = {}) {
+  const child = spawn(process.env.MICROAGENT_TRY_BIN, ["--serve", "--port", "0", ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+  const lines = createInterface({ input: child.stdout });
+  for await (const line of lines) if (line.startsWith("Open ")) return { child, at: line.slice(5) };
+  throw new Error("the server stopped");
+}
+
+if (process.env.MICROAGENT_TRY_BIN) {
+  const plain = await serve([]);
+  await openPage(plain.at);
+  check(!page.url().includes("token"), "served: the token is taken out of the address bar");
+  check((await page.textContent("#model")).startsWith("Served"), "served: the page says where the agent runs");
+  await everyScenario("served");
+  plain.child.kill();
+
+  // A fake model on 127.0.0.1 that plays scenario 3's script, and a real folder to copy.
+  const SCRIPT = [
+    '{"plan":["read the notes","write a summary","tidy up"]}',
+    '{"tool":"files_list","args":{"path":"Notes"}}',
+    '{"tool":"files_read","args":{"path":"Notes/todo.txt"}}',
+    '{"tool":"files_write","args":{"path":"Notes/summary.txt","text":"Two things to do: ink, the report."}}',
+    '{"tool":"files_write","args":{"path":"Notes/todo.txt","text":"(empty)"}}',
+    '{"tool":"files_delete","args":{"path":"Notes/old.txt"}}',
+    '{"final":"Summary written; todo cleared; old notes deleted."}',
+  ];
+  const KEY = "sk-test-browser-only";
+  let next = 0;
+  const model = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const ok = req.headers.authorization === `Bearer ${KEY}`;
+      const content = ok ? SCRIPT[next++] ?? '{"final":"done"}' : "";
+      res.writeHead(ok ? 200 : 401, { "Content-Type": "application/json" }).end(JSON.stringify(ok ? { choices: [{ message: { role: "assistant", content } }], usage: { prompt_tokens: 100, completion_tokens: 20 } } : { error: { message: "bad key" } }));
+    });
+  });
+  await new Promise((ok) => model.listen(0, "127.0.0.1", ok));
+  const dir = await mkdtemp(join(tmpdir(), "microagent-try-web-"));
+  const notes = join(dir, "Notes");
+  await mkdir(notes);
+  await writeFile(join(notes, "todo.txt"), "buy ink\nfinish the report");
+  await writeFile(join(notes, "old.txt"), "notes from last year");
+  const real = await serve(["--model", `http://127.0.0.1:${model.address().port}/v1`, "--model-name", "fake", "--cap", "1", "--price", "1,1", "--folder", notes], { MICROAGENT_TRY_KEY: KEY });
+  await openPage(real.at);
+  check((await page.textContent("nav")).includes("Your folder (a copy)"), "folder: scenario 3 is the copy");
+  const r = await play(3, "yes");
+  console.log(`folder 3/yes: ${r.result}`);
+  check(r.result === "in the copy: made summary.txt; changed todo.txt; deleted old.txt. Your own folder was not touched", "folder: what changed in the copy");
+  check((await page.textContent("#model")).startsWith("Real model: fake"), "folder: the model and its spending are shown");
+  check(!(await page.content()).includes(KEY), "folder: the key never reaches the page");
+  check((await readFile(join(notes, "todo.txt"), "utf8")) === "buy ink\nfinish the report", "folder: the person's own file is untouched");
+  check(next === SCRIPT.length, `folder: every model call carried the key (${next})`);
+  real.child.kill();
+  model.close();
+  await rm(dir, { recursive: true, force: true });
+}
+
 
 for (const p of problems) failures.push(p);
 await browser.close();
