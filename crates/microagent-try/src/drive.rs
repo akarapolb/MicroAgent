@@ -2,11 +2,12 @@
 //! JSON one uses it, so this is the file to read first. It is what a real host writes, with the
 //! fake world in place of the real browser, disk or server.
 
-use microagent::{Agent, Answer, Approval, Level, Step, ToolCall, ToolOutput};
+use microagent::{Agent, Answer, Approval, Config, Level, Step, ToolCall, ToolOutput};
 use serde_json::Value;
 
 use crate::brain::Brain;
 use crate::person::{Card, Person};
+use crate::setup::Setup;
 
 /// The fake world a scenario's tools act on: what the host's driver would do.
 pub trait World {
@@ -14,6 +15,8 @@ pub trait World {
     fn inspect(&mut self, tool: &str, args: &Value) -> Result<Value, String>;
     /// Carries out a call the gate let through (`Step::Run`).
     fn run(&mut self, call: &ToolCall) -> ToolOutput;
+    /// For a scenario's result line, which knows its own world.
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 
 /// One ask, as it was shown and answered.
@@ -200,5 +203,46 @@ pub fn play(agent: &mut Agent, task: &str, world: &mut dyn World, brain: &mut Br
     let mut played = Played::default();
     let first = agent.start(task, "");
     drive(agent, first, world, brain, person, &mut played, &|_| false);
+    played
+}
+
+/// Runs a scenario with the native loop: the install review if it has one, the task, the restart
+/// if it has one, and its result line.
+pub fn run_setup(mut setup: Setup, config: Config, brain: &mut Brain, person: &mut Person) -> Played {
+    let mut played = Played::default();
+    if let Some(install) = &setup.install {
+        for l in &install.lines {
+            line("review", l);
+        }
+        for w in &install.warnings {
+            line("warning", w);
+        }
+        if !person.agree("            install it? [y]es / [n]o: ") {
+            line("done", "not installed: nothing from the plugin reaches the model");
+            played.ended_early = Some("not installed".into());
+            return played;
+        }
+    }
+    let mut agent = setup.agent(config.clone());
+    line("task", setup.task);
+    let first = agent.start(setup.task, "");
+    let at = setup.restart_at;
+    let step = drive(&mut agent, first, setup.world.as_mut(), brain, person, &mut played, &|s| matches!(s, Step::Run(c) if Some(c.name.as_str()) == at));
+    if let Step::Run(call) = step {
+        // The host saves first, then carries the call out...
+        let snapshot = agent.snapshot();
+        line("save", &format!("snapshot taken at revision {} ({} bytes of JSON), with {} in the host's hands", agent.revision(), snapshot.len(), call.name));
+        let out = setup.world.run(&call);
+        line("run", &format!("{} -> {}", call.name, cut(&out.text, 60)));
+        played.ran.push(call.name.clone());
+        // ...and the power goes before it can say what happened.
+        drop(agent);
+        line("crash", "the program stops before it reports the result");
+        agent = setup.reopen(config, &snapshot).expect("the snapshot opens");
+        line("open", "Agent::open, then resume()");
+        let step = agent.resume();
+        drive(&mut agent, step, setup.world.as_mut(), brain, person, &mut played, &|_| false);
+    }
+    line("result", &(setup.result)(setup.world.as_ref(), &played, &agent));
     played
 }

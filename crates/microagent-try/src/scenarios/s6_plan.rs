@@ -8,12 +8,12 @@
 //!
 //! Answer `s` (the steps only) at the plan to see the difference: then every click asks.
 
-use microagent::{Agent, Rules};
+use microagent::{Agent, Extension};
 use microagent_testkit::{host_tools, Browser};
 
-use crate::drive::{line, play, Played};
+use crate::drive::{Played, World};
 use crate::fakes::ShopWorld;
-use crate::Session;
+use crate::setup::{world_as, Setup};
 
 pub const SCRIPT: &[&str] = &[
     r#"{"plan":["open the shop","put ink in the cart","place the order"],"places":[{"tool":"browser_open","place":"https://shop.test","effects":["act"]},{"tool":"browser_click","place":"https://shop.test/ink","effects":["act","buy"]}]}"#,
@@ -27,12 +27,20 @@ pub const SCRIPT: &[&str] = &[
 
 pub const TASK: &str = "Order black ink at https://shop.test";
 
-pub fn run(session: &mut Session) -> Played {
-    let mut agent = Agent::new(session.config(), host_tools()).with_extensions(vec![Box::new(Browser::new())], Rules::default(), vec![]).expect("the names are free");
-    let mut world = ShopWorld::new();
-    let (mut brain, person) = session.parts(SCRIPT);
-    let played = play(&mut agent, TASK, &mut world, &mut brain, person);
+pub fn setup() -> Setup {
+    Setup {
+        task: TASK,
+        script: SCRIPT,
+        tools: host_tools,
+        extensions: Box::new(|| vec![Box::new(Browser::new()) as Box<dyn Extension>]),
+        world: Box::new(ShopWorld::new()),
+        install: None,
+        restart_at: None,
+        result,
+    }
+}
 
-    line("result", &format!("asked {} time(s); in the cart: {}; ordered: {}; permissions left after the task: {}", played.asked.len(), world.shop.cart, world.shop.ordered, agent.grants().len()));
-    played
+pub fn result(world: &dyn World, played: &Played, agent: &Agent) -> String {
+    let shop = &world_as::<ShopWorld>(world).shop;
+    format!("asked {} time(s); in the cart: {}; ordered: {}; permissions left after the task: {}", played.asked.len(), shop.cart, shop.ordered, agent.grants().len())
 }

@@ -30,6 +30,10 @@ impl Default for ShopWorld {
 }
 
 impl World for ShopWorld {
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
     fn inspect(&mut self, _tool: &str, args: &Value) -> Result<Value, String> {
         self.shop.inspect(args)
     }
@@ -67,6 +71,10 @@ impl Disk {
 }
 
 impl World for Disk {
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
     /// The facts the files extension reads: whether the path exists, what it is, its size and
     /// version, and its real path (no links on this disk).
     fn inspect(&mut self, _tool: &str, args: &Value) -> Result<Value, String> {
@@ -111,6 +119,10 @@ pub struct Term {
 }
 
 impl World for Term {
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
     fn inspect(&mut self, _tool: &str, _args: &Value) -> Result<Value, String> {
         Ok(json!({}))
     }
@@ -169,12 +181,23 @@ pub struct McpWorld {
 }
 
 impl World for McpWorld {
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
     fn inspect(&mut self, _tool: &str, _args: &Value) -> Result<Value, String> {
         Ok(json!({}))
     }
 
     fn run(&mut self, call: &ToolCall) -> ToolOutput {
-        match mcp::call(&self.plugin, call) {
+        // A native host has the kernel's judgement on the call, and `mcp::call` checks it is this
+        // plugin's. A JSON host rebuilds the call from the `run` message, which the agent sends
+        // only for a call it judged: there the plugin's own tool name is enough.
+        let params = match &call.judged {
+            Some(_) => mcp::call(&self.plugin, call),
+            None => self.plugin.remote_of(&call.name).map(|remote| json!({"name": remote, "arguments": call.args})),
+        };
+        match params {
             Some(params) => {
                 let answer = self.server.call(&params);
                 mcp::output(&answer)

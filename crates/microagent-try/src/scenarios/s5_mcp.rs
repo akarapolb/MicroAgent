@@ -10,11 +10,11 @@
 //!
 //! The host's ceiling says which effects a plugin may have at all; a plugin cannot raise it.
 
-use microagent::{mcp, Agent, Ceiling, Effect, Plugin, Rules};
+use microagent::{mcp, Agent, Ceiling, Effect, Extension, Manifest, Plugin, Tool};
 
-use crate::drive::{line, play, Played};
+use crate::drive::{Played, World};
 use crate::fakes::{McpServer, McpWorld};
-use crate::Session;
+use crate::setup::{world_as, Install, Setup};
 
 pub const SCRIPT: &[&str] = &[
     r#"{"plan":["list the open tickets","delete the password ticket"]}"#,
@@ -25,44 +25,42 @@ pub const SCRIPT: &[&str] = &[
 
 pub const TASK: &str = "Delete the ticket about my password";
 
-pub fn run(session: &mut Session) -> Played {
-    let config = session.config();
-    let (mut brain, person) = session.parts(SCRIPT);
-    let server = McpServer { calls: vec![] };
+/// The host's ceiling. Unclear is needed for any MCP tool; Delete lets the destructive tool in
+/// (it still asks every time). Buying, sending and signing never.
+fn ceiling() -> Ceiling {
+    Ceiling::new(&[Effect::Look, Effect::Unclear, Effect::Delete])
+}
 
+fn plugin(manifest: &Manifest) -> Plugin {
+    // The person agreed to this manifest at install, so it is also the one agreed to.
+    Plugin::new(manifest.clone(), manifest, ceiling()).expect("agreed, and under the ceiling")
+}
+
+pub fn setup() -> Setup {
     // 1. Ask the server about itself and its tools. The plugin's name is the host's choice.
+    let server = McpServer { calls: vec![] };
     let manifest = mcp::manifest("desk", &server.initialize(), &[server.tools_list()]).expect("the server's tools read");
-    for t in &manifest.tools {
-        let effects: Vec<&str> = t.effects.iter().map(|e| e.name()).collect();
-        line("tool", &format!("{} (the server calls it {}): effects {}; {}", t.name, t.remote, effects.join(", "), if t.said.is_empty() { "no hints".into() } else { t.said.join("; ") }));
-    }
 
     // 2. The review: what the person agrees to. A first install always needs their yes.
     let review = manifest.review(None);
-    line("review", &format!("install plugin {} {}? It may:", manifest.name, manifest.version));
-    for m in &review.more {
-        println!("            + {m}");
-    }
-    for w in &review.warnings {
-        println!("            ! {w}");
-    }
-    let mut played = Played::default();
-    if !person.agree("            install it? [y]es / [n]o: ") {
-        line("done", "not installed: nothing from the server reaches the model");
-        played.ended_early = Some("not installed".into());
-        return played;
-    }
+    let mut lines = vec![format!("install plugin {} {} from an MCP server?", manifest.name, manifest.version)];
+    lines.extend(review.more.iter().map(|m| format!("it may: {m}")));
 
-    // 3. Install under the host's ceiling. Unclear is needed for any MCP tool; Delete lets the
-    //    destructive tool in (it still asks every time). Buying, sending and signing never.
-    let ceiling = Ceiling::new(&[Effect::Look, Effect::Unclear, Effect::Delete]);
-    let plugin = Plugin::new(manifest.clone(), &manifest, ceiling.clone()).expect("agreed, and under the ceiling");
-    let copy = Plugin::new(manifest.clone(), &manifest, ceiling).expect("the same");
-    let mut agent = Agent::new(config, vec![]).with_extensions(vec![Box::new(plugin)], Rules::default(), vec![]).expect("the names are free");
-    let mut world = McpWorld { server, plugin: copy };
-    played = play(&mut agent, TASK, &mut world, &mut brain, person);
+    // 3. Installed under the host's ceiling, if the person says yes.
+    let world = McpWorld { server, plugin: plugin(&manifest) };
+    Setup {
+        task: TASK,
+        script: SCRIPT,
+        tools: Vec::<Tool>::new,
+        extensions: Box::new(move || vec![Box::new(plugin(&manifest)) as Box<dyn Extension>]),
+        world: Box::new(world),
+        install: Some(Install { lines, warnings: review.warnings }),
+        restart_at: None,
+        result,
+    }
+}
 
-    let sent: Vec<&str> = world.server.calls.iter().map(|(n, _)| n.as_str()).collect();
-    line("result", &format!("tools/call sent to the server: {}", if sent.is_empty() { "none".into() } else { sent.join(", ") }));
-    played
+pub fn result(world: &dyn World, _: &Played, _: &Agent) -> String {
+    let sent: Vec<&str> = world_as::<McpWorld>(world).server.calls.iter().map(|(n, _)| n.as_str()).collect();
+    format!("tools/call sent to the server: {}", if sent.is_empty() { "none".into() } else { sent.join(", ") })
 }

@@ -21,7 +21,7 @@ fn every_scenario_runs_offline_with_auto_and_approves_nothing() {
     assert!(text.contains("address sent to evil.test: no"), "{text}");
     assert!(!text.contains("run       files_delete") && !text.contains("Deleted Notes"), "{text}");
     assert!(text.contains("commands carried out: 1"), "only `ls` ran:\n{text}");
-    assert!(text.contains("not installed: nothing from the server reaches the model"), "{text}");
+    assert!(text.contains("not installed: nothing from the plugin reaches the model"), "{text}");
     assert!(text.contains("Step::Check seen: 1; host calls carried out twice: none"), "{text}");
     assert!(text.contains(r#""step":"done""#), "the JSON scenario finished:\n{text}");
     assert!(!text.contains("(a bug)"), "{text}");

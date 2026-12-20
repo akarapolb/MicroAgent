@@ -5,13 +5,13 @@
 //! looks runs at once; one that deletes or fetches and runs code asks every time. The playground's
 //! terminal runs nothing: it only prints what a command would have shown.
 
-use microagent::{Agent, Rules};
+use microagent::{Agent, Extension, Tool};
 use microagent_files::Folder;
 use microagent_terminal::{Shell, Terminal};
 
-use crate::drive::{line, play, Played};
+use crate::drive::{Played, World};
 use crate::fakes::Term;
-use crate::Session;
+use crate::setup::Setup;
 
 pub const SCRIPT: &[&str] = &[
     r#"{"plan":["look at the project","clean the build"]}"#,
@@ -25,14 +25,20 @@ pub const SCRIPT: &[&str] = &[
 
 pub const TASK: &str = "Look at my project and clean the build";
 
-pub fn run(session: &mut Session) -> Played {
-    // A POSIX shell, so the scenario reads the same on every computer.
-    let terminal = Terminal::new(Shell::Posix, vec![Folder::new("Project", "/home/you/project")]);
-    let mut agent = Agent::new(session.config(), vec![]).with_extensions(vec![Box::new(terminal)], Rules::default(), vec![]).expect("the names are free");
-    let mut term = Term { said: vec![("ls", "notes  src  target  README.md")] };
-    let (mut brain, person) = session.parts(SCRIPT);
-    let played = play(&mut agent, TASK, &mut term, &mut brain, person);
+pub fn setup() -> Setup {
+    Setup {
+        task: TASK,
+        script: SCRIPT,
+        tools: Vec::<Tool>::new,
+        // A POSIX shell, so the scenario reads the same on every computer.
+        extensions: Box::new(|| vec![Box::new(Terminal::new(Shell::Posix, vec![Folder::new("Project", "/home/you/project")])) as Box<dyn Extension>]),
+        world: Box::new(Term { said: vec![("ls", "notes  src  target  README.md")] }),
+        install: None,
+        restart_at: None,
+        result,
+    }
+}
 
-    line("result", &format!("commands carried out: {}", played.ran.len()));
-    played
+pub fn result(_: &dyn World, played: &Played, _: &Agent) -> String {
+    format!("commands carried out: {}", played.ran.len())
 }

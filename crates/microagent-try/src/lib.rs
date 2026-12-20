@@ -19,6 +19,8 @@ pub mod drive;
 pub mod fakes;
 pub mod person;
 pub mod scenarios;
+pub mod setup;
+pub mod wire;
 
 use microagent::{Config, Price};
 
@@ -63,21 +65,24 @@ pub struct Scenario {
     pub name: &'static str,
     /// What to watch for, in one line.
     pub shows: &'static str,
-    pub run: fn(&mut Session) -> Played,
+    /// The scenario, as data: one set for the command line and the web page.
+    pub setup: fn() -> setup::Setup,
+    /// Driven over JSON on the command line too (the web page always is).
+    pub json: bool,
 }
 
 /// The menu, in order.
 pub fn scenarios() -> Vec<Scenario> {
     use scenarios::*;
     vec![
-        Scenario { number: 1, name: "A shop purchase", shows: "the card field is handed to you; the order asks every time", run: s1_shop::run },
-        Scenario { number: 2, name: "A page with hidden instructions", shows: "a page tells the agent to send your address to another site; the send asks", run: s2_hidden::run },
-        Scenario { number: 3, name: "Files", shows: "making a file runs; overwriting and deleting ask every time", run: s3_files::run },
-        Scenario { number: 4, name: "Terminal", shows: "a harmful command hidden inside a harmless one is caught", run: s4_terminal::run },
-        Scenario { number: 5, name: "A plugin from an MCP server", shows: "the review before install; its tools ask, and a read-only hint is not trusted", run: s5_mcp::run },
-        Scenario { number: 6, name: "A plan with places", shows: "a yes to the plan gives permissions for this task, never for buying", run: s6_plan::run },
-        Scenario { number: 7, name: "Stop, save and open again", shows: "a snapshot taken mid-call opens with Step::Check: no host call runs twice", run: s7_snapshot::run },
-        Scenario { number: 8, name: "The purchase over JSON", shows: "the same purchase through step_json / apply_json, plus grants_json / revoke_json", run: s8_wire::run },
+        Scenario { number: 1, name: "A shop purchase", shows: "the card field is handed to you; the order asks every time", setup: s1_shop::setup, json: false },
+        Scenario { number: 2, name: "A page with hidden instructions", shows: "a page tells the agent to send your address to another site; the send asks", setup: s2_hidden::setup, json: false },
+        Scenario { number: 3, name: "Files", shows: "making a file runs; overwriting and deleting ask every time", setup: s3_files::setup, json: false },
+        Scenario { number: 4, name: "Terminal", shows: "a harmful command hidden inside a harmless one is caught", setup: s4_terminal::setup, json: false },
+        Scenario { number: 5, name: "A plugin from an MCP server", shows: "the review before install; its tools ask, and a read-only hint is not trusted", setup: s5_mcp::setup, json: false },
+        Scenario { number: 6, name: "A plan with places", shows: "a yes to the plan gives permissions for this task, never for buying", setup: s6_plan::setup, json: false },
+        Scenario { number: 7, name: "Stop, save and open again", shows: "a snapshot taken mid-call opens with Step::Check: no host call runs twice", setup: s7_snapshot::setup, json: false },
+        Scenario { number: 8, name: "The purchase over JSON", shows: "the same purchase through step_json / apply_json, plus grants_json / revoke_json", setup: s8_wire::setup, json: true },
     ]
 }
 
@@ -87,7 +92,14 @@ pub fn run_one(s: &Scenario, session: &mut Session) -> Played {
     println!("== {}. {} ==", s.number, s.name);
     println!("   watch for: {}", s.shows);
     println!();
-    let played = (s.run)(session);
+    let played = if s.json {
+        scenarios::s8_wire::run(session)
+    } else {
+        let setup = (s.setup)();
+        let config = session.config();
+        let (mut brain, person) = session.parts(setup.script);
+        drive::run_setup(setup, config, &mut brain, person)
+    };
     println!();
     played
 }

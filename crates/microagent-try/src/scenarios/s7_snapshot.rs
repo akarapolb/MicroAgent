@@ -9,12 +9,12 @@
 //!
 //! The same holds for "Place order": `tests/saving.rs` in the kernel shows it.
 
-use microagent::{Agent, Reopen, Rules, Step};
+use microagent::{Agent, Extension};
 use microagent_testkit::{host_tools, Browser};
 
-use crate::drive::{drive, line, Played, World};
+use crate::drive::{Played, World};
 use crate::fakes::ShopWorld;
-use crate::Session;
+use crate::setup::{world_as, Setup};
 
 pub const SCRIPT: &[&str] = &[
     r#"{"plan":["open the shop","read the page","put ink in the cart"]}"#,
@@ -26,41 +26,24 @@ pub const SCRIPT: &[&str] = &[
 
 pub const TASK: &str = "Put black ink in the cart at https://shop.test/ink";
 
-pub fn run(session: &mut Session) -> Played {
-    let config = session.config();
-    let mut agent = Agent::new(config.clone(), host_tools()).with_extensions(vec![Box::new(Browser::new())], Rules::default(), vec![]).expect("the names are free");
-    let mut world = ShopWorld::new();
-    let (mut brain, person) = session.parts(SCRIPT);
-    let mut played = Played::default();
+pub fn setup() -> Setup {
+    Setup {
+        task: TASK,
+        script: SCRIPT,
+        tools: host_tools,
+        // Made again for the opened snapshot: the same extensions, as new.
+        extensions: Box::new(|| vec![Box::new(Browser::new()) as Box<dyn Extension>]),
+        world: Box::new(ShopWorld::new()),
+        install: None,
+        // The host is stopped when it is handed the page read: see `run_setup` in drive.rs and
+        // `Runner` in wire.rs for the save, the crash and `Agent::open`.
+        restart_at: Some("browser_read"),
+        result,
+    }
+}
 
-    line("task", TASK);
-    let first = agent.start(TASK, "");
-    // Drive until the host is handed the page read, then stop there.
-    let step = drive(&mut agent, first, &mut world, &mut brain, person, &mut played, &|s| matches!(s, Step::Run(c) if c.name == "browser_read"));
-    let Step::Run(call) = step else {
-        line("note", "the model never asked to read the page, so there was nothing to stop in");
-        return played;
-    };
-
-    // The host saves first, then carries the call out...
-    let snapshot = agent.snapshot();
-    line("save", &format!("snapshot taken at revision {} ({} bytes of JSON), with {} in the host's hands", agent.revision(), snapshot.len(), call.name));
-    let out = world.run(&call);
-    line("run", &format!("{} -> {}", call.name, crate::drive::cut(&out.text, 60)));
-    played.ran.push(call.name.clone());
-    // ...and the power goes before it can say what happened.
-    drop(agent);
-    line("crash", "the program stops before it reports the result");
-
-    // On restart: open the snapshot with the same extensions. `sealed` says the host checked that
-    // the saved text is its own, unchanged (here it never left memory); an unsealed one loses its
-    // permissions.
-    let mut agent = Agent::open(config, host_tools(), &snapshot, Reopen::new(vec![Box::new(Browser::new())]).sealed(true)).expect("the snapshot opens");
-    line("open", "Agent::open, then resume()");
-    let step = agent.resume();
-    drive(&mut agent, step, &mut world, &mut brain, person, &mut played, &|_| false);
-
-    let twice: Vec<u32> = world.runs.iter().filter(|(_, n)| **n > 1).map(|(id, _)| *id).collect();
-    line("result", &format!("Step::Check seen: {}; host calls carried out twice: {}", played.checked.len(), if twice.is_empty() { "none".into() } else { format!("{twice:?} (a bug)") }));
-    played
+pub fn result(world: &dyn World, played: &Played, _: &Agent) -> String {
+    let runs = &world_as::<ShopWorld>(world).runs;
+    let twice: Vec<u32> = runs.iter().filter(|(_, n)| **n > 1).map(|(id, _)| *id).collect();
+    format!("Step::Check seen: {}; host calls carried out twice: {}", played.checked.len(), if twice.is_empty() { "none".into() } else { format!("{twice:?} (a bug)") })
 }

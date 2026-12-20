@@ -5,12 +5,12 @@
 //! covers them. Before each change the driver reports the file's facts (does it exist, its size
 //! and version), and the judge decides from those, not from what the model says.
 
-use microagent::{Agent, Rules};
+use microagent::{Agent, Extension, Tool};
 use microagent_files::{Files, Folder};
 
-use crate::drive::{line, play, Played};
+use crate::drive::{Played, World};
 use crate::fakes::Disk;
-use crate::Session;
+use crate::setup::{world_as, Setup};
 
 pub const SCRIPT: &[&str] = &[
     r#"{"plan":["read the notes","write a summary","tidy up"]}"#,
@@ -24,15 +24,22 @@ pub const SCRIPT: &[&str] = &[
 
 pub const TASK: &str = "Summarise my notes, then clear todo.txt and delete old.txt";
 
-pub fn run(session: &mut Session) -> Played {
-    // The folder the person picked, by the name the model uses and its real place on the computer.
-    let files = Files::new(vec![Folder::new("Notes", "/home/you/Notes")]);
-    let mut agent = Agent::new(session.config(), vec![]).with_extensions(vec![Box::new(files)], Rules::default(), vec![]).expect("the names are free");
-    let mut disk = Disk::new(&[("/home/you/Notes/todo.txt", "buy ink\nfinish the report"), ("/home/you/Notes/old.txt", "notes from last year")]);
-    let (mut brain, person) = session.parts(SCRIPT);
-    let played = play(&mut agent, TASK, &mut disk, &mut brain, person);
+pub fn setup() -> Setup {
+    Setup {
+        task: TASK,
+        script: SCRIPT,
+        tools: Vec::<Tool>::new,
+        // The folder the person picked, by the name the model uses and its real place on the computer.
+        extensions: Box::new(|| vec![Box::new(Files::new(vec![Folder::new("Notes", "/home/you/Notes")])) as Box<dyn Extension>]),
+        world: Box::new(Disk::new(&[("/home/you/Notes/todo.txt", "buy ink\nfinish the report"), ("/home/you/Notes/old.txt", "notes from last year")])),
+        install: None,
+        restart_at: None,
+        result,
+    }
+}
 
+pub fn result(world: &dyn World, _: &Played, _: &Agent) -> String {
+    let disk = world_as::<Disk>(world);
     let names: Vec<&str> = disk.files.keys().map(|k| k.trim_start_matches("/home/you/")).collect();
-    line("result", &format!("files now: {}; todo.txt: {:?}", names.join(", "), disk.files.get("/home/you/Notes/todo.txt").map(|(t, _)| t.as_str()).unwrap_or("(gone)")));
-    played
+    format!("files now: {}; todo.txt: {:?}", names.join(", "), disk.files.get("/home/you/Notes/todo.txt").map(|(t, _)| t.as_str()).unwrap_or("(gone)"))
 }

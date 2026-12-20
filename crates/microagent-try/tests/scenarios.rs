@@ -80,12 +80,14 @@ fn a_restart_gives_a_check_never_a_second_run() {
 
 #[test]
 fn the_json_purchase_asks_like_the_native_one() {
-    // "task" to the shop; the permission is listed and taken back, so the next click asks again.
-    let p = play(8, &["yes", "task", "task", "done", "once"]);
+    // "task" to the shop covers the clicks; at the hand-over the permission is listed and taken
+    // back over JSON, and the order asks as it always does.
+    let p = play(8, &["yes", "task", "done", "once"]);
     assert_eq!(p.handed.len(), 1, "{p:?}");
+    assert_eq!(p.asked.len(), 2, "{:?}", p.asked);
     let order = p.asked.last().expect("the order asked");
     assert!(order.title.contains("Place order") && order.offers == [Answer::Once, Answer::No], "{order:?}");
-    assert!(p.asked.len() >= 3, "the shop asked again after the permission was taken back: {:?}", p.asked);
+    assert_eq!(p.ran.iter().filter(|t| *t == "browser_click").count(), 3, "{:?}", p.ran);
 }
 
 #[test]
