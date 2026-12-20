@@ -1,0 +1,15 @@
+[package]
+name = "microagent-try"
+description = "A playground for MicroAgent: short scenarios a developer can run, read and copy, offline by default"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/akarapolb/MicroAgent"
+publish = false
+
+[dependencies]
+microagent = { path = "../.." }
+microagent-files = { path = "../microagent-files" }
+microagent-terminal = { path = "../microagent-terminal" }
+microagent-testkit = { path = "../microagent-testkit" }
+serde_json = "1"

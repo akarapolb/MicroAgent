@@ -1,0 +1,4 @@
+//! One file per scenario. Each is short and self-contained apart from the loop in `drive.rs` and
+//! the fakes in `fakes.rs`: copy one into your own host and replace the fake with your driver.
+
+pub mod s1_shop;

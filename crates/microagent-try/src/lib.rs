@@ -1,0 +1,76 @@
+//! # Try MicroAgent
+//!
+//! A playground: eight short scenarios, each in its own file under `src/scenarios/`, that show
+//! what MicroAgent 1.0 does at each step. Offline by default: the model is a script and the shop,
+//! folder, terminal and MCP server are fakes, so a run needs no key, costs nothing and is the same
+//! every time.
+//!
+//! ```text
+//! cargo run -p microagent-try            # a menu
+//! cargo run -p microagent-try -- 1 3     # scenarios 1 and 3
+//! cargo run -p microagent-try -- --auto  # every scenario, answering no to every ask
+//! ```
+//!
+//! Every approval is the person's: a prompt on stdin, offering only the answers the gate allows.
+//! `--auto` says no to every one of them.
+
+pub mod brain;
+pub mod drive;
+pub mod fakes;
+pub mod person;
+pub mod scenarios;
+
+use microagent::Config;
+
+use brain::Brain;
+use drive::Played;
+use person::Person;
+
+/// What every scenario gets: who answers.
+pub struct Session {
+    pub person: Person,
+}
+
+impl Session {
+    pub fn offline(person: Person) -> Session {
+        Session { person }
+    }
+
+    /// The model for one scenario (its script) and the person.
+    pub fn parts(&mut self, script: &[&str]) -> (Brain, &mut Person) {
+        (Brain::script(script), &mut self.person)
+    }
+
+    /// The agent's settings: the defaults.
+    pub fn config(&self) -> Config {
+        Config::default()
+    }
+}
+
+/// One scenario on the menu.
+pub struct Scenario {
+    pub number: u32,
+    pub name: &'static str,
+    /// What to watch for, in one line.
+    pub shows: &'static str,
+    pub run: fn(&mut Session) -> Played,
+}
+
+/// The menu, in order.
+pub fn scenarios() -> Vec<Scenario> {
+    use scenarios::*;
+    vec![
+        Scenario { number: 1, name: "A shop purchase", shows: "the card field is handed to you; the order asks every time", run: s1_shop::run },
+    ]
+}
+
+/// Runs one scenario with a heading.
+pub fn run_one(s: &Scenario, session: &mut Session) -> Played {
+    println!();
+    println!("== {}. {} ==", s.number, s.name);
+    println!("   watch for: {}", s.shows);
+    println!();
+    let played = (s.run)(session);
+    println!();
+    played
+}
