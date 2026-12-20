@@ -66,6 +66,7 @@ pub fn scenarios() -> Vec<Scenario> {
         Scenario { number: 4, name: "Terminal", shows: "a harmful command hidden inside a harmless one is caught", run: s4_terminal::run },
         Scenario { number: 5, name: "A plugin from an MCP server", shows: "the review before install; its tools ask, and a read-only hint is not trusted", run: s5_mcp::run },
         Scenario { number: 6, name: "A plan with places", shows: "a yes to the plan gives permissions for this task, never for buying", run: s6_plan::run },
+        Scenario { number: 7, name: "Stop, save and open again", shows: "a snapshot taken mid-call opens with Step::Check: no host call runs twice", run: s7_snapshot::run },
     ]
 }
 

@@ -7,3 +7,4 @@ pub mod s3_files;
 pub mod s4_terminal;
 pub mod s5_mcp;
 pub mod s6_plan;
+pub mod s7_snapshot;
