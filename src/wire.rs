@@ -210,6 +210,24 @@ impl Agent {
         Value::Array(list).to_string()
     }
 
+    /// The permissions held now ([`Agent::grants`]), as a JSON list of `{extension, place,
+    /// effects, always}`, with `tool` when one covers a single tool: to store, show and take back.
+    pub fn grants_json(&self) -> String {
+        Value::Array(self.grants().iter().map(gate::grant_json).collect()).to_string()
+    }
+
+    /// Takes back one permission ([`Agent::revoke`]), given as [`Agent::grants_json`] lists it.
+    /// Not a step: the open step stays. A permission the agent does not hold changes nothing.
+    /// Taking back can only make the agent ask more, never less.
+    pub fn revoke_json(&mut self, permission: &str) -> Result<(), AgentError> {
+        let v: Value = serde_json::from_str(permission).map_err(|_| AgentError::BadAnswer("not JSON".into()))?;
+        if !v["extension"].is_string() || !v["place"].is_string() {
+            return Err(AgentError::BadAnswer("extension and place are needed".into()));
+        }
+        self.revoke(&gate::grant_from(&v));
+        Ok(())
+    }
+
     /// An answer as one JSON message, with `do`, and `id` where the step had one. An answer it
     /// does not know, or one with a field missing, is refused, and nothing changes.
     pub fn apply_json(&mut self, answer: &str) -> Result<Step, AgentError> {

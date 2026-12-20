@@ -61,6 +61,7 @@ a test file is kept for each.
 | `WIRE` is 1 for all of 1.x. | `wire_is_unchanged` |
 | Every message 0.6.0 sent for a step is still sent, with the same fields and values: the purchase in `tests/promises/wire-0.6.0.jsonl`, answer by answer, including an approval, a hand-over and an error. Only the words for the model (`system`, `prompt`, `messages`, `tools`) may change, and they stay there with the same type. | `wire_is_unchanged` |
 | Every answer 0.6.0 took is still taken, and the error codes (`wrong_step`, `wrong_call`, `not_offered`, `duplicate_tool`, `duplicate_extension`, `missing_extension`, `old_snapshot`, `bad_snapshot`, `extension`, `bad_answer`) stay. | `wire_is_unchanged` replays the answers; `tests/wire.rs` |
+| The permissions held are listed by `grants_json` and taken back by `revoke_json`, in the same JSON as a plan's `permissions` (review K13). Taking one back changes no step. | `tests/wire.rs` `permissions_are_listed_and_taken_back_through_json` |
 
 A message may gain fields within `WIRE` 1, so a host ignores fields it does not know. A new kind of
 step may come, as `Step` may gain one: a host that does not know a `step` stops and shows it to the
@@ -102,7 +103,6 @@ What is left, in whole or in part, and why, is listed here.
 | K10, part | The veil finds a detail only as given, in any case: `123456789` is not found when `123-4-56789` was given | The veil covers text, as documented. A host that needs more gives each form it knows. |
 | K11 | Every address in a host tool's result counts as given by the person | A host marks a tool's result with addresses only for a search. The contract says that a host must not fill `addresses` for a tool that reads pages. |
 | K12 | Without extensions, `remember` keeps a note with no yes | This is the 0.5 promise for hosts without extensions. With any extension installed, a note after outside text asks. |
-| K13 | The JSON wire has no command to list or take back a permission | It can be added later without breaking the wire, as a new `do`. Until then a host in another language stores the permissions it gave and makes a new agent without one it takes back. |
 | P8 | The first install review does not list argument names; `warn_words` reads descriptions only | Words in argument names reach the model only as names, and every argument counts as sent. The review lists what the model reads as instructions. |
 | P9 | MCP's `openWorldHint` is only shown; there is no limit on how many improvements are installed | An MCP tool is always Unclear and its arguments always count as sent, so the hint could not make it stricter. Each improvement needs the person's yes and has its own size limit. |
 | B6, part | The browser's `Address:` line, `tab:true` and a `<select>` that sends when changed depend on the driver | The library cannot see them. A picture a driver puts in its facts is now left out of the snapshot (B6's fix). |
