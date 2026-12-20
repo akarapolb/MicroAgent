@@ -9,5 +9,5 @@ keywords = ["agent", "testing", "safety", "sans-io"]
 categories = ["development-tools::testing"]
 
 [dependencies]
-microagent = { path = "../..", version = "0.6.0" }
+microagent = { path = "../..", version = "1.0.0" }
 serde_json = "1"

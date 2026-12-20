@@ -1,6 +1,6 @@
 # Changes
 
-## Toward 1.0 (build part 17, not released)
+## 1.0.0
 
 - **Memory, skills and specialists are extensions** inside the kernel (`src/builtin.rs`). The old
   ways in (`with_memory`, `with_skills`, `with_specialists`, `Recipe`, `Specialist`) are unchanged,
