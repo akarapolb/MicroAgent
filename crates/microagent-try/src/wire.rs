@@ -79,11 +79,8 @@ impl<'a> Runner<'a> {
                 let _ = self.send(json!({"do": "result", "id": waiting["id"], "ok": out.ok, "text": out.text, "addresses": out.addresses}));
             }
             step => {
-                self.waiting = None;
-                if let Err(e) = self.send(a.clone()) {
-                    self.waiting = Some(waiting);
-                    return self.view_with_error(&error_json(&e));
-                }
+                // Recorded first: the task may run to its end inside this answer.
+                let (asked, handed) = (self.played.asked.len(), self.played.handed.len());
                 match step {
                     "approve" => {
                         let offers = offers_of(&waiting);
@@ -92,6 +89,13 @@ impl<'a> Runner<'a> {
                     }
                     "hand_over" => self.played.handed.push(waiting["title"].as_str().unwrap_or("").into()),
                     _ => {}
+                }
+                self.waiting = None;
+                if let Err(e) = self.send(a.clone()) {
+                    self.played.asked.truncate(asked);
+                    self.played.handed.truncate(handed);
+                    self.waiting = Some(waiting);
+                    return self.view_with_error(&error_json(&e));
                 }
             }
         }
