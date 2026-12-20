@@ -266,6 +266,8 @@ impl Agent {
     // for hosts in other languages
     pub fn step_json(&self, step: &Step) -> String;
     pub fn apply_json(&mut self, answer: &str) -> Result<Step, AgentError>;
+    pub fn grants_json(&self) -> String;                                  // the permissions held, as JSON
+    pub fn revoke_json(&mut self, permission: &str) -> Result<(), AgentError>; // not a step
 
     // the model layer (build step 2)
     pub fn reply_with(&mut self, reply: Reply) -> Step;

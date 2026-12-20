@@ -59,6 +59,8 @@ fn the_code_api_keeps_its_ways_in() {
     let _: fn(Config, Vec<Tool>, &str, Reopen) -> Result<Agent, AgentError> = Agent::open;
     let _: fn(&Agent, &Step) -> String = Agent::step_json;
     let _: fn(&mut Agent, &str) -> Result<Step, AgentError> = Agent::apply_json;
+    let _: fn(&Agent) -> String = Agent::grants_json;
+    let _: fn(&mut Agent, &str) -> Result<(), AgentError> = Agent::revoke_json;
     let _: fn(Agent, Vec<Box<dyn Extension>>, Rules, Vec<Grant>) -> Result<Agent, AgentError> = Agent::with_extensions;
     // The old ways to memory, skills and specialists stay beside the extensions they became.
     let _: fn(Agent, Vec<String>) -> Agent = Agent::with_memory;

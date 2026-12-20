@@ -258,6 +258,8 @@ permissions. `agent.specialist()` names the one at work.
 
 **Other languages.** `agent.step_json(&step)` writes any step as one JSON message, and
 `agent.apply_json(answer)` takes any answer, such as `{"do":"decide","id":12,"answer":"once"}`.
+`agent.grants_json()` lists the permissions held, and
+`agent.revoke_json(permission)` takes one back.
 
 The extension contract (`Extension`) stays unstable until 1.0. `cargo run --example shop` buys
 ink in a fake shop and prints every step; the design is in `docs/contract.md`.

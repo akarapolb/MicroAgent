@@ -12,6 +12,9 @@
   They always ask, whatever the `Policy` says; with extensions they are the effects delete and
   sign, so they ask every time; the built-in runner declines them unless you approve them.
   `Risk` is now `non_exhaustive`, so a `match` on it needs a last arm.
+- **Permissions over JSON:** `Agent::grants_json` lists the permissions held and
+  `Agent::revoke_json` takes one back, so a host in another language need not make a new agent
+  to take one back (review K13). Neither is a step, and `WIRE` stays 1.
 - **The safety review (part 17.3)** is answered: each finding agreed with is fixed in its own
   commit with a test, and those left as they are are explained in `docs/promises.md` section 5.
   Everything only gets stricter:
