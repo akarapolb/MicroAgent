@@ -547,7 +547,7 @@ An example:
 | Snapshot | Every older version can be read, with a test file kept for each |
 | JSON | Its own number, `wire` |
 
-Crates, in one repository: `microagent` (the kernel, with plugins), `microagent-browser`, `microagent-files`, `microagent-computer`, `microagent-jobs`, `microagent-evals`, `microagent-testkit`, `microagent-terminal` and `microagent-mail`. The kernel is 0.6.0, and each other crate starts at 0.1.0. Rules for a browser will change more often than the kernel, and a product takes only what it uses.
+Crates, in one repository: `microagent` (the kernel, with plugins), `microagent-browser`, `microagent-files`, `microagent-computer`, `microagent-jobs`, `microagent-evals`, `microagent-testkit`, `microagent-terminal` and `microagent-mail`. The kernel is 1.0.0, and each other crate is 0.1.0. Rules for a browser will change more often than the kernel, and a product takes only what it uses.
 
 `Agent` stays `Send` and `Sync`. No locks are needed, because one `Agent` owns everything.
 

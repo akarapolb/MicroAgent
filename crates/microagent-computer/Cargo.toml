@@ -9,6 +9,6 @@ keywords = ["agent", "computer-use", "safety", "sans-io"]
 categories = ["algorithms"]
 
 [dependencies]
-microagent = { path = "../..", version = "0.6.0" }
+microagent = { path = "../..", version = "1.0.0" }
 microagent-browser = { path = "../microagent-browser", version = "0.1.0" }
 serde_json = "1"
