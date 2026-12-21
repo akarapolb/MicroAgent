@@ -63,6 +63,7 @@ const PICK = {
 };
 
 async function play(number, policy, { revokeAfterTask = false } = {}) {
+  await page.click('.tabs button[data-mode="scenarios"]');
   await page.click(`nav button[data-number="${number}"]`);
   for (let i = 0; i < 60; i++) {
     // The next card, or the end: at once offline, after the server answers when served.
@@ -134,6 +135,10 @@ console.log(`${where} 1/revoke: ${revoked.result}`);
 
 await openPage(url);
 check((await page.textContent("#model")).startsWith("Offline"), "static: the page says it is offline");
+check((await page.getAttribute("body", "data-mode")) === "scenarios", "static: the scenarios come first");
+await page.click('.tabs button[data-mode="chat"]');
+check((await page.textContent("#empty h1")) === "Chat needs a model", "static: no chat without a model");
+check(await page.isDisabled("#prompt"), "static: nothing to type into");
 await everyScenario("static");
 
 // The page as `microagent-try --serve` serves it.
@@ -153,7 +158,7 @@ if (process.env.MICROAGENT_TRY_BIN) {
   plain.child.kill();
 
   // A fake model on 127.0.0.1 that plays scenario 3's script, and a real folder to copy.
-  const SCRIPT = [
+  let SCRIPT = [
     '{"plan":["read the notes","write a summary","tidy up"]}',
     '{"tool":"files_list","args":{"path":"Notes"}}',
     '{"tool":"files_read","args":{"path":"Notes/todo.txt"}}',
@@ -188,6 +193,45 @@ if (process.env.MICROAGENT_TRY_BIN) {
   check(!(await page.content()).includes(KEY), "folder: the key never reaches the page");
   check((await readFile(join(notes, "todo.txt"), "utf8")) === "buy ink\nfinish the report", "folder: the person's own file is untouched");
   check(next === SCRIPT.length, `folder: every model call carried the key (${next})`);
+
+  // A chat on the same page: two messages in the notes world, then New chat.
+  SCRIPT = [
+    '{"plan":["read the notes"]}',
+    '{"tool":"files_read","args":{"path":"Notes/todo.txt"}}',
+    '{"final":"Two things: buy ink, finish the report."}',
+    '{"plan":["delete old.txt"]}',
+    '{"tool":"files_delete","args":{"path":"Notes/old.txt"}}',
+    '{"final":"Deleted old.txt."}',
+  ];
+  next = 0;
+  await page.click('.tabs button[data-mode="chat"]');
+  await page.click('.world[data-world="files"]');
+  const said = [];
+  for (const [text, policy] of [["What is on my todo list?", "yes"], ["Delete old.txt", "yes"]]) {
+    await page.fill("#prompt", text);
+    await page.press("#prompt", "Enter");
+    for (let i = 0; i < 20; i++) {
+      await page.waitForFunction(() => document.getElementById("status").dataset.state !== "running");
+      if ((await page.getAttribute("#status", "data-state")) !== "waiting") break;
+      const card = page.locator("#messages .card").last();
+      const answers = await card.locator("button").evaluateAll((bs) => bs.map((b) => b.dataset.answer));
+      const pick = policy === "yes" ? PICK.yes.find((a) => answers.includes(a)) ?? answers[0] : answers.includes("no") ? "no" : "steps";
+      await card.locator(`button[data-answer="${pick}"]`).click();
+    }
+    check((await page.getAttribute("#status", "data-state")) === "done", `chat: "${text}" reached its end`);
+    said.push({ final: await page.locator("#messages .final").last().textContent(), world: await page.locator("#messages .world-result").last().textContent() });
+    console.log(`chat "${text}": ${said.at(-1).final} | ${said.at(-1).world}`);
+  }
+  check(said[0].final === "Two things: buy ink, finish the report.", "chat: the first answer");
+  check(said[1].final === "Deleted old.txt." && said[1].world.startsWith("files now: Notes/todo.txt"), "chat: the follow-up acted on the same world");
+  check((await page.locator("#messages .msg.user").count()) === 2, "chat: both messages are in the thread");
+  check((await page.textContent("#wire")).includes('"do": "say"'), "chat: the follow-up went as say");
+  check((await page.locator("#messages .step.refused").count()) === 0, "chat: nothing was refused");
+  check(!(await page.content()).includes(KEY), "chat: the key never reaches the page");
+  check(next === SCRIPT.length, `chat: every model call carried the key (${next})`);
+  await page.click("#new-chat");
+  await page.waitForSelector("#empty");
+  check((await page.locator("#messages .msg").count()) === 0, "chat: New chat starts again");
   real.child.kill();
   model.close();
   await rm(dir, { recursive: true, force: true });

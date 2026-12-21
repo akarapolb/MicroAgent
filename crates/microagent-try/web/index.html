@@ -5,84 +5,61 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Try MicroAgent</title>
 <link rel="icon" href="data:,">
-<style>
-  :root { --ink: #1c2330; --muted: #5d6675; --line: #dde1e7; --bg: #f6f7f9; --card: #fff; --accent: #2457c5; --warn: #a45a00; --bad: #b3261e; --good: #1d7a3e; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
-  header { padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--card); }
-  header h1 { margin: 0 0 2px; font-size: 18px; }
-  header p { margin: 0; color: var(--muted); font-size: 13px; }
-  nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--card); }
-  nav button { border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; font-size: 13px; }
-  nav button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: #eef3fd; }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: 16px; padding: 16px 20px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
-  #intro { color: var(--muted); margin: 0 0 12px; }
-  ol#timeline { list-style: none; margin: 0; padding: 0; }
-  #timeline li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
-  #timeline .label { color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding-top: 2px; }
-  #timeline .text { overflow-wrap: anywhere; }
-  #timeline li.refused .text { color: var(--bad); font-weight: 600; }
-  #timeline li.yes .text { color: var(--good); }
-  #timeline li.note .text { color: var(--warn); }
-  .card { margin: 12px 0; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; }
-  .card.every-time { border-left-color: var(--warn); }
-  .card.hand-over { border-left-color: var(--good); }
-  .card h3 { margin: 0 0 4px; font-size: 16px; }
-  .card .why { color: var(--muted); margin: 0 0 8px; }
-  .card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0 0 10px; font-size: 14px; }
-  .card dt { color: var(--muted); }
-  .card dd { margin: 0; overflow-wrap: anywhere; }
-  .card ul { margin: 0 0 10px; padding-left: 20px; }
-  .card .warning { color: var(--bad); }
-  .badge { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 10px; background: #fff3e0; color: var(--warn); margin-left: 6px; vertical-align: middle; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .actions button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
-  .actions button[data-answer="no"], .actions button[data-answer="not_done"], .actions button.secondary { background: var(--card); color: var(--ink); border-color: var(--line); }
-  #result { margin: 12px 0; padding: 10px 14px; border-radius: 8px; background: #eaf5ee; border: 1px solid #b9dcc5; }
-  #result:empty { display: none; }
-  aside section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 14px; }
-  #grants:empty::before { content: "None held."; color: var(--muted); font-size: 13px; }
-  .grant { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; font-size: 13px; padding: 4px 0; }
-  .grant code { overflow-wrap: anywhere; }
-  .grant button { font: inherit; font-size: 12px; padding: 2px 8px; border-radius: 5px; border: 1px solid var(--bad); color: var(--bad); background: var(--card); cursor: pointer; }
-  #wire { max-height: 70vh; overflow: auto; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-  #wire div { padding: 4px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
-  #wire .dir { font-weight: 700; margin-right: 6px; }
-  #wire .out .dir { color: var(--accent); }
-  #wire .in .dir { color: var(--good); }
-  #wire .note .dir { color: var(--warn); }
-  #error { color: var(--bad); }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
-<body>
-<header>
-  <h1>Try MicroAgent</h1>
-  <p>Eight short scenarios: a scripted model (or a real one, through <code>microagent-try --serve</code>) and a fake shop, folder, terminal and MCP server. Every approval is yours, and only the answers the gate allows are offered.</p>
-  <p id="model"></p>
-</header>
-<nav id="menu" aria-label="Scenarios"></nav>
-<main>
-  <div>
-    <p id="intro">Pick a scenario.</p>
-    <ol id="timeline"></ol>
-    <div id="card" aria-live="polite"></div>
-    <p id="error" role="alert"></p>
-    <div id="result" role="status"></div>
-    <div id="status" data-state="idle" hidden></div>
+<body data-mode="scenarios">
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><span class="logo" data-icon="logo"></span><span class="name">MicroAgent</span> <small>playground</small></div>
+    <div class="tabs" role="tablist" aria-label="Mode">
+      <button role="tab" data-mode="chat" aria-selected="false">Chat</button>
+      <button role="tab" data-mode="scenarios" aria-selected="true">Scenarios</button>
+    </div>
+    <div class="spacer"></div>
+    <span class="meter" id="meter" hidden title="Spent of the cost cap"><i></i></span>
+    <p id="model"></p>
+    <button class="ghost chat-only" id="new-chat" type="button" aria-label="New chat" title="Start again: the agent and its world go"><span data-icon="plus"></span><span class="txt">New chat</span></button>
+    <button class="ghost" id="inspector-toggle" type="button" aria-label="Inspector" aria-pressed="true" title="Permissions and the JSON wire"><span data-icon="panel"></span><span class="txt">Inspector</span></button>
+  </header>
+
+  <div class="frame">
+    <main id="chat-view" aria-label="Chat">
+      <div id="thread"><div class="column" id="messages"></div></div>
+      <form id="composer" class="column" autocomplete="off">
+        <div class="box">
+          <textarea id="prompt" rows="1" aria-label="Message" placeholder="Give the agent a task..."></textarea>
+          <div class="bar">
+            <span id="world-chip"></span>
+            <span class="hint" id="hint">Enter to send, Shift+Enter for a new line</span>
+            <button id="send" type="submit" aria-label="Send" data-icon="send"></button>
+          </div>
+        </div>
+        <p class="fine-print">The agent runs on this computer, in <code>microagent-try --serve</code>. The model's key stays there, and every approval is yours.</p>
+      </form>
+    </main>
+
+    <main id="scenario-view" aria-label="Scenarios">
+      <nav id="menu" aria-label="Scenarios"></nav>
+      <p id="intro">Eight short scenarios, with a scripted model (or a real one, through <code>microagent-try --serve</code>) and a fake shop, folder, terminal and MCP server. Every approval is yours, and only the answers the gate allows are offered. Pick one.</p>
+      <ol id="timeline"></ol>
+      <div id="card" aria-live="polite"></div>
+      <p id="error" role="alert"></p>
+      <div id="result" role="status"></div>
+    </main>
+
+    <aside id="inspector" aria-label="Inspector">
+      <section>
+        <h2>Permissions held <code>grants_json</code></h2>
+        <div id="grants"></div>
+      </section>
+      <section>
+        <h2>The wire: <code>step_json</code> out, <code>apply_json</code> in</h2>
+        <div id="wire"></div>
+      </section>
+    </aside>
   </div>
-  <aside>
-    <section>
-      <h2>Permissions held (grants_json)</h2>
-      <div id="grants"></div>
-    </section>
-    <section>
-      <h2>The JSON wire (step_json out, apply_json in)</h2>
-      <div id="wire"></div>
-    </section>
-  </aside>
-</main>
+</div>
+<div id="status" data-state="idle" hidden></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>
