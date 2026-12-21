@@ -10,6 +10,10 @@
   copy of a real folder (with `--model`), and `--serve` serves the page from 127.0.0.1 with the
   agent and the model in that process, so a real model can be tried in the browser while the key
   stays out of the page.
+- **A chat in the playground:** with `--serve --model`, the page's Chat tab takes your own tasks,
+  one message after another, in a world you pick (the fake shop, notes, terminal or plugin, or a
+  copy of your folder), with the plan, each tool call and each approval in the thread, and the
+  wire beside it. Light and dark, and narrow screens.
 
 ## 1.0.0
 

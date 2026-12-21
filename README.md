@@ -70,8 +70,17 @@ and a call without it, from another site or for another host name, is refused. A
 run scenario 3 on a copy of a real folder. Without `--model` it serves the scripted scenarios.
 `--port N` picks the port (8732 by default). The page's own files are enough: `pkg/` is needed
 only offline. With `MICROAGENT_TRY_BIN` set to a built `microagent-try`, `node test/run.mjs`
-also runs every scenario through `--serve`, and scenario 3 on a real folder with a fake model on
-127.0.0.1.
+also runs every scenario through `--serve`, scenario 3 on a real folder, and a chat, each with a
+fake model on 127.0.0.1.
+
+With a model, the page opens on **Chat**: give the agent your own tasks, one message after
+another, to see how the loop behaves with your model. Pick a world first: the fake shop, a notes
+folder, a terminal, a plugin from an MCP server, or the copy of your `--folder`. Each message
+shows the plan, every tool call with its facts and result, and a card for each thing that needs
+your OK; the inspector shows the permissions held and every message on the wire. A follow-up goes
+to the same agent and world (`Config::chat`, `{"do":"say"}`), and a permission given "for this
+task" ends with its message. **New chat** drops the agent and its world, and deletes the copy of
+a folder.
 
 ## The whole contract
 
