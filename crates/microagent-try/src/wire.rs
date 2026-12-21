@@ -25,11 +25,22 @@ pub struct Runner<'a> {
     waiting: Option<Value>,
     restarted: bool,
     result: Option<String>,
+    /// What the person asked: the scenario's task, or their own first message in a chat.
+    task: String,
+    /// The task has begun (an install the person refused never begins one).
+    begun: bool,
 }
 
 impl<'a> Runner<'a> {
     pub fn new(setup: Setup, config: Config, brain: Brain<'a>) -> Runner<'a> {
-        Runner { setup, config, brain, agent: None, played: Played::default(), log: Vec::new(), waiting: None, restarted: false, result: None }
+        let task = setup.task.to_owned();
+        Runner { setup, config, brain, agent: None, played: Played::default(), log: Vec::new(), waiting: None, restarted: false, result: None, task, begun: false }
+    }
+
+    /// The person's own task in place of the scenario's: the first message of a chat.
+    pub fn with_task(mut self, task: &str) -> Runner<'a> {
+        task.clone_into(&mut self.task);
+        self
     }
 
     fn note(&mut self, text: String) {
@@ -47,7 +58,8 @@ impl<'a> Runner<'a> {
 
     fn begin(&mut self) {
         self.agent = Some(self.setup.agent(self.config.clone()));
-        let begin = json!({"do": "begin", "task": self.setup.task, "context": ""});
+        self.begun = true;
+        let begin = json!({"do": "begin", "task": self.task, "context": ""});
         self.send(begin).expect("begin is a right answer");
     }
 
@@ -98,6 +110,26 @@ impl<'a> Runner<'a> {
                     return self.view_with_error(&error_json(&e));
                 }
             }
+        }
+        self.view()
+    }
+
+    /// The person says something more after the agent finished: the next message of a chat
+    /// (`{"do":"say"}`, with `Config::chat`). The same agent and the same world go on; what this
+    /// message's result line says is about this message only. Refused while a step waits on the
+    /// person or the agent is still at work.
+    pub fn say(&mut self, text: &str) -> Value {
+        if !self.begun || self.result.is_none() || self.waiting.is_some() {
+            return self.view_with_error("the agent is not finished with the last message");
+        }
+        if !self.config.chat {
+            return self.view_with_error("this agent is not set up for a conversation");
+        }
+        let (result, played) = (self.result.take(), std::mem::take(&mut self.played));
+        if let Err(e) = self.send(json!({"do": "say", "text": text, "context": ""})) {
+            // Nothing changed: the last message stays finished.
+            (self.result, self.played) = (result, played);
+            return self.view_with_error(&error_json(&e));
         }
         self.view()
     }
