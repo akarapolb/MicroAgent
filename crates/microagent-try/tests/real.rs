@@ -85,7 +85,7 @@ fn a_copy_of_a_real_folder_changes_only_the_copy() {
 fn a_no_leaves_the_copy_as_it_was_but_for_the_new_file() {
     let notes = notes("no");
     let (result, _) = play_copy(&notes, "no");
-    assert_eq!(result, "in the copy: made summary.txt; changed none; deleted none. Your own folder was not touched");
+    assert_eq!(result, "in the copy: made summary.txt. Your own folder was not touched");
     untouched(&notes);
     let _ = std::fs::remove_dir_all(notes.parent().unwrap());
 }
@@ -291,6 +291,78 @@ fn the_served_page_runs_a_real_folder_with_a_model() {
     let mine = format!("microagent-try-copy-{}-", server.0.id());
     let left: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&mine)).collect();
     assert!(left.is_empty(), "{left:?}");
+    untouched(&notes);
+    let _ = std::fs::remove_dir_all(notes.parent().unwrap());
+}
+
+#[test]
+fn a_chat_needs_a_model() {
+    let (_server, port, token) = serve(&[]);
+    let t = [("X-Try-Token", token.as_str())];
+    let list: Value = serde_json::from_str(&http(port, "POST", "/api/list", &t, "").1).unwrap();
+    assert_eq!(list["chat"]["ready"], false);
+    let view: Value = serde_json::from_str(&http(port, "POST", "/api/chat", &t, r#"{"world":"shop","text":"Buy ink"}"#).1).unwrap();
+    assert!(view["error"].as_str().unwrap().contains("needs a model"), "{view}");
+    let view: Value = serde_json::from_str(&http(port, "POST", "/api/say", &t, r#"{"text":"more"}"#).1).unwrap();
+    assert_eq!(view["error"], "no chat is open");
+}
+
+/// A conversation over the served page: two messages about a copy of a real folder, then
+/// "New chat", which deletes the copy.
+const CHAT: &[&str] = &[
+    r#"{"plan":["read the notes"]}"#,
+    r#"{"tool":"files_read","args":{"path":"Notes/todo.txt"}}"#,
+    r#"{"final":"Two things: buy ink, finish the report."}"#,
+    r#"{"plan":["delete old.txt"]}"#,
+    r#"{"tool":"files_delete","args":{"path":"Notes/old.txt"}}"#,
+    r#"{"final":"Deleted old.txt."}"#,
+];
+
+#[test]
+fn the_served_page_chats_about_a_copy_of_a_folder() {
+    let notes = notes("chat");
+    let (url, keyed) = fake_model(CHAT);
+    let folder = notes.to_string_lossy().to_string();
+    let (server, port, token) = serve(&["--model", &url, "--model-name", "fake", "--cap", "1", "--price", "1,1", "--folder", &folder]);
+    let t = [("X-Try-Token", token.as_str())];
+    let call = |path: &str, body: &Value| -> Value {
+        let v: Value = serde_json::from_str(&http(port, "POST", path, &t, &body.to_string()).1).unwrap();
+        assert!(!v.to_string().contains(KEY), "the key never reaches the page");
+        v
+    };
+    let list = call("/api/list", &json!({}));
+    assert_eq!(list["chat"]["ready"], true);
+    assert_eq!(list["chat"]["worlds"].as_array().unwrap().last().unwrap()["id"], "folder");
+    assert!(call("/api/chat", &json!({"world": "folder", "text": "  "}))["error"].as_str().unwrap().contains("say what"));
+    assert!(call("/api/chat", &json!({"world": "folder", "text": "x".repeat(9000)}))["error"].as_str().unwrap().contains("at most"));
+
+    let mut view = call("/api/chat", &json!({"world": "folder", "text": "What is on my todo list?"}));
+    let mine = format!("microagent-try-copy-{}-", server.0.id());
+    let copies = || std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&mine)).count();
+    let answer_all = |mut view: Value| -> Value {
+        for _ in 0..10 {
+            let Some(w) = view["waiting"].as_object().cloned() else { break };
+            let a = match w["step"].as_str().unwrap() {
+                "plan" => json!({"do": "approve_plan", "yes": true, "permissions": false}),
+                _ => json!({"do": "decide", "id": w["id"], "answer": "once"}),
+            };
+            view = call("/api/answer", &a);
+        }
+        view
+    };
+    view = answer_all(view);
+    assert_eq!(view["done"], true, "{view}");
+    assert!(view["log"].to_string().contains("Two things: buy ink"), "{view}");
+    assert_eq!(copies(), 1, "a chat keeps its copy for the next message");
+
+    view = answer_all(call("/api/say", &json!({"text": "Delete old.txt"})));
+    assert_eq!(view["done"], true, "{view}");
+    assert_eq!(view["result"], "in the copy: deleted old.txt. Your own folder was not touched", "{view}");
+    assert_eq!(keyed.load(Ordering::SeqCst), CHAT.len());
+
+    assert_eq!(call("/api/end", &json!({}))["ended"], true);
+    assert_eq!(copies(), 0, "New chat deletes the copy");
+    assert_eq!(call("/api/say", &json!({"text": "more"}))["error"], "no chat is open");
     untouched(&notes);
     let _ = std::fs::remove_dir_all(notes.parent().unwrap());
 }

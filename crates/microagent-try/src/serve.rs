@@ -9,6 +9,10 @@
 //! site cannot make the call: its browser has to ask first, and this server never says yes.
 //! A request for another host name is refused too, so a name that points at 127.0.0.1 is no way
 //! in. Every approval still comes from a button the person clicks.
+//!
+//! Besides the scenarios, a chat: `chat` starts one with the person's own task in a world they
+//! picked, `say` sends the next message to the same agent and world, and `end` drops them (a copy
+//! of a folder with them). A chat needs `--model`: the scripted model only knows its scenarios.
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -21,10 +25,13 @@ use serde_json::{json, Value};
 
 use crate::brain::{Brain, Remote};
 use crate::wire::Runner;
-use crate::{config_for, scenarios, setup_of};
+use crate::{chat_setup, chat_worlds, config_for, scenarios, setup_of};
 
 /// The biggest request body taken.
 const MAX_BODY: usize = 1024 * 1024;
+
+/// The longest message a person may send in a chat, in characters.
+const MAX_MESSAGE: usize = 8000;
 
 pub struct Server {
     /// The folder the page is served from.
@@ -35,6 +42,8 @@ pub struct Server {
     token: String,
     port: u16,
     runner: Option<Runner<'static>>,
+    /// The runner is a chat: it stays after each message, until the person starts another.
+    chatting: bool,
 }
 
 /// A token nobody else can guess: hashed from the process's random hashing keys, the time and
@@ -105,7 +114,7 @@ fn respond(mut stream: &TcpStream, status: &str, kind: &str, body: &[u8]) {
 
 impl Server {
     pub fn new(web: PathBuf, remote: Option<Remote>, folder: Option<PathBuf>, task: Option<String>) -> Server {
-        Server { web, remote: remote.map(|r| Rc::new(RefCell::new(r))), folder, task, token: new_token(), port: 0, runner: None }
+        Server { web, remote: remote.map(|r| Rc::new(RefCell::new(r))), folder, task, token: new_token(), port: 0, runner: None, chatting: false }
     }
 
     /// Listens on 127.0.0.1 at `port` (0: any free one), prints the address to open, and serves
@@ -188,11 +197,45 @@ impl Server {
                         _ => json!({"number": s.number, "name": s.name, "shows": s.shows, "json": s.json}),
                     })
                     .collect();
-                json!({"scenarios": list})
+                let worlds: Vec<Value> = chat_worlds(self.folder.as_deref()).iter().map(|w| json!({"id": w.id, "name": w.name, "about": w.about, "examples": w.examples})).collect();
+                json!({"scenarios": list, "chat": {"ready": self.remote.is_some(), "worlds": worlds}})
+            }
+            // A chat: the person's own task in a world they picked, with the real model.
+            "chat" => {
+                // The last scenario or chat ends here: its copy of a folder, if any, is deleted.
+                (self.runner, self.chatting) = (None, false);
+                let v = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+                let text = match message(&v) {
+                    Ok(t) => t,
+                    Err(e) => return json!({"error": e}),
+                };
+                let Some(remote) = self.remote.clone() else { return json!({"error": "a chat needs a model: start the server with --model"}) };
+                let setup = match chat_setup(v["world"].as_str().unwrap_or(""), self.folder.as_deref()) {
+                    Ok(setup) => setup,
+                    Err(e) => return json!({"error": e}),
+                };
+                let mut config = config_for(Some(&remote.borrow()));
+                config.chat = true;
+                let mut runner = Runner::new(setup, config, Brain::Shared(remote)).with_task(&text);
+                let view = runner.start();
+                (self.runner, self.chatting) = (Some(runner), true);
+                view
+            }
+            "say" => match self.runner.as_mut() {
+                Some(r) if self.chatting => match message(&serde_json::from_str::<Value>(body).unwrap_or(Value::Null)) {
+                    Ok(text) => r.say(&text),
+                    Err(e) => json!({"error": e}),
+                },
+                _ => json!({"error": "no chat is open"}),
+            },
+            // The person starts again: the chat's world goes, a copy of a folder with it.
+            "end" => {
+                (self.runner, self.chatting) = (None, false);
+                json!({"ended": true})
             }
             "new" => {
-                // The last scenario ends here: its copy of the folder, if any, is deleted.
-                self.runner = None;
+                // The last scenario or chat ends here: its copy of the folder, if any, is deleted.
+                (self.runner, self.chatting) = (None, false);
                 let number = serde_json::from_str::<Value>(body).ok().and_then(|v| v["number"].as_u64()).unwrap_or(0);
                 let list = scenarios();
                 let Some(s) = list.iter().find(|s| u64::from(s.number) == number) else { return json!({"error": format!("no scenario {number}")}) };
@@ -218,11 +261,24 @@ impl Server {
             _ => json!({"error": "unknown call"}),
         };
         // A scenario that ended lets go of its world now: a copy of a folder is deleted at once,
-        // not when the next one starts or the server is stopped.
-        if view["done"] == true {
+        // not when the next one starts or the server is stopped. A chat keeps its world for the
+        // next message.
+        if view["done"] == true && !self.chatting {
             self.runner = None;
         }
         view["model"] = self.model_info();
         view
     }
+}
+
+/// The person's message from a `chat` or `say` call: `{"text": ...}`, not empty, not too long.
+fn message(v: &Value) -> Result<String, String> {
+    let text = v["text"].as_str().unwrap_or("").trim();
+    if text.is_empty() {
+        return Err("say what the agent should do".into());
+    }
+    if text.chars().count() > MAX_MESSAGE {
+        return Err(format!("a message may be at most {MAX_MESSAGE} characters"));
+    }
+    Ok(text.to_owned())
 }

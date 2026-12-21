@@ -149,8 +149,11 @@ impl Sandbox {
         let made: Vec<&str> = now.keys().filter(|k| !self.start.contains_key(*k)).map(String::as_str).collect();
         let changed: Vec<&str> = now.iter().filter(|(k, v)| self.start.get(*k).is_some_and(|s| s != *v)).map(|(k, _)| k.as_str()).collect();
         let gone: Vec<&str> = self.start.keys().filter(|k| !now.contains_key(*k)).map(String::as_str).collect();
-        let list = |v: &[&str]| if v.is_empty() { "none".to_owned() } else { v.join(", ") };
-        format!("in the copy: made {}; changed {}; deleted {}. Your own folder was not touched", list(&made), list(&changed), list(&gone))
+        let parts: Vec<String> = [("made", made), ("changed", changed), ("deleted", gone)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(what, v)| format!("{what} {}", v.join(", "))).collect();
+        if parts.is_empty() {
+            return "nothing changed in the copy. Your own folder was not touched".into();
+        }
+        format!("in the copy: {}. Your own folder was not touched", parts.join("; "))
     }
 }
 

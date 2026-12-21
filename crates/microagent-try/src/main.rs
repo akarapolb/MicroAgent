@@ -31,6 +31,7 @@ Options:
   --serve            serve the web page from this computer (127.0.0.1 only), with the agent and
                      the model running here: the key never reaches the page. Prints the address
                      to open, with a token only that page holds. Approvals are your clicks.
+                     With --model, the page also has a chat: your own tasks, in a world you pick.
   --port N           the port for --serve (default 8732; 0 for any free one)
   -h, --help         this text
 ";
