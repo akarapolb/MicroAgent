@@ -13,6 +13,8 @@
 //! Besides the scenarios, a chat: `chat` starts one with the person's own task in a world they
 //! picked, `say` sends the next message to the same agent and world, and `end` drops them (a copy
 //! of a folder with them). A chat needs `--model`: the scripted model only knows its scenarios.
+//! A chat goes step by step: each call stops before the next model call or the next call the
+//! agent would carry out, and the page sends `go` for it, or `stop` to end the message there.
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -216,7 +218,7 @@ impl Server {
                 };
                 let mut config = config_for(Some(&remote.borrow()));
                 config.chat = true;
-                let mut runner = Runner::new(setup, config, Brain::Shared(remote)).with_task(&text);
+                let mut runner = Runner::new(setup, config, Brain::Shared(remote)).with_task(&text).with_pace();
                 let view = runner.start();
                 (self.runner, self.chatting) = (Some(runner), true);
                 view
@@ -226,6 +228,12 @@ impl Server {
                     Ok(text) => r.say(&text),
                     Err(e) => json!({"error": e}),
                 },
+                _ => json!({"error": "no chat is open"}),
+            },
+            // The chat's next step, or Stop: the message ends there, and the chat goes on.
+            "go" | "stop" => match self.runner.as_mut() {
+                Some(r) if self.chatting && call == "go" => r.go(),
+                Some(r) if self.chatting => r.stop(),
                 _ => json!({"error": "no chat is open"}),
             },
             // The person starts again: the chat's world goes, a copy of a folder with it.

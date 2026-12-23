@@ -29,17 +29,28 @@ pub struct Runner<'a> {
     task: String,
     /// The task has begun (an install the person refused never begins one).
     begun: bool,
+    /// Step by step: the runner stops before each model call and each call it would carry out
+    /// itself, so the person can stop the agent between them. A chat on the page runs so.
+    pace: bool,
+    /// What the runner does next, when it stopped for the pace and not for the person.
+    working: Option<Value>,
 }
 
 impl<'a> Runner<'a> {
     pub fn new(setup: Setup, config: Config, brain: Brain<'a>) -> Runner<'a> {
         let task = setup.task.to_owned();
-        Runner { setup, config, brain, agent: None, played: Played::default(), log: Vec::new(), waiting: None, restarted: false, result: None, task, begun: false }
+        Runner { setup, config, brain, agent: None, played: Played::default(), log: Vec::new(), waiting: None, restarted: false, result: None, task, begun: false, pace: false, working: None }
     }
 
     /// The person's own task in place of the scenario's: the first message of a chat.
     pub fn with_task(mut self, task: &str) -> Runner<'a> {
         task.clone_into(&mut self.task);
+        self
+    }
+
+    /// Step by step: each [`Runner::go`] makes at most one model call or carries out one call.
+    pub fn with_pace(mut self) -> Runner<'a> {
+        self.pace = true;
         self
     }
 
@@ -119,7 +130,10 @@ impl<'a> Runner<'a> {
     /// message's result line says is about this message only. Refused while a step waits on the
     /// person or the agent is still at work.
     pub fn say(&mut self, text: &str) -> Value {
-        if !self.begun || self.result.is_none() || self.waiting.is_some() {
+        if !self.begun && self.result.is_some() {
+            return self.view_with_error("the plugin was not installed, so this chat cannot go on: start a new chat");
+        }
+        if !self.begun || self.result.is_none() || self.waiting.is_some() || self.working.is_some() {
             return self.view_with_error("the agent is not finished with the last message");
         }
         if !self.config.chat {
@@ -130,6 +144,43 @@ impl<'a> Runner<'a> {
             // Nothing changed: the last message stays finished.
             (self.result, self.played) = (result, played);
             return self.view_with_error(&error_json(&e));
+        }
+        self.view()
+    }
+
+    /// The next step, when the runner stopped for the pace: a model call, or a call carried out.
+    pub fn go(&mut self) -> Value {
+        let Some(msg) = self.working.take() else { return self.view_with_error("the agent is not at work") };
+        if let Some(answer) = self.host_answer(&msg) {
+            if let Err(e) = self.send(answer) {
+                self.note(format!("error: {}", error_json(&e)));
+                self.finish();
+            }
+        }
+        self.view()
+    }
+
+    /// The person presses Stop: the message ends now (`{"do":"stop"}`), and the permissions for
+    /// it with it. A call that waited, for a yes or for its turn, is told it was not run, so the
+    /// agent and the next message know it never happened; a call handed to the person stays
+    /// "may have happened". The conversation goes on with the next message.
+    pub fn stop(&mut self) -> Value {
+        if !self.begun || self.result.is_some() {
+            return self.view_with_error("the agent is not at work");
+        }
+        let waited = self.working.take().or_else(|| self.waiting.take());
+        if let Some(m) = waited.filter(|m| m["step"] == "run") {
+            let not_run = json!({"do": "result", "id": m["id"], "ok": false, "text": "not run: the person pressed Stop"});
+            let agent = self.agent.as_mut().expect("a task");
+            if let Ok(step) = agent.apply_json(&not_run.to_string()) {
+                let out: Value = serde_json::from_str(&agent.step_json(&step)).expect("JSON");
+                self.log.push(json!({"dir": "in", "msg": not_run}));
+                self.log.push(json!({"dir": "out", "msg": out}));
+            }
+        }
+        let _ = self.send(json!({"do": "stop"}));
+        if self.result.is_none() {
+            self.finish();
         }
         self.view()
     }
@@ -151,7 +202,9 @@ impl<'a> Runner<'a> {
     /// the permissions held, and the result once the task is over.
     pub fn view(&mut self) -> Value {
         let grants: Value = self.agent.as_ref().map_or(json!([]), |a| serde_json::from_str(&a.grants_json()).unwrap_or(json!([])));
-        json!({"log": std::mem::take(&mut self.log), "waiting": self.waiting, "grants": grants, "done": self.result.is_some(), "result": self.result})
+        // At work: what comes next, a model call or a call carried out (`go` does it).
+        let working = self.working.as_ref().map(|m| if m["step"] == "ask" { json!({"next": "model"}) } else { json!({"next": "tool", "tool": m["tool"], "args": m["args"]}) });
+        json!({"log": std::mem::take(&mut self.log), "waiting": self.waiting, "working": working, "grants": grants, "done": self.result.is_some(), "result": self.result})
     }
 
     fn view_with_error(&mut self, e: &str) -> Value {
@@ -212,54 +265,69 @@ impl<'a> Runner<'a> {
                 self.agent = Some(agent);
             }
 
-            let id = msg["id"].clone();
-            answer = match msg["step"].as_str().unwrap_or("") {
-                "ask" => match self.brain.answer(msg["system"].as_str().unwrap_or(""), msg["prompt"].as_str().unwrap_or(""), msg["max_tokens"].as_u64().unwrap_or(800) as u32) {
-                    Ok(r) => {
-                        let mut a = json!({"do": "reply", "text": r.text});
-                        if let Some(u) = r.usage {
-                            a["usage"] = json!({"input": u.input, "cached": u.cached, "output": u.output});
-                        }
-                        a
-                    }
-                    Err(why) => json!({"do": "fail", "why": why}),
-                },
-                "inspect" => match self.setup.world.inspect(msg["tool"].as_str().unwrap_or(""), &msg["args"]) {
-                    Ok(facts) => json!({"do": "facts", "id": id, "facts": facts}),
-                    Err(e) => json!({"do": "facts", "id": id, "error": e}),
-                },
-                // A host tool the policy says needs a yes (`ask`, and not judged by an extension).
-                "run" if msg["judged"].is_null() && msg["ask"].as_bool() != Some(false) => {
-                    let mut w = msg.clone();
-                    w["offers"] = json!(["once", "no"]);
-                    self.waiting = Some(w);
-                    return Ok(());
-                }
-                "run" => {
-                    let out = self.carry_out(&msg);
-                    json!({"do": "result", "id": id, "ok": out.ok, "text": out.text, "addresses": out.addresses})
-                }
-                // After a restart: it may have happened. Never run again; here nobody knows.
-                "check" => {
-                    self.played.checked.push(msg["tool"].as_str().unwrap_or("").into());
-                    json!({"do": "settle", "id": id, "ended": "unknown"})
-                }
-                "plan" | "approve" | "hand_over" => {
-                    self.waiting = Some(msg);
-                    return Ok(());
-                }
-                "done" => {
-                    self.played.summary = msg["summary"].as_str().unwrap_or("").into();
-                    self.finish();
-                    return Ok(());
-                }
-                // A step this host does not know: the careful answer, never a yes.
-                _ => json!({"do": "unsupported"}),
-            };
+            // Step by step: a model call, or a call the runner carries out itself, waits for `go`.
+            let auto_run = msg["step"] == "run" && !(msg["judged"].is_null() && msg["ask"].as_bool() != Some(false));
+            if self.pace && (msg["step"] == "ask" || auto_run) {
+                self.working = Some(msg);
+                return Ok(());
+            }
+            match self.host_answer(&msg) {
+                Some(a) => answer = a,
+                None => return Ok(()),
+            }
         }
         self.note("the agent did not stop".into());
         self.finish();
         Ok(())
+    }
+
+    /// The host's answer to a step that needs no person, or `None` when the runner stops: a step
+    /// that waits on the person, or the end.
+    fn host_answer(&mut self, msg: &Value) -> Option<Value> {
+        let id = msg["id"].clone();
+        Some(match msg["step"].as_str().unwrap_or("") {
+            "ask" => match self.brain.answer(msg["system"].as_str().unwrap_or(""), msg["prompt"].as_str().unwrap_or(""), msg["max_tokens"].as_u64().unwrap_or(800) as u32) {
+                Ok(r) => {
+                    let mut a = json!({"do": "reply", "text": r.text});
+                    if let Some(u) = r.usage {
+                        a["usage"] = json!({"input": u.input, "cached": u.cached, "output": u.output});
+                    }
+                    a
+                }
+                Err(why) => json!({"do": "fail", "why": why}),
+            },
+            "inspect" => match self.setup.world.inspect(msg["tool"].as_str().unwrap_or(""), &msg["args"]) {
+                Ok(facts) => json!({"do": "facts", "id": id, "facts": facts}),
+                Err(e) => json!({"do": "facts", "id": id, "error": e}),
+            },
+            // A host tool the policy says needs a yes (`ask`, and not judged by an extension).
+            "run" if msg["judged"].is_null() && msg["ask"].as_bool() != Some(false) => {
+                let mut w = msg.clone();
+                w["offers"] = json!(["once", "no"]);
+                self.waiting = Some(w);
+                return None;
+            }
+            "run" => {
+                let out = self.carry_out(msg);
+                json!({"do": "result", "id": id, "ok": out.ok, "text": out.text, "addresses": out.addresses})
+            }
+            // After a restart: it may have happened. Never run again; here nobody knows.
+            "check" => {
+                self.played.checked.push(msg["tool"].as_str().unwrap_or("").into());
+                json!({"do": "settle", "id": id, "ended": "unknown"})
+            }
+            "plan" | "approve" | "hand_over" => {
+                self.waiting = Some(msg.clone());
+                return None;
+            }
+            "done" => {
+                self.played.summary = msg["summary"].as_str().unwrap_or("").into();
+                self.finish();
+                return None;
+            }
+            // A step this host does not know: the careful answer, never a yes.
+            _ => json!({"do": "unsupported"}),
+        })
     }
 }
 

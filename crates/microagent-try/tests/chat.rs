@@ -1,7 +1,8 @@
 //! The chat: the person's own tasks, one message after another, in a world they picked. The same
 //! agent and the same world go on from one message to the next (`Config::chat`, `{"do":"say"}`);
-//! a permission given "for this task" ends with its message. The model here is a script: no
-//! paid model is called.
+//! a permission given "for this task" ends with its message. On the page a chat goes step by step,
+//! so the person can stop it between steps, and send the message again. The model here is a
+//! script: no paid model is called.
 
 use microagent::Config;
 use microagent_try::brain::Brain;
@@ -100,4 +101,91 @@ fn every_world_sets_up() {
     assert!(chat_setup("folder", None).is_err(), "no folder without --folder");
     assert!(chat_setup("nowhere", None).is_err());
     assert_eq!(chat_worlds(Some(std::path::Path::new("/tmp/Notes"))).last().unwrap().id, "folder");
+}
+
+fn paced(script: &'static [&'static str]) -> Runner<'static> {
+    chat_runner("shop", script).with_pace()
+}
+
+fn go(r: &mut Runner) -> Value {
+    let v = r.go();
+    assert!(v["error"].is_null(), "{v}");
+    v
+}
+
+#[test]
+fn a_paced_chat_stops_before_each_model_call_and_each_call_it_carries_out() {
+    let mut r = paced(SCRIPT);
+    let v = r.start();
+    assert_eq!(v["working"], json!({"next": "model"}), "nothing is asked of the model yet: {v}");
+    assert!(v["waiting"].is_null());
+    let v = go(&mut r);
+    assert_eq!(v["waiting"]["step"], "plan", "{v}");
+    let v = answer(&mut r, json!({"do": "approve_plan", "yes": true, "permissions": false}));
+    assert_eq!(v["working"]["next"], "model", "{v}");
+    let v = go(&mut r);
+    assert_eq!(v["waiting"]["step"], "approve", "{v}");
+    let v = answer(&mut r, json!({"do": "decide", "id": v["waiting"]["id"], "answer": "once"}));
+    assert_eq!(v["working"]["next"], "tool", "allowed, and not run yet: {v}");
+    assert_eq!(v["working"]["tool"], "browser_open");
+    assert!(r.played.ran.is_empty());
+    let v = go(&mut r);
+    assert_eq!(r.played.ran, ["browser_open"]);
+    assert_eq!(v["working"]["next"], "model", "{v}");
+    let v = go(&mut r);
+    assert_eq!(v["done"], true, "{v}");
+    assert!(said(&v).contains("The ink page is open."));
+    assert!(r.go()["error"].as_str().unwrap().contains("not at work"));
+}
+
+#[test]
+fn stop_ends_the_message_and_the_chat_goes_on() {
+    let mut r = paced(SCRIPT);
+    r.start();
+    go(&mut r);
+    let v = answer(&mut r, json!({"do": "approve_plan", "yes": true, "permissions": false}));
+    assert_eq!(v["working"]["next"], "model");
+    let v = r.stop();
+    assert!(v["error"].is_null(), "{v}");
+    assert_eq!(v["done"], true, "{v}");
+    assert!(said(&v).contains(r#""do":"stop""#), "{v}");
+    assert!(said(&v).contains(r#""stop":"stopped""#), "{v}");
+    assert_eq!(v["grants"], json!([]), "the permissions for the message end with it");
+    assert!(r.stop()["error"].as_str().unwrap().contains("not at work"), "stopped once");
+
+    // Retry: the same words again, to the same agent; the model is asked again.
+    let v = r.say("Open the ink page at https://shop.test/ink");
+    assert!(v["error"].is_null(), "{v}");
+    assert_eq!(v["working"]["next"], "model", "{v}");
+}
+
+#[test]
+fn stop_before_a_call_runs_tells_the_agent_it_never_ran() {
+    let mut r = paced(SCRIPT);
+    r.start();
+    go(&mut r);
+    answer(&mut r, json!({"do": "approve_plan", "yes": true, "permissions": false}));
+    let v = go(&mut r);
+    let v = answer(&mut r, json!({"do": "decide", "id": v["waiting"]["id"], "answer": "once"}));
+    assert_eq!(v["working"]["tool"], "browser_open");
+    let v = r.stop();
+    assert_eq!(v["done"], true, "{v}");
+    assert!(r.played.ran.is_empty(), "the call was never carried out");
+    assert!(said(&v).contains("not run: the person pressed Stop"), "{v}");
+
+    // The next message is not told it "may have happened": it never did.
+    let v = r.say("Try again");
+    assert!(!said(&v).contains("may or may not have happened"), "{v}");
+}
+
+#[test]
+fn stop_while_a_card_waits() {
+    let mut r = paced(SCRIPT);
+    r.start();
+    let v = go(&mut r);
+    assert_eq!(v["waiting"]["step"], "plan");
+    let v = r.stop();
+    assert_eq!(v["done"], true, "{v}");
+    assert!(v["waiting"].is_null(), "the card is gone: {v}");
+    assert!(r.answer(&json!({"do": "approve_plan", "yes": true, "permissions": false}).to_string())["error"].is_string());
 }
