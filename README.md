@@ -88,6 +88,10 @@ message with `{"do":"stop"}`, and its permissions with it. A call the agent was 
 is told it never ran. **Retry** sends your last message again, to the same agent; the world keeps
 what the stopped try did.
 
+Each reply says what its model calls cost, by `--price`. **Export** downloads the conversation as
+JSON: each message with every step on the wire, its answer, its world line and its cost. It holds
+what the page shows, so never the key; it may hold what the model typed, as the inspector does.
+
 ## The whole contract
 
 Implement `Host` (three functions, two optional) and call `run`:

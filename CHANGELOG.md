@@ -17,6 +17,8 @@
 - **Stop and Retry in the chat:** the agent works one step at a time, and Stop (or Esc) ends the
   message after the step under way; a call it was waiting to make is told it never ran. Retry
   sends the last message again, to the same agent.
+- **What each chat reply cost, and Export:** every reply shows what its model calls spent, and
+  Export downloads the conversation as JSON, with the wire of every message.
 
 ## 1.0.0
 
