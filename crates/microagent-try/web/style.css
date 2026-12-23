@@ -183,7 +183,9 @@ h2 code { text-transform: none; letter-spacing: 0; font-size: 11.5px; }
 .chip svg { width: 13px; height: 13px; }
 .oops { color: var(--bad); font-size: 14px; margin: 6px 0 0; }
 
-.thinking { display: inline-flex; gap: 5px; padding: 10px 2px; }
+.thinking { display: inline-flex; align-items: center; gap: 10px; padding: 8px 2px; color: var(--muted); font-size: 13px; }
+.thinking .dots { display: inline-flex; gap: 5px; }
+.thinking .doing { max-width: 52ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thinking i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .35; animation: blink 1.2s infinite; }
 .thinking i:nth-child(2) { animation-delay: .2s; }
 .thinking i:nth-child(3) { animation-delay: .4s; }
@@ -202,6 +204,13 @@ h2 code { text-transform: none; letter-spacing: 0; font-size: 11.5px; }
 #send { margin-left: auto; width: 34px; height: 34px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--ink); color: var(--panel); }
 #send svg { width: 17px; height: 17px; stroke-width: 2.2; }
 #send:disabled { background: var(--line-strong); opacity: 1; }
+#send.is-stop { background: var(--ink); }
+#send.is-stop svg { width: 14px; height: 14px; fill: currentColor; stroke: none; }
+#send.is-stop:disabled { opacity: .55; }
+.chip.retry { cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); }
+.chip.retry:hover { background: var(--panel); border-color: var(--line-strong); }
+.chip.retry:focus-visible { outline: 2px solid var(--accent, var(--ink)); outline-offset: 2px; }
+.final.stopped { color: var(--soft); }
 .fine-print { text-align: center; font-size: 12px; color: var(--muted); margin: 8px 0 0; }
 
 /* ---- the cards: what waits for the person, in the chat and in a scenario */

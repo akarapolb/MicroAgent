@@ -229,6 +229,33 @@ if (process.env.MICROAGENT_TRY_BIN) {
   check((await page.locator("#messages .step.refused").count()) === 0, "chat: nothing was refused");
   check(!(await page.content()).includes(KEY), "chat: the key never reaches the page");
   check(next === SCRIPT.length, `chat: every model call carried the key (${next})`);
+
+  // Stop and Retry: a third message stopped at its plan, sent again, and stopped at the delete.
+  SCRIPT.push('{"plan":["delete todo.txt"]}', '{"plan":["delete todo.txt"]}', '{"tool":"files_delete","args":{"path":"Notes/todo.txt"}}');
+  const settled = () => page.waitForFunction(() => document.getElementById("status").dataset.state !== "running");
+  await page.fill("#prompt", "Delete todo.txt");
+  await page.press("#prompt", "Enter");
+  await settled();
+  check((await page.getAttribute("#send", "aria-label")) === "Stop", "stop: the send button is Stop while the agent has the message");
+  await page.click("#send");
+  await page.waitForFunction(() => document.getElementById("status").dataset.state === "done");
+  check((await page.locator("#messages .final").last().textContent()).startsWith("Stopped."), "stop: the message ends as stopped");
+  check((await page.locator("#messages .meta").last().textContent()).includes("you stopped it"), "stop: the reply says the person stopped it");
+  check((await page.textContent("#wire")).includes('"do": "stop"'), "stop: it went as stop");
+  check((await page.getAttribute("#send", "aria-label")) === "Send", "stop: the button is Send again");
+  check((await page.locator("#messages .retry").count()) === 1, "retry: only the last reply has Retry");
+  await page.click("#messages .retry");
+  await settled();
+  check((await page.locator("#messages .msg.user").last().textContent()) === "Delete todo.txt", "retry: the same words are sent again");
+  await page.locator("#messages .card").last().locator(`button[data-answer="steps"], button[data-answer="yes"]`).first().click();
+  await settled();
+  check((await page.getAttribute("#status", "data-state")) === "waiting", "retry: the delete asks first");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.getElementById("status").dataset.state === "done");
+  const world = await page.locator("#messages .world-result").last().textContent();
+  console.log(`stop at the delete: ${world}`);
+  check(world.includes("Notes/todo.txt"), "stop: todo.txt was not deleted");
+  check(next === SCRIPT.length, `stop: no model call after Stop (${next})`);
   await page.click("#new-chat");
   await page.waitForSelector("#empty");
   check((await page.locator("#messages .msg").count()) === 0, "chat: New chat starts again");

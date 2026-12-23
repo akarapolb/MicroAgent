@@ -52,6 +52,8 @@ const ICONS = {
   check: "M5 12.5l4.5 4.5L19 7.5",
   cross: "M6 6l12 12 M18 6 6 18",
   send: "M12 19V5 M5.5 11.5 12 5l6.5 6.5",
+  stop: "M8 7h8a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z",
+  retry: "M4 12a8 8 0 0 1 13.7-5.6L20 8.7 M20 4v4.7h-4.7 M20 12a8 8 0 0 1-13.7 5.6L4 15.3 M4 20v-4.7h4.7",
   plus: "M12 5v14 M5 12h14",
   panel: "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M15 4v16",
   chev: "M9 6l6 6-6 6",
@@ -260,7 +262,10 @@ const chat = {
   info: null,       // {ready, worlds} from the server, or null offline
   world: null,      // the picked world
   open: false,      // a conversation is under way: the next message is a `say`
-  busy: false,      // waiting on the server, or on the person's answer to a card
+  busy: false,      // the agent has the message: at work, or waiting on the person's answer to a card
+  inflight: false,  // a call to the server is under way
+  stopping: false,  // the person pressed Stop: it is sent once the call under way comes back
+  last: "",         // the person's last message, for Retry
   turn: null,       // the agent's message being drawn: {root, steps, slot}
   row: null,        // the tool call being drawn
   out: null,        // the last message the agent sent
@@ -304,8 +309,16 @@ function scrollDown() {
   requestAnimationFrame(() => (t.scrollTop = t.scrollHeight));
 }
 
-function thinking() {
-  return el("div", { class: "thinking", "aria-label": "Working" }, el("i"), el("i"), el("i"));
+function thinking(label = "") {
+  return el("div", { class: "thinking", role: "status", "aria-label": label || "Working" },
+    el("span", { class: "dots" }, el("i"), el("i"), el("i")), label ? el("span", { class: "doing" }, label) : null);
+}
+
+// What the agent does next, while it works: shown beside the dots.
+function doing(working) {
+  if (chat.stopping) return "Stopping after this step...";
+  if (working?.next === "tool") return `${toolTitle(working.tool)} ${argText(working.args)}`.trim() + "...";
+  return "Thinking...";
 }
 
 function userMessage(text) {
@@ -405,10 +418,12 @@ function chatStory(entry) {
       const row = chat.row;
       if (!row) return;
       const judged = chat.out?.judged;
-      const how = m.ok === false ? ["failed", "bad"] : judged == null ? ["ran", "good"] : judged.level === "free" ? ["free", ""] : ["allowed", "good"];
+      const stopped = m.ok === false && /^not run: the person pressed Stop/.test(m.text ?? "");
+      const how = stopped ? ["not run", "warn"] : m.ok === false ? ["failed", "bad"] : judged == null ? ["ran", "good"] : judged.level === "free" ? ["free", ""] : ["allowed", "good"];
+      row.ended = true;
       row.pill(...(m.ok !== false && row.decision ? row.decision : how));
       if (m.text) row.add(el("pre", {}, m.text));
-      if (m.ok === false) row.row.classList.add("refused");
+      if (m.ok === false && !stopped) row.row.classList.add("refused");
       return;
     }
     case "decide": {
@@ -417,7 +432,7 @@ function chatStory(entry) {
       const words = { once: "you allowed once", task: "you allowed for this task", always: "you allowed always" };
       if (m.answer === "no") {
         const sends = (chat.out?.effects ?? []).includes("send");
-        if (row) { row.decision = ["you refused", "bad"]; row.pill(...row.decision); row.row.classList.add("refused"); }
+        if (row) { row.ended = true; row.decision = ["you refused", "bad"]; row.pill(...row.decision); row.row.classList.add("refused"); }
         stepRow("cross", sends ? `Refused: nothing was sent to ${chat.out?.place}` : "Refused: it was not done", "", null, "refused");
       } else if (row) {
         row.decision = [words[m.answer] ?? "allowed", "good"];
@@ -433,12 +448,17 @@ function chatStory(entry) {
     }
     case "handed":
       stepRow("hand", m.ended === "done" ? "You filled it in yourself" : "Not done", m.ended === "done" ? "the agent never saw it" : "", m.ended === "done" ? ["yours", "good"] : ["skipped", "bad"]);
+      if (chat.row) chat.row.ended = true;
       chat.row?.pill(m.ended === "done" ? "handed to you" : "not done", m.ended === "done" ? "good" : "bad");
       return;
     case "install":
       stepRow("plug", m.yes ? "Plugin installed" : "Plugin not installed", m.yes ? "" : "nothing from it reaches the model", m.yes ? ["yes", "good"] : ["no", "bad"]);
       return;
     case "settle": return;
+    case "stop":
+      // A call that was waiting, for a yes or for its turn, never ran.
+      if (chat.row && !chat.row.ended) chat.row.pill("not run", "warn");
+      stepRow("stop", "You stopped it here", "nothing more was done for this message", null, "note"); return;
     case "fail": stepRow("info", "The model could not be reached", cut(m.why, 120), ["stopped", "bad"]); return;
   }
 }
@@ -446,11 +466,13 @@ function chatStory(entry) {
 function finishTurn(done) {
   const t = chat.turn;
   t.slot.replaceChildren();
-  const text = done.summary || (done.failed ? "The task stopped." : "Done.");
-  t.body.append(el("div", { class: "final" + (done.failed ? " failed" : "") }, text));
+  const byYou = done.stop === "stopped";
+  const text = done.summary || (byYou ? "Stopped. Send a message to go on, or try this one again." : done.failed ? "The task stopped." : "Done.");
+  t.body.append(el("div", { class: "final" + (done.failed && !byYou ? " failed" : "") + (byYou ? " stopped" : "") }, text));
   t.meta = el("div", { class: "meta" },
     el("span", { class: "chip" }, icon("tool"), plural(done.calls, "call")),
-    done.stop && done.stop !== "done" ? el("span", { class: "chip" }, icon("info"), `stopped: ${done.stop}`) : null);
+    byYou ? el("span", { class: "chip" }, icon("stop"), "you stopped it")
+      : done.stop && done.stop !== "done" ? el("span", { class: "chip" }, icon("info"), `stopped: ${done.stop}`) : null);
   t.body.append(t.meta);
 }
 
@@ -461,6 +483,7 @@ function showChat(view) {
     t.slot.replaceChildren(el("p", { class: "oops", role: "alert" }, view.error ?? "No answer."));
     setState("error");
     chat.busy = false;
+    chat.stopping = false;
     composer();
     return;
   }
@@ -468,40 +491,92 @@ function showChat(view) {
   grants(view.grants);
   t.slot.replaceChildren();
   if (view.error) t.slot.append(el("p", { class: "oops", role: "alert" }, `Not taken: ${view.error}`));
+  chat.busy = !view.done;
+  // Stop was pressed while a call was under way: it goes now, before the next step.
+  if (chat.stopping && !view.done) return stopNow();
+  chat.stopping = false;
   if (view.waiting) {
     t.slot.append(buildCard(view.waiting, answerChat));
+  } else if (view.working) {
+    t.slot.append(thinking(doing(view.working)));
   }
   if (view.done) {
     if (!t.meta) finishTurn({ summary: "", calls: 0, stop: "", failed: false });
     if (view.result) t.meta.append(el("span", { class: "chip world-result" }, icon("check"), view.result));
+    t.meta.append(retryButton());
     chat.open = true;
   }
-  chat.busy = !view.done;
   setState(view.done ? "done" : view.waiting ? "waiting" : "running");
   composer();
   scrollDown();
+  // At work: the next step, one model call or one call carried out at a time.
+  if (view.working && !view.done) request(chat.backend.go());
+}
+
+// One call to the server at a time; what comes back is drawn.
+async function request(promise) {
+  chat.inflight = true;
+  composer();
+  const view = await promise;
+  chat.inflight = false;
+  showChat(view);
+}
+
+// Stop: at once if nothing is under way (a card waits), else as soon as the call comes back.
+function stop() {
+  if (!chat.busy || chat.stopping) return;
+  chat.stopping = true;
+  if (chat.inflight) {
+    const label = chat.turn?.slot.querySelector(".doing");
+    if (label) label.textContent = doing(null);
+    composer();
+    return;
+  }
+  stopNow();
+}
+
+function stopNow() {
+  chat.stopping = false;
+  for (const b of chat.turn.slot.querySelectorAll("button")) b.disabled = true;
+  chat.turn.slot.replaceChildren(thinking("Stopping..."));
+  request(chat.backend.stop());
+}
+
+// Retry: the same words again, to the same agent and world (what the last try did stays done).
+function retryButton() {
+  for (const b of document.querySelectorAll("#messages .retry")) b.remove();
+  return el("button", {
+    class: "chip retry", type: "button",
+    title: "Send the same message again, to the same agent. The world keeps what the last try did.",
+    onclick: () => sendMessage(chat.last),
+  }, icon("retry"), "Retry");
 }
 
 async function answerChat(answer) {
   for (const b of chat.turn.slot.querySelectorAll("button")) b.disabled = true;
   chat.turn.slot.replaceChildren(thinking());
   setState("running");
-  showChat(await chat.backend.answer(JSON.stringify(answer)));
+  await request(chat.backend.answer(JSON.stringify(answer)));
 }
 
 async function sendMessage(text) {
   text = text.trim();
   if (!text || chat.busy || !chat.info?.ready) return;
   $("empty")?.remove();
+  for (const b of document.querySelectorAll("#messages .retry")) b.remove();
   chat.busy = true;
+  chat.last = text;
   userMessage(text);
   agentMessage();
   $("prompt").value = "";
   composer();
   scrollDown();
   setState("running");
-  const view = chat.open ? await chat.backend.say(text) : await chat.backend.chat(chat.world.id, text);
-  if (!chat.open && view.log) {
+  const first = !chat.open;
+  chat.inflight = true;
+  const view = first ? await chat.backend.chat(chat.world.id, text) : await chat.backend.say(text);
+  chat.inflight = false;
+  if (first && view.log) {
     session = { revoke: async (g) => showChat(await chat.backend.revoke(g)) };
     $("wire").replaceChildren();
   }
@@ -512,6 +587,7 @@ async function endChat() {
   if (chat.open || chat.busy) await chat.backend?.end();
   chat.open = false;
   chat.busy = false;
+  chat.stopping = false;
   chat.turn = null;
   $("messages").replaceChildren();
   $("wire").replaceChildren();
@@ -524,8 +600,15 @@ function composer() {
   const ready = !!chat.info?.ready;
   const waiting = chat.busy;
   $("prompt").disabled = !ready || waiting;
-  $("send").disabled = !ready || waiting || !$("prompt").value.trim();
-  $("prompt").placeholder = !ready ? "Chat needs a model: see above" : waiting ? "Answer the card above, or wait for the agent..." : chat.open ? "Say what to do next..." : "Give the agent a task...";
+  // While the agent has the message, the send button is Stop.
+  const send = $("send");
+  send.classList.toggle("is-stop", waiting);
+  send.type = waiting ? "button" : "submit";
+  send.setAttribute("aria-label", waiting ? (chat.stopping ? "Stopping" : "Stop") : "Send");
+  send.title = waiting ? "Stop: the agent ends this message after the step under way" : "Send";
+  send.replaceChildren(icon(waiting ? "stop" : "send"));
+  send.disabled = !ready || (waiting ? chat.stopping : !$("prompt").value.trim());
+  $("prompt").placeholder = !ready ? "Chat needs a model: see above" : waiting ? "Answer the card above, wait for the agent, or press Stop..." : chat.open ? "Say what to do next..." : "Give the agent a task...";
   $("world-chip").replaceChildren(...(chat.world && ready ? [icon(worldIcon(chat.world.id)), chat.world.name] : []));
   $("hint").hidden = !ready;
   $("new-chat").hidden = !ready;
@@ -623,6 +706,8 @@ function served(token) {
     chat: {
       chat: (world, text) => call("chat", JSON.stringify({ world, text })),
       say: (text) => call("say", JSON.stringify({ text })),
+      go: () => call("go", ""),
+      stop: () => call("stop", ""),
       answer: (a) => call("answer", a),
       revoke: (g) => call("revoke", g),
       end: () => call("end", ""),
@@ -670,6 +755,8 @@ $("prompt").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage($("prompt").value); }
 });
 $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendMessage($("prompt").value); });
+$("send").addEventListener("click", (e) => { if (chat.busy) { e.preventDefault(); stop(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && chat.busy && document.body.dataset.mode === "chat") stop(); });
 
 emptyChat();
 composer();
