@@ -72,11 +72,11 @@ svg.icon { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: no
 .tabs button { border: 0; background: transparent; padding: 5px 14px; border-radius: 8px; font-size: 14px; color: var(--soft); }
 .tabs button[aria-selected="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); font-weight: 550; }
 .spacer { flex: 1; }
-#model { margin: 0; font-size: 12.5px; color: var(--soft); max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#model { margin: 0; font-size: 12.5px; color: var(--soft); max-width: 40ch; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meter { width: 64px; height: 5px; border-radius: 3px; background: var(--sunk); overflow: hidden; flex: none; }
 .meter > i { display: block; height: 100%; width: 0; background: var(--good); transition: width .3s; }
 .meter[hidden] { display: none; }
-.ghost { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel); border-radius: 9px; padding: 5px 10px; font-size: 13px; color: var(--soft); }
+.ghost { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel); border-radius: 9px; padding: 5px 10px; font-size: 13px; color: var(--soft); }
 .ghost:hover { background: var(--sunk); color: var(--ink); }
 .ghost[aria-pressed="true"] { background: var(--sunk); color: var(--ink); }
 
@@ -259,6 +259,9 @@ ol#timeline:empty { display: none; }
 
 /* ---- narrow screens: last, so these win */
 @media (max-width: 460px) { .brand .name { display: none; } }
+/* Medium screens: the top bar's buttons keep their icons and lose their words (kept as labels). */
+@media (max-width: 1100px) { .ghost .txt { display: none; } .ghost { padding: 6px 8px; } }
+
 @media (max-width: 700px) {
   .topbar { gap: 8px; padding: 8px 10px; }
   .brand small, #model, .hint, .ghost .txt { display: none; }

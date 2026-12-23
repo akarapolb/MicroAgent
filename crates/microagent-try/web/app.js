@@ -58,6 +58,7 @@ const ICONS = {
   panel: "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M15 4v16",
   chev: "M9 6l6 6-6 6",
   coin: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M14.5 9.2c-.5-.8-1.4-1.2-2.5-1.2-1.5 0-2.5.8-2.5 1.9 0 2.6 5 1.4 5 4.2 0 1.1-1.1 1.9-2.5 1.9-1.2 0-2.2-.5-2.6-1.3 M12 6.5V8 M12 16v1.5",
+  download: "M12 4v11 M7 10.5l5 5 5-5 M5 19.5h14",
   spark: "M12 3v4 M12 17v4 M3 12h4 M17 12h4 M5.6 5.6l2.8 2.8 M15.6 15.6l2.8 2.8 M5.6 18.4l2.8-2.8 M15.6 8.4l2.8-2.8",
 };
 
@@ -104,6 +105,7 @@ function grants(list) {
 
 function showModel(model) {
   if (!model) return;
+  chat.model = model;
   $("model").textContent = `Real model: ${model.name}, ${model.spent.toFixed(4)} spent of the cap ${model.cap}.`;
   $("model").title = `${$("model").textContent} The agent and the model run in microagent-try --serve on this computer; the key stays there.`;
   $("meter").hidden = false;
@@ -266,6 +268,8 @@ const chat = {
   inflight: false,  // a call to the server is under way
   stopping: false,  // the person pressed Stop: it is sent once the call under way comes back
   last: "",         // the person's last message, for Retry
+  model: null,      // {name, spent, cap}: the last the server said
+  turns: [],        // the conversation as it went, for Export: {said, wire, final, result, cost}
   turn: null,       // the agent's message being drawn: {root, steps, slot}
   row: null,        // the tool call being drawn
   out: null,        // the last message the agent sent
@@ -487,7 +491,7 @@ function showChat(view) {
     composer();
     return;
   }
-  for (const e of view.log) { wire(e); chatStory(e); }
+  for (const e of view.log) { wire(e); chatStory(e); t.record?.wire.push(e); }
   grants(view.grants);
   t.slot.replaceChildren();
   if (view.error) t.slot.append(el("p", { class: "oops", role: "alert" }, `Not taken: ${view.error}`));
@@ -502,8 +506,12 @@ function showChat(view) {
   }
   if (view.done) {
     if (!t.meta) finishTurn({ summary: "", calls: 0, stop: "", failed: false });
+    // What this message cost: the model calls made for it, by --price.
+    const cost = chat.model && t.spentFrom != null ? chat.model.spent - t.spentFrom : null;
+    if (cost != null) t.meta.append(el("span", { class: "chip", title: `Spent on this message, by --price. In all: ${chat.model.spent.toFixed(4)} of the cap ${chat.model.cap}.` }, icon("coin"), `${cost > 0 && cost < 0.0001 ? "under 0.0001" : cost.toFixed(4)} spent`));
     if (view.result) t.meta.append(el("span", { class: "chip world-result" }, icon("check"), view.result));
     t.meta.append(retryButton());
+    if (t.record) Object.assign(t.record, { final: t.body.querySelector(".final")?.textContent ?? "", result: view.result ?? null, cost });
     chat.open = true;
   }
   setState(view.done ? "done" : view.waiting ? "waiting" : "running");
@@ -542,6 +550,25 @@ function stopNow() {
   request(chat.backend.stop());
 }
 
+// Export: the conversation as JSON, every message on the wire with it. It holds what the page
+// shows (the model's replies, the facts, the world's results); the key is never in the page.
+function exportChat() {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 13);
+  const data = {
+    exported_by: "microagent-try",
+    at: new Date().toISOString(),
+    world: chat.world?.id ?? null,
+    model: chat.model ? { name: chat.model.name, spent: chat.model.spent, cap: chat.model.cap } : null,
+    messages: chat.turns,
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
+  const a = el("a", { href: url, download: `microagent-chat-${data.world ?? "chat"}-${stamp}.json` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // Retry: the same words again, to the same agent and world (what the last try did stays done).
 function retryButton() {
   for (const b of document.querySelectorAll("#messages .retry")) b.remove();
@@ -568,6 +595,9 @@ async function sendMessage(text) {
   chat.last = text;
   userMessage(text);
   agentMessage();
+  chat.turn.spentFrom = chat.model?.spent ?? null;
+  chat.turn.record = { said: text, wire: [], final: null, result: null, cost: null };
+  chat.turns.push(chat.turn.record);
   $("prompt").value = "";
   composer();
   scrollDown();
@@ -589,6 +619,7 @@ async function endChat() {
   chat.busy = false;
   chat.stopping = false;
   chat.turn = null;
+  chat.turns = [];
   $("messages").replaceChildren();
   $("wire").replaceChildren();
   grants([]);
@@ -612,6 +643,8 @@ function composer() {
   $("world-chip").replaceChildren(...(chat.world && ready ? [icon(worldIcon(chat.world.id)), chat.world.name] : []));
   $("hint").hidden = !ready;
   $("new-chat").hidden = !ready;
+  $("export").hidden = !ready || !chat.turns.length;
+  $("export").disabled = waiting;
   document.querySelector(".fine-print").hidden = !ready;
   autosize();
 }
@@ -742,6 +775,7 @@ for (const s of listed.scenarios ?? []) {
 
 for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => setMode(b.dataset.mode));
 $("new-chat").addEventListener("click", () => endChat());
+$("export").addEventListener("click", () => exportChat());
 if (matchMedia("(max-width: 1000px)").matches) $("inspector-toggle").setAttribute("aria-pressed", "false");
 $("inspector-toggle").addEventListener("click", () => {
   const narrow = matchMedia("(max-width: 1000px)").matches;

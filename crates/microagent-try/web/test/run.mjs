@@ -256,6 +256,16 @@ if (process.env.MICROAGENT_TRY_BIN) {
   console.log(`stop at the delete: ${world}`);
   check(world.includes("Notes/todo.txt"), "stop: todo.txt was not deleted");
   check(next === SCRIPT.length, `stop: no model call after Stop (${next})`);
+
+  // What each message cost, and the whole conversation as JSON.
+  const costs = await page.locator("#messages .meta").evaluateAll((ms) => ms.map((m) => m.textContent.match(/([0-9.]+) spent/)?.[1]));
+  check(costs.length === 4 && costs.every((c) => Number(c) > 0), `cost: each reply says what its model calls spent (${costs.join(", ")})`);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#export")]);
+  const exported = JSON.parse(await readFile(await download.path(), "utf8"));
+  check(download.suggestedFilename().startsWith("microagent-chat-files-"), `export: ${download.suggestedFilename()}`);
+  check(exported.messages.length === 4 && exported.messages[1].said === "Delete old.txt" && exported.messages[1].final === "Deleted old.txt.", "export: every message, its answer and its world");
+  check(exported.messages.every((m) => m.wire.length > 0) && JSON.stringify(exported).includes('"do":"stop"'), "export: the wire of every message");
+  check(exported.model.name === "fake" && !JSON.stringify(exported).includes(KEY), "export: the model's name, and never the key");
   await page.click("#new-chat");
   await page.waitForSelector("#empty");
   check((await page.locator("#messages .msg").count()) === 0, "chat: New chat starts again");
