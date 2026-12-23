@@ -14,6 +14,9 @@
   one message after another, in a world you pick (the fake shop, notes, terminal or plugin, or a
   copy of your folder), with the plan, each tool call and each approval in the thread, and the
   wire beside it. Light and dark, and narrow screens.
+- **Stop and Retry in the chat:** the agent works one step at a time, and Stop (or Esc) ends the
+  message after the step under way; a call it was waiting to make is told it never ran. Retry
+  sends the last message again, to the same agent.
 
 ## 1.0.0
 

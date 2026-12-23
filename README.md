@@ -82,6 +82,12 @@ to the same agent and world (`Config::chat`, `{"do":"say"}`), and a permission g
 task" ends with its message. **New chat** drops the agent and its world, and deletes the copy of
 a folder.
 
+The agent works one step at a time: one model call, or one call carried out. While it works, the
+send button is **Stop** (or press Esc). Stop takes effect after the step under way and ends the
+message with `{"do":"stop"}`, and its permissions with it. A call the agent was waiting to make
+is told it never ran. **Retry** sends your last message again, to the same agent; the world keeps
+what the stopped try did.
+
 ## The whole contract
 
 Implement `Host` (three functions, two optional) and call `run`:
