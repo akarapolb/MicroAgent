@@ -17,6 +17,10 @@ pub trait World {
     fn run(&mut self, call: &ToolCall) -> ToolOutput;
     /// For a scenario's result line, which knows its own world.
     fn as_any(&self) -> &dyn std::any::Any;
+    /// The person filled in (or did not) what a call handed to them, such as a card number. The
+    /// agent never sees it; a world that needs it to go on is told here.
+    /// `msg` is the `hand_over` message: its `fields` name what was handed over.
+    fn handed(&mut self, _msg: &Value, _done: bool) {}
 }
 
 /// One ask, as it was shown and answered.

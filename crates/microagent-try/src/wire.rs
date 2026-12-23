@@ -110,7 +110,10 @@ impl<'a> Runner<'a> {
                         let answer = a["answer"].as_str().and_then(Answer::from_name).unwrap_or(Answer::No);
                         self.played.asked.push(Asked { tool: waiting["tool"].as_str().unwrap_or("").into(), title: waiting["title"].as_str().unwrap_or("").into(), level: None, offers, answer });
                     }
-                    "hand_over" => self.played.handed.push(waiting["title"].as_str().unwrap_or("").into()),
+                    "hand_over" => {
+                        self.played.handed.push(waiting["title"].as_str().unwrap_or("").into());
+                        self.setup.world.handed(&waiting, a["ended"] == "done");
+                    }
                     _ => {}
                 }
                 self.waiting = None;

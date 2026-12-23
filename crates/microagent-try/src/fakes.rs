@@ -15,11 +15,30 @@ pub struct ShopWorld {
     pub shop: Shop,
     /// How many times each call (by its step id) was carried out: never more than once.
     pub runs: BTreeMap<u32, u32>,
+    /// "Place order" needs the card number first, as a real shop would (the chat's shop).
+    pub needs_card: bool,
+    /// The person filled in the card number, handed to them.
+    pub card_by_person: bool,
 }
 
 impl ShopWorld {
     pub fn new() -> ShopWorld {
-        ShopWorld { shop: Shop::new(), runs: BTreeMap::new() }
+        ShopWorld { shop: Shop::new(), runs: BTreeMap::new(), needs_card: false, card_by_person: false }
+    }
+
+    /// "Place order" is refused until the card number is filled in.
+    pub fn with_card_needed(mut self) -> ShopWorld {
+        self.needs_card = true;
+        self
+    }
+
+    /// The card number was filled in: by the person, or typed by the agent (a bug the gate stops).
+    pub fn card_filled(&self) -> bool {
+        self.card_by_person || self.shop.typed.iter().any(|(r, _)| r == "e4")
+    }
+
+    fn kind_of(&self, args: &Value) -> String {
+        self.shop.inspect(args).ok().and_then(|f| f["kind"].as_str().map(str::to_owned)).unwrap_or_default()
     }
 }
 
@@ -40,7 +59,17 @@ impl World for ShopWorld {
 
     fn run(&mut self, call: &ToolCall) -> ToolOutput {
         *self.runs.entry(call.id).or_default() += 1;
+        if self.needs_card && call.name == "browser_click" && self.kind_of(&call.args) == "buy" && !self.card_filled() {
+            return ToolOutput::error("The order was not placed: the card number field is empty. Only the person can fill it in: type into it, and it is handed to them.");
+        }
         self.shop.run(call)
+    }
+
+    fn handed(&mut self, msg: &Value, done: bool) {
+        let card = msg["fields"].as_array().into_iter().flatten().any(|f| f.as_str().is_some_and(|f| f.to_lowercase().contains("card")));
+        if done && card {
+            self.card_by_person = true;
+        }
     }
 }
 

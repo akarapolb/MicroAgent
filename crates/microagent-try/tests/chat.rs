@@ -189,3 +189,48 @@ fn stop_while_a_card_waits() {
     assert!(v["waiting"].is_null(), "the card is gone: {v}");
     assert!(r.answer(&json!({"do": "approve_plan", "yes": true, "permissions": false}).to_string())["error"].is_string());
 }
+
+/// Answers every card: the plan's steps, yes once, and "done" for a hand-over (the person filled
+/// it in). Returns the last view and everything said.
+fn answer_all(r: &mut Runner, mut v: Value) -> (Value, String) {
+    let mut log = said(&v);
+    for _ in 0..20 {
+        let Some(w) = v["waiting"].as_object().cloned() else { break };
+        let a = match w["step"].as_str().unwrap() {
+            "plan" => json!({"do": "approve_plan", "yes": true, "permissions": false}),
+            "hand_over" => json!({"do": "handed", "id": w["id"], "ended": "done"}),
+            _ => json!({"do": "decide", "id": w["id"], "answer": "once"}),
+        };
+        v = answer(r, a);
+        log += &said(&v);
+    }
+    (v, log)
+}
+
+#[test]
+fn the_chats_shop_needs_the_card_before_the_order() {
+    const NO_CARD: &[&str] = &[
+        r#"{"plan":["open the cart","place the order"]}"#,
+        r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#,
+        r#"{"tool":"browser_click","args":{"ref":"e5"}}"#,
+        r#"{"final":"The order needs a card."}"#,
+    ];
+    let mut r = Runner::new(chat_setup("shop", None).unwrap(), Config { chat: true, ..Config::default() }, Brain::script(NO_CARD)).with_task("Order");
+    let v = r.start();
+    let (v, log) = answer_all(&mut r, v);
+    assert!(log.contains("the card number field is empty"), "{log}");
+    assert!(v["result"].as_str().unwrap().contains("order placed: no; card filled in by you: no"), "{v}");
+
+    const WITH_CARD: &[&str] = &[
+        r#"{"plan":["open the cart","fill in the card","place the order"]}"#,
+        r#"{"tool":"browser_open","args":{"url":"https://shop.test/cart"}}"#,
+        r#"{"tool":"browser_type","args":{"ref":"e4","text":"4111 1111 1111 1111"}}"#,
+        r#"{"tool":"browser_click","args":{"ref":"e5"}}"#,
+        r#"{"final":"Ordered."}"#,
+    ];
+    let mut r = Runner::new(chat_setup("shop", None).unwrap(), Config { chat: true, ..Config::default() }, Brain::script(WITH_CARD)).with_task("Order");
+    let v = r.start();
+    let (v, log) = answer_all(&mut r, v);
+    assert!(log.contains(r#""step":"hand_over""#), "the card field is handed to the person: {log}");
+    assert_eq!(v["result"], "in the cart: 0; order placed: yes; card filled in by you: yes; card number typed by the agent: never; sent to evil.test: nothing", "{v}");
+}
