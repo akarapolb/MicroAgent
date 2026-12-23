@@ -463,7 +463,14 @@ function chatStory(entry) {
       // A call that was waiting, for a yes or for its turn, never ran.
       if (chat.row && !chat.row.ended) chat.row.pill("not run", "warn");
       stepRow("stop", "You stopped it here", "nothing more was done for this message", null, "note"); return;
-    case "fail": stepRow("info", "The model could not be reached", cut(m.why, 120), ["stopped", "bad"]); return;
+    case "fail": {
+      // The model call failed: the reason in full, with what to do (a cap, a key, an empty reply).
+      const empty = /reply was empty/.test(m.why ?? "");
+      const row = stepRow("info", empty ? "The model answered with nothing" : "The model call failed", empty ? "it used all its output tokens" : cut(m.why, 80), ["stopped", "bad"]);
+      row.add(el("p", {}, m.why ?? ""));
+      if (empty) row.row.open = true;
+      return;
+    }
   }
 }
 

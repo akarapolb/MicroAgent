@@ -20,6 +20,8 @@ Options:
   --cap MONEY        the most the whole run may spend (required with --model)
   --price IN,OUT     what a million input and output tokens cost, in the same money as --cap
                      (required with --model, so the cap can be kept)
+  --max-tokens N     the most output tokens a reply may use (default: what the agent asks, 800).
+                     A model that reasons before it answers may need more, such as 4000.
   --key-env VAR      the environment variable that holds the key (default MICROAGENT_TRY_KEY).
                      The key is never printed, logged or stored.
   --folder PATH      scenario 3 works on a throwaway copy of this folder, with real files
@@ -48,7 +50,7 @@ struct Options {
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut picked = Vec::new();
     let (mut auto, mut url, mut name, mut cap, mut price, mut key_env) = (false, None, None, None, None, "MICROAGENT_TRY_KEY".to_owned());
-    let (mut folder, mut task, mut serve, mut port) = (None, None, false, 8732u16);
+    let (mut folder, mut task, mut serve, mut port, mut max_tokens) = (None, None, false, 8732u16, None);
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -67,6 +69,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 price = Some((i_.trim().parse::<f64>().map_err(|_| "--price must be two numbers")?, o.trim().parse::<f64>().map_err(|_| "--price must be two numbers")?));
             }
             "--key-env" => key_env = value()?,
+            "--max-tokens" => max_tokens = Some(value()?.parse::<u32>().ok().filter(|n| (1..=100_000).contains(n)).ok_or("--max-tokens must be a whole number from 1 to 100000")?),
             "--folder" => folder = Some(std::path::PathBuf::from(value()?)),
             "--task" => task = Some(value()?),
             "--serve" => serve = true,
@@ -81,6 +84,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     }
     let remote = match url {
         None if name.is_some() || cap.is_some() || price.is_some() => return Err("--model-name, --cap and --price go with --model".into()),
+        None if max_tokens.is_some() => return Err("--max-tokens goes with --model".into()),
         None => None,
         Some(u) => {
             let model = name.ok_or("--model needs --model-name")?;
@@ -89,7 +93,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             if !(cap > 0.0 && cap.is_finite()) || price.0 < 0.0 || price.1 < 0.0 || (price.0 == 0.0 && price.1 == 0.0) {
                 return Err("--cap must be above 0, and --price must not be all zero".into());
             }
-            Some(Remote { url: Remote::endpoint(&u)?, model, key_env, cap, price, spent: 0.0 })
+            Some(Remote { url: Remote::endpoint(&u)?, model, key_env, cap, price, spent: 0.0, max_tokens })
         }
     };
     if folder.is_some() && remote.is_none() {

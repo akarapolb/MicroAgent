@@ -29,6 +29,9 @@ pub struct Remote {
     pub price: (f64, f64),
     /// Spent so far in this run.
     pub spent: f64,
+    /// The most output tokens a reply may use, in place of what the agent asks for (800 for
+    /// most steps). A model that reasons before it answers may need more.
+    pub max_tokens: Option<u32>,
 }
 
 impl Remote {
@@ -56,6 +59,7 @@ impl Remote {
 
     /// One request: the system text and the prompt, as the agent wrote them.
     pub fn ask(&mut self, system: &str, prompt: &str, max_tokens: u32) -> Result<Reply, String> {
+        let max_tokens = self.max_tokens.unwrap_or(max_tokens);
         if self.spent >= self.cap {
             return Err(format!("the cost cap ({}) is reached: no more model calls", self.cap));
         }
@@ -99,6 +103,10 @@ impl Remote {
         self.spent += u.input as f64 * self.price.0 / 1e6 + u.output as f64 * self.price.1 / 1e6;
         // Never a panic over a closed output: the cost is kept either way.
         let _ = writeln!(std::io::stdout(), "            (model cost so far: {:.4} of the cap {})", self.spent, self.cap);
+        // Nothing to show for every token allowed: the model most likely spent them reasoning.
+        if reply.text.trim().is_empty() && u.output >= u64::from(max_tokens) {
+            return Err(format!("the model's reply was empty after it used all {max_tokens} output tokens: it may reason before it answers. Start again with a larger --max-tokens (such as 4000), or turn the model's reasoning off"));
+        }
         Ok(reply)
     }
 }
