@@ -318,6 +318,29 @@ the end                  nothing was ordered</pre>
 </table></div>
 <p><b>Comes after:</b> All parts you keep. <b>Needs from you:</b> A <b>yes to push and release</b>, and who does the review.</p>
 
+<h2>After 1.0</h2>
+<h3>Part 18: Stress test Center on 1.0</h3>
+<p>Check that Center's agent features hold up under attack and load. Added 2026-12-23.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">18.1</td><td>Round 1: every Center test, plus attack and stress cases through the task engine</td><td>639 Rust tests pass; all page tests pass except 2 old-behaviour checks in browser-task.cjs</td></tr>
+<tr><td class="num">18.2</td><td>Fix what the attacks find</td><td>Three safety gaps closed, each with a test that failed first: encoded web addresses, the open file a task is given, older saves refused on reopen</td></tr>
+<tr><td class="num">18.3</td><td>Round 2: the real model on 5 hard tasks, 3 runs each, under a hard cost cap</td><td>Built and ready. The eval runner now asks again after an empty reply, like the app. The C02 re-run (cap 5 baht) is waiting for the person to type the key in their own terminal</td></tr>
+<tr><td class="num">18.4</td><td>Round 3: a live checklist in the Center app</td><td>Not started. The person clicks every Allow, Send and Answer card</td></tr>
+</table></div>
+<p><b>Where it is:</b> branch <code>claude/center-stress-test-835ac3</code> in Center, 12 commits, not pushed. <b>Needs from you:</b> the key typed in your own terminal for each paid run, and a yes before any push.</p>
+
+<h3>Part 19: A playground for developers</h3>
+<p>A small app in the MicroAgent repo so a developer can try the features. Added 2026-12-23.</p>
+<div class="tw"><table>
+<tr><th>#</th><th>Step</th><th>Shown by</th></tr>
+<tr><td class="num">19.1</td><td><code>microagent-try</code>: a command-line app, offline by default, with 8 scenarios</td><td>Shop purchase, hidden instructions, files, terminal, MCP plugin, plan with places, stop and reopen, JSON wire. All 8 run live</td></tr>
+<tr><td class="num">19.2</td><td>Your own model and folder: <code>--model</code> with a required cap, and <code>--folder</code> on a throwaway copy</td><td>Your folder is read once and never written; secrets, <code>.git</code> and big folders are not copied</td></tr>
+<tr><td class="num">19.3</td><td>A web page: scenarios, approval cards and a JSON side panel, from a local server with a token</td><td>The key never reaches the page; the browser test runs every scenario</td></tr>
+<tr><td class="num">19.4</td><td>A Chat tab: your own tasks, one message after another, in a world you pick</td><td>621 workspace tests pass; a permission for this task ends with its message</td></tr>
+</table></div>
+<p><b>Where it is:</b> branch <code>try-playground</code>, 7 commits, not pushed. No paid model was called. <b>Needs from you:</b> a yes to merge or push. An MCP client crate for native hosts is only an idea and is not planned.</p>
+
 <h2>Where each part of the design is built</h2>
 <div class="tw"><table>
 <tr><th>In the design</th><th>Built in part</th></tr>
