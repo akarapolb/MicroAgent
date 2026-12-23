@@ -19,6 +19,9 @@
   sends the last message again, to the same agent.
 - **What each chat reply cost, and Export:** every reply shows what its model calls spent, and
   Export downloads the conversation as JSON, with the wire of every message.
+- **The chat's shop needs a card:** "Place order" fails until the card number is filled in, and
+  only the person can fill it in (the agent's typing there is handed over), so a real model meets
+  the hand-over. The world line says whether you filled it in.
 
 ## 1.0.0
 
