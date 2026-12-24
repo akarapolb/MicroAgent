@@ -96,7 +96,7 @@ pub use address::{has_placeholder, is_private_address, resolve, Target};
 pub use fields::{secret as secret_field, signs_in};
 pub use prompts::{banner, is_captcha};
 pub use tools::{browser_tools, download_tool, upload_tool, DOWNLOAD, LOOKS, MAX_FILL, MAX_TEXT, MAX_WAIT, TOOLS, UPLOAD};
-pub use words::{has_word, says, Says};
+pub use words::{has_word, plain, says, Says};
 
 /// The extension's name: also what a permission for a site is given to.
 pub const NAME: &str = "browser";
