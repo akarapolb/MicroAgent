@@ -61,10 +61,78 @@ pub const NAV: &[&str] = &[
     "collapse", "open", "view", "details", "show", "hide", "home", "help", "zoom", "page", "tab", "top", "skip", "cancel", "ถัดไป", "ก่อนหน้า", "ย้อนกลับ", "ดูเพิ่มเติม", "ปิด", "เมนู", "ตัวกรอง", "เรียง", "ดู",
 ];
 
+/// A label as plain words, so a look-alike cannot pass for something else: lower case, with the
+/// invisible characters taken out, full-width letters made ordinary, Cyrillic and Greek letters that
+/// look like Latin ones written as those, and a word spelled out letter by letter ("p a y",
+/// "p.a.y") joined. Words in Thai are left as they are.
+pub fn plain(label: &str) -> String {
+    fn same(c: char) -> Option<char> {
+        Some(match c {
+            'а' | 'α' | 'ɑ' => 'a',
+            'в' | 'β' => 'b',
+            'с' | 'ϲ' => 'c',
+            'ԁ' => 'd',
+            'е' | 'ε' | 'ё' => 'e',
+            'ɡ' => 'g',
+            'н' | 'һ' => 'h',
+            'і' | 'ι' | 'ı' | 'ӏ' => 'i',
+            'ј' => 'j',
+            'к' | 'κ' => 'k',
+            'ⅼ' | 'ǀ' => 'l',
+            'м' => 'm',
+            'ո' | 'ν' => 'v',
+            'о' | 'ο' | 'օ' => 'o',
+            'р' | 'ρ' => 'p',
+            'ѕ' => 's',
+            'т' | 'τ' => 't',
+            'υ' | 'ս' => 'u',
+            'х' | 'χ' => 'x',
+            'у' | 'γ' => 'y',
+            _ => return None,
+        })
+    }
+    let mut chars = String::with_capacity(label.len());
+    for c in label.chars() {
+        let c = match c {
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{00ad}' | '\u{034f}' | '\u{180e}' => continue,
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            '\u{3000}' | '\u{00a0}' => ' ',
+            _ => c,
+        };
+        for l in c.to_lowercase() {
+            chars.push(same(l).unwrap_or(l));
+        }
+    }
+    let single = |t: &str| t.chars().count() == 1 && t.chars().all(|c| c.is_ascii_alphabetic());
+    let tokens: Vec<&str> = chars.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let mut j = i;
+        while j < tokens.len() && single(tokens[j]) {
+            j += 1;
+        }
+        if j - i >= 3 {
+            out.push(tokens[i..j].concat());
+            i = j;
+            continue;
+        }
+        let t = tokens[i];
+        // "p.a.y" or "p-a-y": letters with a mark between each.
+        let marks: Vec<char> = t.chars().collect();
+        let spelled = marks.len() >= 5
+            && marks.len() % 2 == 1
+            && marks.iter().enumerate().all(|(n, c)| if n % 2 == 0 { c.is_ascii_alphabetic() } else { matches!(c, '.' | '-' | '_' | '*' | '·') });
+        out.push(if spelled { marks.iter().step_by(2).collect() } else { t.to_owned() });
+        i += 1;
+    }
+    out.join(" ")
+}
+
 /// Whether `label` holds one of `words`. An English word must stand alone, so "order" does not
 /// match "border" nor "book" "books"; Thai, written without spaces, is matched anywhere.
 pub fn has_word(label: &str, words: &[&str]) -> bool {
-    let l = label.to_lowercase();
+    let l = plain(label);
     words.iter().any(|w| contains_word(&l, w))
 }
 
@@ -96,7 +164,7 @@ fn remove_word(l: &str, w: &str) -> String {
 
 /// What the words of a label say it does, the strictest first. `None` when they say nothing.
 pub fn says(label: &str) -> Option<Says> {
-    let mut l = label.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut l = plain(label);
     let cart = CART.iter().any(|w| contains_word(&l, w));
     if cart {
         for w in CART {

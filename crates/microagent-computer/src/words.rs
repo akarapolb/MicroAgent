@@ -1,7 +1,7 @@
 //! What a control's name says it does, in English and Thai, for desktop apps. It differs from the
 //! browser's words where an app is not a web page: "Save" keeps a file, it sends nothing.
 
-use microagent_browser::{has_word, says as web_says, Says as Web};
+use microagent_browser::{has_word, plain, says as web_says, Says as Web};
 
 /// What a control's words say it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub const NO: &[&str] = &["no", "cancel", "close", "skip", "don't replace", "do 
 
 /// What a control's words say it does, the strictest first. `None` when they say nothing.
 pub fn says(name: &str) -> Option<Says> {
-    let l = name.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ").replace(['’', '‘'], "'").replace('&', "").replace("...", "").replace('…', "");
+    let l = plain(name).replace(['’', '‘'], "'").replace('&', "").replace("...", "").replace('…', "");
     let l = l.trim();
     if l.is_empty() {
         return None;

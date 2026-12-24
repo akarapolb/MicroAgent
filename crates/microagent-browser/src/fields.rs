@@ -73,7 +73,7 @@ pub fn secret(el: &Value, page: &Value) -> Option<&'static str> {
         return Some("card");
     }
     // A code by its words: "Enter the 6-digit code", "รหัส 6 หลัก", split boxes "Digit 1" to "Digit 6".
-    let lower = words.to_lowercase();
+    let lower = crate::words::plain(&words);
     if !plain && ((lower.contains("code") && (lower.contains("digit") || lower.contains("verif") || lower.contains("sent") || lower.contains("sms"))) || (lower.contains("รหัส") && lower.contains("หลัก")) || has_word(&lower, &["digit"])) {
         return Some("code");
     }
