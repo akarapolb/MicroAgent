@@ -83,7 +83,9 @@ task" ends with its message. **New chat** drops the agent and its world, and del
 a folder.
 
 The agent works one step at a time: one model call, or one call carried out. While it works, the
-send button is **Stop** (or press Esc). Stop takes effect after the step under way and ends the
+send button is **Stop** (or press Esc). The model's answer shows as it writes it (the chat asks
+for a stream; a model that cannot stream answers all at once). Stop ends a model call at once,
+counting the most it could have cost, or else takes effect after the step under way; it ends the
 message with `{"do":"stop"}`, and its permissions with it. A call the agent was waiting to make
 is told it never ran. **Retry** sends your last message again, to the same agent; the world keeps
 what the stopped try did.

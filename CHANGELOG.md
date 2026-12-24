@@ -24,6 +24,10 @@
   the message with a note saying so, instead of being sent back again and again.
 - **`--timeout` for the playground:** how many seconds one model call may take (120 by default,
   as before). A call that runs out says so and names `--timeout`, instead of curl's own error.
+- **The chat shows the answer as it arrives:** a chat's model calls stream, and the page shows the
+  final answer while the model writes it, or how much it has written of a plan or a call. Stop
+  ends a streaming call at once and counts the most it could have cost. A model that cannot
+  stream still answers, all at once.
 - **The chat's shop needs a card:** "Place order" fails until the card number is filled in, and
   only the person can fill it in (the agent's typing there is handed over), so a real model meets
   the hand-over. The world line says whether you filled it in.

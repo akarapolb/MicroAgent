@@ -170,10 +170,21 @@ if (process.env.MICROAGENT_TRY_BIN) {
   const KEY = "sk-test-browser-only";
   let next = 0;
   const model = createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
       const ok = req.headers.authorization === `Bearer ${KEY}`;
       const content = ok ? SCRIPT[next++] ?? '{"final":"done"}' : "";
+      // A chat asks for a stream: the reply goes in three parts, a moment apart.
+      if (ok && JSON.parse(body || "{}").stream) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const third = Math.ceil(content.length / 3);
+        for (let i = 0; i < content.length; i += third) {
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: content.slice(i, i + third) } }] })}\n\n`);
+          await new Promise((t) => setTimeout(t, 300));
+        }
+        return res.end(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 20 } })}\n\ndata: [DONE]\n\n`);
+      }
       res.writeHead(ok ? 200 : 401, { "Content-Type": "application/json" }).end(JSON.stringify(ok ? { choices: [{ message: { role: "assistant", content } }], usage: { prompt_tokens: 100, completion_tokens: 20 } } : { error: { message: "bad key" } }));
     });
   });
@@ -206,6 +217,11 @@ if (process.env.MICROAGENT_TRY_BIN) {
   next = 0;
   await page.click('.tabs button[data-mode="chat"]');
   await page.click('.world[data-world="files"]');
+  // Every text the answer showed while it streamed in.
+  await page.evaluate(() => {
+    window.streamed = [];
+    new MutationObserver(() => document.querySelectorAll("#messages .final.streaming").forEach((e) => window.streamed.push(e.textContent))).observe(document.getElementById("messages"), { subtree: true, childList: true, characterData: true });
+  });
   const said = [];
   for (const [text, policy] of [["What is on my todo list?", "yes"], ["Delete old.txt", "yes"]]) {
     await page.fill("#prompt", text);
@@ -223,6 +239,9 @@ if (process.env.MICROAGENT_TRY_BIN) {
     console.log(`chat "${text}": ${said.at(-1).final} | ${said.at(-1).world}`);
   }
   check(said[0].final === "Two things: buy ink, finish the report.", "chat: the first answer");
+  const streamed = await page.evaluate(() => window.streamed);
+  check(streamed.some((t) => t.length > 0 && t.length < said[0].final.length && said[0].final.startsWith(t)), `chat: the answer showed as it arrived (${JSON.stringify([...new Set(streamed)])})`);
+  check((await page.locator("#messages .final.streaming").count()) === 0, "chat: the streaming text gave way to the answer");
   check(said[1].final === "Deleted old.txt." && said[1].world.startsWith("files now: Notes/todo.txt"), "chat: the follow-up acted on the same world");
   check((await page.locator("#messages .msg.user").count()) === 2, "chat: both messages are in the thread");
   check((await page.textContent("#wire")).includes('"do": "say"'), "chat: the follow-up went as say");

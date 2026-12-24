@@ -322,7 +322,16 @@ function thinking(label = "") {
 function doing(working) {
   if (chat.stopping) return "Stopping after this step...";
   if (working?.next === "tool") return `${toolTitle(working.tool)} ${argText(working.args)}`.trim() + "...";
+  // A streaming model call: how much it has written (a plan or a call, before it is whole).
+  const n = working?.so_far?.length ?? 0;
+  if (n) return `Writing... ${n} characters so far`;
   return "Thinking...";
+}
+
+// The answer, as the model writes it: shown until the whole reply is in.
+function streaming(working) {
+  if (!working?.answer || chat.stopping) return null;
+  return el("div", { class: "final streaming", "aria-live": "polite" }, working.answer);
 }
 
 function userMessage(text) {
@@ -509,7 +518,8 @@ function showChat(view) {
   if (view.waiting) {
     t.slot.append(buildCard(view.waiting, answerChat));
   } else if (view.working) {
-    t.slot.append(thinking(doing(view.working)));
+    const words = streaming(view.working);
+    t.slot.append(words ?? thinking(doing(view.working)));
   }
   if (view.done) {
     if (!t.meta) finishTurn({ summary: "", calls: 0, stop: "", failed: false });
