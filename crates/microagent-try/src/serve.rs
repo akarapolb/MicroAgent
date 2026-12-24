@@ -15,6 +15,8 @@
 //! of a folder with them). A chat needs `--model`: the scripted model only knows its scenarios.
 //! A chat goes step by step: each call stops before the next model call or the next call the
 //! agent would carry out, and the page sends `go` for it, or `stop` to end the message there.
+//! Its model calls stream: each `go` while the model writes waits at most 0.4 s and says what has
+//! come so far, so the page shows the answer as it arrives and Stop ends a call at once.
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -218,7 +220,7 @@ impl Server {
                 };
                 let mut config = config_for(Some(&remote.borrow()));
                 config.chat = true;
-                let mut runner = Runner::new(setup, config, Brain::Shared(remote)).with_task(&text).with_pace();
+                let mut runner = Runner::new(setup, config, Brain::Shared(remote)).with_task(&text).with_pace().with_stream();
                 let view = runner.start();
                 (self.runner, self.chatting) = (Some(runner), true);
                 view

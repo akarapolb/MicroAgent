@@ -5,10 +5,12 @@
 //! approval, a hand-over, or a host tool that needs a yes. The command line's scenario 8 and the
 //! web page both use it, so they show the same messages.
 
-use microagent::{error_json, Agent, Answer, Config, ToolCall, ToolOutput};
+use std::time::Duration;
+
+use microagent::{error_json, Agent, Answer, Config, FinalStream, ToolCall, ToolOutput};
 use serde_json::{json, Value};
 
-use crate::brain::Brain;
+use crate::brain::{Brain, Pending};
 use crate::drive::{ask_person, line, Asked, Played};
 use crate::person::{Card, Person};
 use crate::setup::Setup;
@@ -34,12 +36,16 @@ pub struct Runner<'a> {
     pace: bool,
     /// What the runner does next, when it stopped for the pace and not for the person.
     working: Option<Value>,
+    /// Model calls stream: `go` sends one and returns, and each `go` after it shows what has come.
+    stream: bool,
+    /// The model call under way, with its `ask` message, when the runner streams.
+    calling: Option<(Value, Pending)>,
 }
 
 impl<'a> Runner<'a> {
     pub fn new(setup: Setup, config: Config, brain: Brain<'a>) -> Runner<'a> {
         let task = setup.task.to_owned();
-        Runner { setup, config, brain, agent: None, played: Played::default(), log: Vec::new(), waiting: None, restarted: false, result: None, task, begun: false, pace: false, working: None }
+        Runner { setup, config, brain, agent: None, played: Played::default(), log: Vec::new(), waiting: None, restarted: false, result: None, task, begun: false, pace: false, working: None, stream: false, calling: None }
     }
 
     /// The person's own task in place of the scenario's: the first message of a chat.
@@ -49,6 +55,13 @@ impl<'a> Runner<'a> {
     }
 
     /// Step by step: each [`Runner::go`] makes at most one model call or carries out one call.
+    /// Model calls stream (with the pace): each `go` while the model writes waits a moment and
+    /// shows what has come so far, so the page can show it, and Stop can end the call.
+    pub fn with_stream(mut self) -> Runner<'a> {
+        self.stream = true;
+        self
+    }
+
     pub fn with_pace(mut self) -> Runner<'a> {
         self.pace = true;
         self
@@ -136,7 +149,7 @@ impl<'a> Runner<'a> {
         if !self.begun && self.result.is_some() {
             return self.view_with_error("the plugin was not installed, so this chat cannot go on: start a new chat");
         }
-        if !self.begun || self.result.is_none() || self.waiting.is_some() || self.working.is_some() {
+        if !self.begun || self.result.is_none() || self.waiting.is_some() || self.working.is_some() || self.calling.is_some() {
             return self.view_with_error("the agent is not finished with the last message");
         }
         if !self.config.chat {
@@ -152,15 +165,34 @@ impl<'a> Runner<'a> {
     }
 
     /// The next step, when the runner stopped for the pace: a model call, or a call carried out.
+    /// When model calls stream, the first `go` sends the call, and each `go` waits up to 0.4 s and
+    /// shows what has come, until the reply is in and goes to the agent.
     pub fn go(&mut self) -> Value {
-        let Some(msg) = self.working.take() else { return self.view_with_error("the agent is not at work") };
-        if let Some(answer) = self.host_answer(&msg) {
-            if let Err(e) = self.send(answer) {
-                self.note(format!("error: {}", error_json(&e)));
-                self.finish();
+        if self.calling.is_none() {
+            let Some(msg) = self.working.take() else { return self.view_with_error("the agent is not at work") };
+            if !(self.stream && msg["step"] == "ask") {
+                if let Some(answer) = self.host_answer(&msg) {
+                    self.answer_agent(answer);
+                }
+                return self.view();
             }
+            let pending = self.brain.start(msg["system"].as_str().unwrap_or(""), msg["prompt"].as_str().unwrap_or(""), msg["max_tokens"].as_u64().unwrap_or(800) as u32, true);
+            self.calling = Some((msg, pending));
         }
+        if !self.calling.as_ref().is_some_and(|(_, p)| p.wait(Duration::from_millis(400))) {
+            return self.view();
+        }
+        let (_, pending) = self.calling.take().expect("a call");
+        let answer = model_answer(self.brain.finish(pending));
+        self.answer_agent(answer);
         self.view()
+    }
+
+    fn answer_agent(&mut self, answer: Value) {
+        if let Err(e) = self.send(answer) {
+            self.note(format!("error: {}", error_json(&e)));
+            self.finish();
+        }
     }
 
     /// The person presses Stop: the message ends now (`{"do":"stop"}`), and the permissions for
@@ -170,6 +202,10 @@ impl<'a> Runner<'a> {
     pub fn stop(&mut self) -> Value {
         if !self.begun || self.result.is_some() {
             return self.view_with_error("the agent is not at work");
+        }
+        // A model call still streaming ends now; the most it could have cost is counted.
+        if let Some((_, pending)) = self.calling.take() {
+            self.brain.cancel(pending);
         }
         let waited = self.working.take().or_else(|| self.waiting.take());
         if let Some(m) = waited.filter(|m| m["step"] == "run") {
@@ -206,7 +242,13 @@ impl<'a> Runner<'a> {
     pub fn view(&mut self) -> Value {
         let grants: Value = self.agent.as_ref().map_or(json!([]), |a| serde_json::from_str(&a.grants_json()).unwrap_or(json!([])));
         // At work: what comes next, a model call or a call carried out (`go` does it).
-        let working = self.working.as_ref().map(|m| if m["step"] == "ask" { json!({"next": "model"}) } else { json!({"next": "tool", "tool": m["tool"], "args": m["args"]}) });
+        let mut working = self.working.as_ref().map(|m| if m["step"] == "ask" { json!({"next": "model"}) } else { json!({"next": "tool", "tool": m["tool"], "args": m["args"]}) });
+        // A model call streaming: what it wrote so far, and the answer in it, when it is a final one.
+        if let Some((_, p)) = &self.calling {
+            let so_far = p.so_far();
+            let answer = FinalStream::default().feed(&so_far);
+            working = Some(json!({"next": "model", "so_far": so_far, "answer": answer}));
+        }
         json!({"log": std::mem::take(&mut self.log), "waiting": self.waiting, "working": working, "grants": grants, "done": self.result.is_some(), "result": self.result})
     }
 
@@ -289,16 +331,7 @@ impl<'a> Runner<'a> {
     fn host_answer(&mut self, msg: &Value) -> Option<Value> {
         let id = msg["id"].clone();
         Some(match msg["step"].as_str().unwrap_or("") {
-            "ask" => match self.brain.answer(msg["system"].as_str().unwrap_or(""), msg["prompt"].as_str().unwrap_or(""), msg["max_tokens"].as_u64().unwrap_or(800) as u32) {
-                Ok(r) => {
-                    let mut a = json!({"do": "reply", "text": r.text});
-                    if let Some(u) = r.usage {
-                        a["usage"] = json!({"input": u.input, "cached": u.cached, "output": u.output});
-                    }
-                    a
-                }
-                Err(why) => json!({"do": "fail", "why": why}),
-            },
+            "ask" => model_answer(self.brain.answer(msg["system"].as_str().unwrap_or(""), msg["prompt"].as_str().unwrap_or(""), msg["max_tokens"].as_u64().unwrap_or(800) as u32)),
             "inspect" => match self.setup.world.inspect(msg["tool"].as_str().unwrap_or(""), &msg["args"]) {
                 Ok(facts) => json!({"do": "facts", "id": id, "facts": facts}),
                 Err(e) => json!({"do": "facts", "id": id, "error": e}),
@@ -331,6 +364,20 @@ impl<'a> Runner<'a> {
             // A step this host does not know: the careful answer, never a yes.
             _ => json!({"do": "unsupported"}),
         })
+    }
+}
+
+/// The agent's answer to its model call: the reply, or why there is none.
+fn model_answer(reply: Result<microagent::Reply, String>) -> Value {
+    match reply {
+        Ok(r) => {
+            let mut a = json!({"do": "reply", "text": r.text});
+            if let Some(u) = r.usage {
+                a["usage"] = json!({"input": u.input, "cached": u.cached, "output": u.output});
+            }
+            a
+        }
+        Err(why) => json!({"do": "fail", "why": why}),
     }
 }
 
