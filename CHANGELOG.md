@@ -1,6 +1,20 @@
 # Changes
 
-## Unreleased
+## 1.0.0 (2026-12-25)
+
+### Late changes
+
+- **Look-alike words no longer slip past the gate.** A label is read as plain words before the gate
+  judges it: Cyrillic and Greek letters that look Latin, invisible characters and full-width letters
+  become the ordinary letters, and a word spelled out letter by letter ("p a y", "p.a.y") is
+  joined. "Рау now" now asks every time, as "Pay now" does, in the browser and in computer use
+  (`microagent_browser::plain`). Thai is left as it is.
+- **Edge-case tests** (39): broken, empty or hostile replies from the model, the gate's words in
+  English and Thai, addresses that are not the public web, odd or missing page facts, password
+  managers and blocked apps in every spelling, damaged and cut-short snapshots, plugin manifests
+  and ceilings, and private details hidden in every case and spelling.
+
+### The playground (not published)
 
 - **A playground:** `cargo run -p microagent-try` runs eight short scenarios offline, asking you
   at every approval; `--auto` runs them for CI and approves nothing. Not published.
@@ -32,7 +46,7 @@
   only the person can fill it in (the agent's typing there is handed over), so a real model meets
   the hand-over. The world line says whether you filled it in.
 
-## 1.0.0
+### The 1.0 kernel, plugins and the safety review
 
 - **Memory, skills and specialists are extensions** inside the kernel (`src/builtin.rs`). The old
   ways in (`with_memory`, `with_skills`, `with_specialists`, `Recipe`, `Specialist`) are unchanged,
