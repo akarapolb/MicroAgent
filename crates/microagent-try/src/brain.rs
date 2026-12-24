@@ -32,6 +32,9 @@ pub struct Remote {
     /// The most output tokens a reply may use, in place of what the agent asks for (800 for
     /// most steps). A model that reasons before it answers may need more.
     pub max_tokens: Option<u32>,
+    /// The most seconds one model call may take (120 if not set). A model that reasons for a long
+    /// time may need more.
+    pub timeout: Option<u32>,
 }
 
 impl Remote {
@@ -74,8 +77,9 @@ impl Remote {
         });
         // curl reads its whole configuration, key and body included, from standard input.
         let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+        let timeout = self.timeout.unwrap_or(120);
         let config = format!(
-            "url = {}\nheader = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\nsilent\nshow-error\nmax-time = 120\n",
+            "url = {}\nheader = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\nsilent\nshow-error\nmax-time = {timeout}\n",
             quote(&self.url),
             quote(&format!("Authorization: Bearer {}", key.trim())),
             quote(&body.to_string())
@@ -86,6 +90,11 @@ impl Remote {
         }
         let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout).to_string();
+        // curl's own code for "the time ran out".
+        if out.status.code() == Some(28) {
+            let unit = if timeout == 1 { "second" } else { "seconds" };
+            return Err(format!("the model did not answer within {timeout} {unit}: it may still be reasoning. Start again with a larger --timeout (such as 300), or try again"));
+        }
         if !out.status.success() {
             return Err(self.scrub(&format!("curl failed: {}", String::from_utf8_lossy(&out.stderr)), &key));
         }

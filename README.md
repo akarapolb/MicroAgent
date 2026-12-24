@@ -90,7 +90,8 @@ what the stopped try did.
 
 A model that reasons before it answers may use up its output tokens (800 a reply, by default)
 and answer with nothing; the message then stops and says so. Give it more with `--max-tokens 4000`,
-or turn its reasoning off.
+or turn its reasoning off. One model call may take 120 seconds; a slow one that is still
+reasoning stops with a note, and `--timeout 300` gives it longer.
 
 Each reply says what its model calls cost, by `--price`. **Export** downloads the conversation as
 JSON: each message with every step on the wire, its answer, its world line and its cost. It holds

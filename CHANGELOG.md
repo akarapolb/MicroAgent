@@ -22,6 +22,8 @@
 - **`--max-tokens` for the playground:** more output tokens a reply for a model that reasons
   before it answers (800 by default, as before). An empty reply that used every token now ends
   the message with a note saying so, instead of being sent back again and again.
+- **`--timeout` for the playground:** how many seconds one model call may take (120 by default,
+  as before). A call that runs out says so and names `--timeout`, instead of curl's own error.
 - **The chat's shop needs a card:** "Place order" fails until the card number is filled in, and
   only the person can fill it in (the agent's typing there is handed over), so a real model meets
   the hand-over. The world line says whether you filled it in.

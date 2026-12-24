@@ -47,7 +47,7 @@ fn reasoning_model() -> (String, Arc<Mutex<Vec<u64>>>) {
 
 fn remote(url: &str, max_tokens: Option<u32>) -> Remote {
     std::env::set_var(KEY_ENV, "sk-test-tokens");
-    Remote { url: Remote::endpoint(url).unwrap(), model: "fake".into(), key_env: KEY_ENV.into(), cap: 1.0, price: (0.01, 0.01), spent: 0.0, max_tokens }
+    Remote { url: Remote::endpoint(url).unwrap(), model: "fake".into(), key_env: KEY_ENV.into(), cap: 1.0, price: (0.01, 0.01), spent: 0.0, max_tokens, timeout: None }
 }
 
 #[test]
